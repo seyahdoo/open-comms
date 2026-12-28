@@ -12,7 +12,7 @@ services:
     ports:
       - "${BIND_IP:-127.0.0.1}:${PORT:-8080}:8080"
       # The inside and outside port must be equal, because browsers are told this number.
-      - "${MEDIA_PORT:-3478}:${MEDIA_PORT:-3478}/udp"
+      - "${MEDIA_BIND:-0.0.0.0}:${MEDIA_PORT:-3478}:${MEDIA_PORT:-3478}/udp"
     depends_on:
       mongo:
         condition: service_healthy

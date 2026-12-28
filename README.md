@@ -41,6 +41,10 @@ docker compose --profile https up --build -d
 Then open `https://<MEDIA_HOST>:8443` and accept the certificate warning. This makes the app reachable
 for everyone on your network, and anyone who can reach it can create an account.
 
+If voice works on this machine but not from other devices, look at `docker compose logs app`. "Media
+never connected" with 0 packets means that something blocks UDP on the way here. With more packets,
+the replies get lost: if this machine runs a VPN, set `MEDIA_BIND` in `.env`.
+
 On a real server, use an HTTPS proxy with a proper certificate in front of `localhost:8080`. It must
 pass on WebSockets, the original `Host` header and `X-Forwarded-Proto`. Set `MEDIA_HOST` to the public
 address and open UDP port 3478 in the firewall; voice does not go through the proxy.

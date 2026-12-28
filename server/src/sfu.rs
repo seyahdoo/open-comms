@@ -129,7 +129,7 @@ struct Sfu {
     events: VecDeque<(Session, Side, Event)>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Side {
     Publish,
     Receive,
@@ -171,6 +171,9 @@ struct Track {
 struct Conn {
     rtc: Rtc,
     wake: Instant,
+    /// Network packets that arrived, to tell a blocked network from a failed handshake.
+    packets: u64,
+    connected: bool,
 }
 
 impl Conn {
@@ -186,7 +189,12 @@ impl Conn {
         for addr in addrs {
             rtc.add_local_candidate(Candidate::host(*addr, "udp")?);
         }
-        Ok(Self { rtc, wake: now })
+        Ok(Self {
+            rtc,
+            wake: now,
+            packets: 0,
+            connected: false,
+        })
     }
 
     fn input(&mut self, input: Input) {
@@ -280,6 +288,7 @@ impl Sfu {
                 if let Some(conn) = peer.conn(side)
                     && conn.rtc.accepts(&input)
                 {
+                    conn.packets += 1;
                     conn.input(input);
                     let events = &mut self.events;
                     conn.flush(&self.socket, |e| events.push_back((session, side, e)));
@@ -287,6 +296,7 @@ impl Sfu {
                 }
             }
         }
+        debug!(%source, "packet for no known connection");
     }
 
     fn handle_timeouts(&mut self) {
@@ -333,12 +343,14 @@ impl Sfu {
                     }
                 }
                 (side, Event::Connected) => {
-                    let side = if side == Side::Publish {
-                        "publish"
-                    } else {
-                        "receive"
-                    };
-                    debug!(session, side, "media connected");
+                    let peer = self.peers.get_mut(&session);
+                    if let Some(conn) = peer.and_then(|p| p.conn(side)) {
+                        conn.connected = true;
+                        info!(session, ?side, "media connected");
+                    }
+                }
+                (side, Event::IceConnectionStateChange(state)) => {
+                    debug!(session, ?side, ?state, "network path");
                 }
                 _ => {}
             }
@@ -553,8 +565,20 @@ impl Sfu {
     }
 
     fn leave(&mut self, session: Session) {
-        if let Some(peer) = self.peers.remove(&session) {
+        if let Some(mut peer) = self.peers.remove(&session) {
             info!(session, name = peer.user.name, "left voice");
+            for side in [Side::Publish, Side::Receive] {
+                if let Some(conn) = peer.conn(side)
+                    && !conn.connected
+                {
+                    warn!(
+                        session,
+                        ?side,
+                        packets = conn.packets,
+                        "media never connected"
+                    );
+                }
+            }
             self.room_changed(&peer.channel_id);
         }
     }
