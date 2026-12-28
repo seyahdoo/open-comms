@@ -1,0 +1,299 @@
+import { useSignal } from '@preact/signals';
+import type { ComponentChildren } from 'preact';
+import { useEffect, useLayoutEffect, useMemo, useRef } from 'preact/hooks';
+import type { Channel, Message } from './api';
+import { Avatar } from './app';
+import { Icon } from './icons';
+import * as store from './store';
+
+const EMOJI = [...'👍👎😂😍😮😢😡🎉🔥👀🙏👏💯✅❌🚀🤔😎🥳💡☕🐛💜🤝'];
+/** Deeper replies stay at this indentation, so they remain readable on phones. */
+const MAX_INDENT = 5;
+
+export function TextChannel({ channel }: { channel: Channel }) {
+  const list = useRef<HTMLDivElement>(null);
+  const atBottom = useRef(true);
+  const heightBefore = useRef<number | null>(null);
+  const messages = store.messages.value;
+
+  useLayoutEffect(() => {
+    const el = list.current!;
+    if (heightBefore.current !== null) {
+      // Older messages were added above; keep the ones being read in place.
+      el.scrollTop += el.scrollHeight - heightBefore.current;
+      heightBefore.current = null;
+    } else if (atBottom.current || messages.at(-1)?.author_id === store.me.value?.id) {
+      el.scrollTop = el.scrollHeight;
+    }
+  }, [messages.at(-1)?.id, messages[0]?.id]);
+
+  // Stay at the newest message when the on-screen keyboard shrinks the list.
+  useEffect(() => {
+    const el = list.current!;
+    const observer = new ResizeObserver(() => {
+      if (atBottom.current) el.scrollTop = el.scrollHeight;
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+
+  async function older() {
+    heightBefore.current = list.current!.scrollHeight;
+    const first = messages[0]?.id;
+    await store.loadOlder();
+    if (store.messages.value[0]?.id === first) heightBefore.current = null;
+  }
+
+  return (
+    <>
+      <div
+        class="messages"
+        ref={list}
+        onScroll={(e) => {
+          const el = e.currentTarget;
+          atBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 60;
+        }}
+      >
+        {store.hasMore.value && (
+          <button class="link older" disabled={store.loading.value} onClick={older}>
+            Load older messages
+          </button>
+        )}
+        {!messages.length && !store.loading.value && (
+          <p class="empty">Nothing here yet. Write the first message in #{channel.name}.</p>
+        )}
+        {messages.map((m, i) => {
+          const day = dayOf(m);
+          const previous = messages[i - 1];
+          return (
+            <div key={m.id}>
+              {(!previous || dayOf(previous) !== day) && <h2 class="day">{day}</h2>}
+              <Root message={m} />
+            </div>
+          );
+        })}
+      </div>
+      <Composer
+        label={`Message #${channel.name}`}
+        onSend={(body) => store.post(channel.id, body)}
+      />
+    </>
+  );
+}
+
+/** A top-level message, with its replies folded away inside. */
+function Root({ message }: { message: Message }) {
+  const replies = store.threads.value.get(message.id);
+  const count = message.reply_count;
+  const children = useMemo(() => {
+    const byParent = new Map<string, Message[]>();
+    for (const reply of replies ?? []) {
+      const siblings = byParent.get(reply.parent_id!);
+      if (siblings) siblings.push(reply);
+      else byParent.set(reply.parent_id!, [reply]);
+    }
+    return byParent;
+  }, [replies]);
+
+  return (
+    <MessageRow message={message}>
+      {count > 0 && (
+        <button
+          class="link replies-toggle"
+          aria-expanded={!!replies}
+          onClick={() => (replies ? store.closeThread(message.id) : store.openThread(message.id))}
+        >
+          <Icon name="chevron" />
+          {count} {count === 1 ? 'reply' : 'replies'}
+        </button>
+      )}
+      {replies && <Replies parent={message.id} tree={children} depth={1} />}
+    </MessageRow>
+  );
+}
+
+function Replies(props: { parent: string; tree: Map<string, Message[]>; depth: number }) {
+  const replies = props.tree.get(props.parent);
+  if (!replies) return null;
+  return (
+    <div class={`replies ${props.depth > MAX_INDENT ? 'flat' : ''}`}>
+      {replies.map((reply) => (
+        <MessageRow key={reply.id} message={reply}>
+          <Replies parent={reply.id} tree={props.tree} depth={props.depth + 1} />
+        </MessageRow>
+      ))}
+    </div>
+  );
+}
+
+function MessageRow({ message, children }: { message: Message; children?: ComponentChildren }) {
+  const replying = useSignal(false);
+  const picking = useSignal(false);
+  const mine = store.me.value?.id ?? '';
+  const sent = new Date(message.created_at);
+
+  function react(emoji: string) {
+    picking.value = false;
+    void store.toggleReaction(message, emoji);
+  }
+
+  return (
+    <article class="message">
+      <Avatar name={message.author_name} />
+      <div class="message-main">
+        <div class="message-own">
+          <div class="meta">
+            <strong>{message.author_name}</strong>
+            <time dateTime={sent.toISOString()} title={sent.toLocaleString()}>
+              {sent.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+            </time>
+          </div>
+          <p class="body">{linkify(message.body)}</p>
+          <div class="message-actions">
+            <button
+              class="icon-button"
+              aria-label="Reply"
+              title="Reply"
+              onClick={() => (replying.value = !replying.value)}
+            >
+              <Icon name="reply" />
+            </button>
+            <button
+              class="icon-button"
+              aria-label="Add reaction"
+              title="Add reaction"
+              aria-expanded={picking.value}
+              onClick={() => (picking.value = !picking.value)}
+            >
+              <Icon name="smile" />
+            </button>
+          </div>
+        </div>
+        {picking.value && (
+          <div class="picker" role="group" aria-label="Reactions">
+            {EMOJI.map((emoji) => (
+              <button key={emoji} onClick={() => react(emoji)}>
+                {emoji}
+              </button>
+            ))}
+          </div>
+        )}
+        {message.reactions.length > 0 && (
+          <div class="reactions">
+            {message.reactions.map((r) => (
+              <button
+                key={r.emoji}
+                aria-label={`${r.emoji} ${r.user_ids.length}`}
+                aria-pressed={r.user_ids.includes(mine)}
+                onClick={() => react(r.emoji)}
+              >
+                {r.emoji} <span>{r.user_ids.length}</span>
+              </button>
+            ))}
+          </div>
+        )}
+        {replying.value && (
+          <Composer
+            focus
+            label={`Reply to ${message.author_name}`}
+            onCancel={() => (replying.value = false)}
+            onSend={async (body) => {
+              const sent = await store.post(message.channel_id, body, message);
+              if (sent) replying.value = false;
+              return sent;
+            }}
+          />
+        )}
+        {children}
+      </div>
+    </article>
+  );
+}
+
+interface ComposerProps {
+  label: string;
+  focus?: boolean;
+  onSend: (body: string) => Promise<boolean>;
+  onCancel?: () => void;
+}
+
+function Composer({ label, focus, onSend, onCancel }: ComposerProps) {
+  const input = useRef<HTMLTextAreaElement>(null);
+  const busy = useRef(false);
+
+  useEffect(() => {
+    if (focus) input.current!.focus();
+  }, []);
+
+  function fit() {
+    const el = input.current!;
+    el.style.height = 'auto';
+    el.style.height = `${el.scrollHeight}px`;
+  }
+
+  async function submit() {
+    const el = input.current!;
+    const body = el.value;
+    if (!body.trim() || busy.current) return;
+    busy.current = true;
+    el.value = '';
+    fit();
+    if (!(await onSend(body)) && !el.value) {
+      el.value = body; // Give the text back when sending failed.
+      fit();
+    }
+    busy.current = false;
+  }
+
+  return (
+    <form
+      class="composer"
+      onSubmit={(e) => {
+        e.preventDefault();
+        void submit();
+      }}
+    >
+      <textarea
+        ref={input}
+        rows={1}
+        maxLength={4000}
+        aria-label={label}
+        placeholder={label}
+        onInput={fit}
+        onKeyDown={(e) => {
+          if (e.key === 'Escape') onCancel?.();
+          // On-screen keyboards have no Shift+Enter, so there Enter makes a new line.
+          const touch = matchMedia('(pointer: coarse)').matches;
+          if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && !touch) {
+            e.preventDefault();
+            void submit();
+          }
+        }}
+      />
+      <button class="icon-button" aria-label="Send">
+        <Icon name="send" />
+      </button>
+    </form>
+  );
+}
+
+function dayOf(message: Message): string {
+  return new Date(message.created_at).toLocaleDateString([], {
+    weekday: 'long',
+    month: 'long',
+    day: 'numeric',
+  });
+}
+
+/** Splitting on a captured group puts the links at the odd positions. */
+function linkify(body: string): ComponentChildren[] {
+  return body.split(/(https?:\/\/[^\s<>"]*[^\s<>".,:;!?)\]}'])/).map((part, i) =>
+    i % 2 ? (
+      <a key={i} href={part} target="_blank" rel="noopener noreferrer">
+        {part}
+      </a>
+    ) : (
+      part
+    ),
+  );
+}

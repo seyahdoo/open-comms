@@ -1,0 +1,185 @@
+//! One WebSocket per open client: live updates out, voice signalling both ways.
+
+use std::{
+    sync::atomic::{AtomicU64, Ordering},
+    time::{Duration, Instant},
+};
+
+use axum::{
+    extract::{
+        State, WebSocketUpgrade,
+        ws::{Message, WebSocket},
+    },
+    http::{HeaderMap, Uri, header},
+    response::Response,
+};
+use futures_util::{SinkExt, StreamExt};
+use tokio::sync::{broadcast::error::RecvError, mpsc};
+use tracing::debug;
+
+use crate::{
+    App,
+    auth::User,
+    chat,
+    error::{Error, Result},
+    events::{ClientMsg, ServerMsg, encode},
+    sfu::Command,
+};
+
+const PING_EVERY: Duration = Duration::from_secs(20);
+const SILENCE_LIMIT: Duration = Duration::from_secs(50);
+
+pub async fn upgrade(
+    State(app): State<App>,
+    user: User,
+    headers: HeaderMap,
+    ws: WebSocketUpgrade,
+) -> Result<Response> {
+    if !same_origin(&headers) {
+        return Err(Error::Forbidden("Cross-site connections are not allowed"));
+    }
+    Ok(ws
+        .max_message_size(256 * 1024)
+        .on_upgrade(move |socket| run(app, user, socket)))
+}
+
+/// Browsers do not apply the same-origin policy to WebSockets, so check it here.
+fn same_origin(headers: &HeaderMap) -> bool {
+    let text = |name| headers.get(name).and_then(|v| v.to_str().ok());
+    let Some(origin) = text(header::ORIGIN) else {
+        return true; // Not a browser.
+    };
+    let origin: Option<Uri> = origin.parse().ok();
+    match (origin.as_ref().and_then(Uri::authority), text(header::HOST)) {
+        (Some(origin), Some(host)) => origin.as_str().eq_ignore_ascii_case(host),
+        _ => false,
+    }
+}
+
+async fn run(app: App, user: User, socket: WebSocket) {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    let session = NEXT.fetch_add(1, Ordering::Relaxed);
+    debug!(session, name = user.name, "connected");
+
+    let (mut sink, mut stream) = socket.split();
+    let (direct_tx, mut direct) = mpsc::unbounded_channel::<ServerMsg>();
+    // Subscribe before taking the snapshot, so nothing falls between the two.
+    let mut events = app.bus.subscribe();
+    let hello = ServerMsg::Hello {
+        session,
+        voice: app.sfu.rooms(),
+    };
+    if sink.send(Message::Text(encode(&hello))).await.is_err() {
+        return;
+    }
+
+    let mut ping = tokio::time::interval(PING_EVERY);
+    let mut last_heard = Instant::now();
+    loop {
+        let out = tokio::select! {
+            incoming = stream.next() => {
+                let Some(Ok(message)) = incoming else { break };
+                last_heard = Instant::now();
+                match message {
+                    Message::Text(text) => {
+                        handle(&app, &user, session, &direct_tx, &text).await;
+                        continue;
+                    }
+                    Message::Close(_) => break,
+                    _ => continue,
+                }
+            }
+            Some(message) = direct.recv() => Message::Text(encode(&message)),
+            event = events.recv() => match event {
+                Ok(text) => Message::Text(text),
+                // Too slow to keep up. The client reconnects and reloads what it missed.
+                Err(RecvError::Lagged(_) | RecvError::Closed) => break,
+            },
+            _ = ping.tick() => {
+                if last_heard.elapsed() > SILENCE_LIMIT {
+                    break;
+                }
+                Message::Ping(Default::default())
+            }
+        };
+        let sent = tokio::time::timeout(Duration::from_secs(10), sink.send(out)).await;
+        if !matches!(sent, Ok(Ok(()))) {
+            break;
+        }
+    }
+    app.sfu.send(Command::Leave { session });
+    debug!(session, "disconnected");
+}
+
+async fn handle(
+    app: &App,
+    user: &User,
+    session: u64,
+    direct: &mpsc::UnboundedSender<ServerMsg>,
+    text: &str,
+) {
+    let message = match serde_json::from_str::<ClientMsg>(text) {
+        Ok(message) => message,
+        Err(e) => {
+            debug!(session, "ignoring malformed message: {e}");
+            return;
+        }
+    };
+    app.sfu.send(match message {
+        ClientMsg::VoiceJoin {
+            channel_id,
+            sdp,
+            mids,
+            muted,
+        } => {
+            if !matches!(chat::is_voice_channel(&app.db, &channel_id).await, Ok(true)) {
+                let message = "That voice channel does not exist".to_owned();
+                let _ = direct.send(ServerMsg::VoiceError { message });
+                return;
+            }
+            Command::Join {
+                session,
+                user: user.clone(),
+                channel_id,
+                sdp,
+                mids,
+                muted,
+                out: direct.clone(),
+            }
+        }
+        ClientMsg::VoiceAnswer { epoch, sdp } => Command::Answer {
+            session,
+            epoch,
+            sdp,
+        },
+        ClientMsg::VoiceUpdate { muted, sharing } => Command::Update {
+            session,
+            muted,
+            sharing,
+        },
+        ClientMsg::VoiceLeave => Command::Leave { session },
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn origin_must_match_host() {
+        let check = |origin: Option<&str>, host: &str| {
+            let mut headers = HeaderMap::new();
+            headers.insert(header::HOST, host.parse().unwrap());
+            if let Some(origin) = origin {
+                headers.insert(header::ORIGIN, origin.parse().unwrap());
+            }
+            same_origin(&headers)
+        };
+        assert!(check(Some("http://localhost:8081"), "localhost:8081"));
+        assert!(check(Some("https://chat.example"), "chat.example"));
+        assert!(check(None, "localhost:8081"));
+        assert!(!check(Some("http://localhost:8080"), "localhost:8081"));
+        assert!(!check(Some("https://evil.example"), "chat.example"));
+        assert!(!check(Some("null"), "chat.example"));
+    }
+}

@@ -1,0 +1,129 @@
+// Types and calls for the HTTP API, and the message types of the WebSocket.
+
+export interface User {
+  id: string;
+  name: string;
+}
+
+export interface Channel {
+  id: string;
+  name: string;
+  kind: 'text' | 'voice';
+}
+
+export interface Reaction {
+  emoji: string;
+  user_ids: string[];
+}
+
+export interface Message {
+  id: string;
+  channel_id: string;
+  root_id: string | null;
+  parent_id: string | null;
+  author_id: string;
+  author_name: string;
+  body: string;
+  created_at: number;
+  reply_count: number;
+  reactions: Reaction[];
+}
+
+export interface Participant {
+  session: number;
+  user_id: string;
+  name: string;
+  muted: boolean;
+  sharing: boolean;
+}
+
+export interface VoiceRoom {
+  channel_id: string;
+  participants: Participant[];
+}
+
+export type Source = 'mic' | 'screen' | 'screen_audio';
+
+export interface TrackInfo {
+  mid: string;
+  session: number;
+  source: Source;
+}
+
+export type ServerMsg =
+  | { type: 'hello'; session: number; voice: VoiceRoom[] }
+  | { type: 'channel_created'; channel: Channel }
+  | { type: 'message_created'; message: Message; root_reply_count: number | null }
+  | {
+      type: 'reactions_changed';
+      channel_id: string;
+      root_id: string | null;
+      message_id: string;
+      reactions: Reaction[];
+    }
+  | ({ type: 'voice_state' } & VoiceRoom)
+  | { type: 'voice_speaking'; session: number; speaking: boolean }
+  | { type: 'voice_answer'; sdp: string }
+  | { type: 'voice_offer'; epoch: number; sdp: string; tracks: TrackInfo[] }
+  | { type: 'voice_error'; message: string };
+
+export type ClientMsg =
+  | {
+      type: 'voice_join';
+      channel_id: string;
+      sdp: string;
+      mids: Record<Source, string>;
+      muted: boolean;
+    }
+  | { type: 'voice_answer'; epoch: number; sdp: string }
+  | { type: 'voice_update'; muted: boolean; sharing: boolean }
+  | { type: 'voice_leave' };
+
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+  ) {
+    super(message);
+  }
+}
+
+async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
+  let response: Response;
+  try {
+    response = await fetch(`/api${path}`, {
+      method,
+      headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+  } catch {
+    throw new ApiError('Cannot reach the server', 0);
+  }
+  if (!response.ok) {
+    const problem = await response.json().catch(() => null);
+    throw new ApiError(problem?.error ?? `The server answered ${response.status}`, response.status);
+  }
+  return response.status === 204 ? (undefined as T) : response.json();
+}
+
+export const api = {
+  me: () => call<User>('GET', '/me'),
+  register: (name: string, password: string) => call<User>('POST', '/register', { name, password }),
+  login: (name: string, password: string) => call<User>('POST', '/login', { name, password }),
+  logout: () => call<void>('POST', '/logout'),
+
+  channels: () => call<Channel[]>('GET', '/channels'),
+  createChannel: (name: string, kind: Channel['kind']) =>
+    call<Channel>('POST', '/channels', { name, kind }),
+
+  messages: (channel: string, before?: string) =>
+    call<{ messages: Message[]; has_more: boolean }>(
+      'GET',
+      `/channels/${channel}/messages${before ? `?before=${before}` : ''}`,
+    ),
+  replies: (root: string) => call<Message[]>('GET', `/messages/${root}/replies`),
+  post: (channel: string, body: string, parent?: string) =>
+    call<Message>('POST', `/channels/${channel}/messages`, { body, parent_id: parent }),
+  react: (message: string, emoji: string, on: boolean) =>
+    call<void>(on ? 'PUT' : 'DELETE', `/messages/${message}/reactions/${encodeURIComponent(emoji)}`),
+};

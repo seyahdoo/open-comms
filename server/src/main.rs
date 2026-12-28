@@ -1,0 +1,131 @@
+mod auth;
+mod chat;
+mod config;
+mod error;
+mod events;
+mod sfu;
+mod ws;
+
+use std::sync::Arc;
+
+use axum::{
+    Router,
+    extract::DefaultBodyLimit,
+    http::{HeaderName, HeaderValue, header},
+    routing::{get, post, put},
+};
+use mongodb::Database;
+use tower_http::{
+    services::{ServeDir, ServeFile},
+    set_header::SetResponseHeaderLayer,
+};
+use tracing::info;
+
+use crate::{config::Config, events::Bus, sfu::SfuHandle};
+
+/// Everything a request handler can reach. Cheap to clone.
+#[derive(Clone)]
+pub struct App {
+    pub db: Database,
+    pub bus: Bus,
+    pub sfu: SfuHandle,
+    /// Caps concurrent password hashing, which is deliberately slow and memory hungry.
+    pub hashing: Arc<tokio::sync::Semaphore>,
+}
+
+const CSP: &str = "default-src 'self'; connect-src 'self' ws: wss:; media-src 'self' blob: mediastream:; \
+                   img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| "info,str0m=warn,is=warn".into()),
+        )
+        .init();
+
+    let config = Config::from_env().await?;
+
+    let db = mongodb::Client::with_uri_str(&config.mongodb_uri)
+        .await?
+        .database(&config.mongodb_database);
+    auth::prepare(&db).await?;
+    chat::prepare(&db).await?;
+
+    let bus = Bus::new();
+    let sfu = sfu::start(config.media_port, config.media_addrs.clone(), bus.clone()).await?;
+
+    let app = App {
+        db,
+        bus,
+        sfu,
+        hashing: Arc::new(tokio::sync::Semaphore::new(4)),
+    };
+
+    let api = Router::new()
+        .route("/health", get(|| async { "ok" }))
+        .route("/register", post(auth::register))
+        .route("/login", post(auth::login))
+        .route("/logout", post(auth::logout))
+        .route("/me", get(auth::me))
+        .route(
+            "/channels",
+            get(chat::list_channels).post(chat::create_channel),
+        )
+        .route(
+            "/channels/{id}/messages",
+            get(chat::list_messages).post(chat::post_message),
+        )
+        .route("/messages/{id}/replies", get(chat::list_replies))
+        .route(
+            "/messages/{id}/reactions/{emoji}",
+            put(chat::add_reaction).delete(chat::remove_reaction),
+        )
+        .route("/ws", get(ws::upgrade))
+        .fallback(|| async { error::Error::NotFound("No such endpoint") })
+        .layer(DefaultBodyLimit::max(64 * 1024))
+        .with_state(app);
+
+    let web = ServeDir::new(&config.web_dir)
+        .fallback(ServeFile::new(format!("{}/index.html", config.web_dir)));
+
+    let router = Router::new()
+        .nest("/api", api)
+        .fallback_service(web)
+        .layer(header_layer(header::CONTENT_SECURITY_POLICY, CSP))
+        .layer(header_layer(header::X_CONTENT_TYPE_OPTIONS, "nosniff"))
+        .layer(header_layer(header::REFERRER_POLICY, "no-referrer"));
+
+    let listener = tokio::net::TcpListener::bind(config.bind).await?;
+    info!("listening on http://{}", config.bind);
+    axum::serve(listener, router)
+        .with_graceful_shutdown(shutdown())
+        .await?;
+    Ok(())
+}
+
+fn header_layer(name: HeaderName, value: &'static str) -> SetResponseHeaderLayer<HeaderValue> {
+    SetResponseHeaderLayer::overriding(name, HeaderValue::from_static(value))
+}
+
+/// Resolves on Ctrl+C or `docker stop`. Open WebSockets would hold a graceful
+/// shutdown forever, so the process exits shortly after the signal regardless.
+async fn shutdown() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        let mut term = signal(SignalKind::terminate()).expect("install SIGTERM handler");
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = term.recv() => {}
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = tokio::signal::ctrl_c().await;
+
+    tokio::spawn(async {
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        std::process::exit(0);
+    });
+}

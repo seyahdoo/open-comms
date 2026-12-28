@@ -1,0 +1,451 @@
+//! Channels, messages, nested replies and reactions.
+//!
+//! Every reply stores both its direct parent and the top-level message it hangs
+//! under. Channels list only top-level messages; a whole reply tree loads with one
+//! query on `root_id`.
+
+use axum::{
+    Json,
+    extract::{Path, Query, State},
+    http::StatusCode,
+};
+use bson::{Bson, DateTime, Document, doc, oid::ObjectId};
+use futures_util::TryStreamExt;
+use mongodb::{
+    Collection, Database, IndexModel,
+    options::{IndexOptions, ReturnDocument},
+};
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    App,
+    auth::User,
+    error::{Error, Result, is_duplicate},
+    events::ServerMsg,
+};
+
+const PAGE: usize = 50;
+const MAX_REPLIES: i64 = 1000;
+const MAX_BODY: usize = 4000;
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChannelKind {
+    Text,
+    Voice,
+}
+
+#[derive(Serialize, Deserialize)]
+struct ChannelDoc {
+    _id: ObjectId,
+    name: String,
+    name_key: String,
+    kind: ChannelKind,
+    created_at: DateTime,
+}
+
+#[derive(Serialize, Deserialize)]
+struct MessageDoc {
+    _id: ObjectId,
+    channel_id: ObjectId,
+    /// Top-level message of the thread; null when this is one.
+    root_id: Option<ObjectId>,
+    /// Message this one directly replies to.
+    parent_id: Option<ObjectId>,
+    author_id: ObjectId,
+    author_name: String,
+    body: String,
+    created_at: DateTime,
+    /// Replies at any depth. Only maintained on top-level messages.
+    reply_count: i64,
+    /// Emoji to the ids of the users who reacted with it.
+    reactions: Document,
+}
+
+#[derive(Clone, Serialize)]
+pub struct Channel {
+    id: String,
+    name: String,
+    kind: ChannelKind,
+}
+
+#[derive(Clone, Serialize)]
+pub struct Message {
+    id: String,
+    channel_id: String,
+    root_id: Option<String>,
+    parent_id: Option<String>,
+    author_id: String,
+    author_name: String,
+    body: String,
+    created_at: i64,
+    reply_count: i64,
+    reactions: Vec<Reaction>,
+}
+
+#[derive(Clone, Serialize)]
+pub struct Reaction {
+    emoji: String,
+    user_ids: Vec<String>,
+}
+
+impl From<ChannelDoc> for Channel {
+    fn from(c: ChannelDoc) -> Self {
+        Self {
+            id: c._id.to_hex(),
+            name: c.name,
+            kind: c.kind,
+        }
+    }
+}
+
+impl From<MessageDoc> for Message {
+    fn from(m: MessageDoc) -> Self {
+        Self {
+            id: m._id.to_hex(),
+            channel_id: m.channel_id.to_hex(),
+            root_id: m.root_id.map(|id| id.to_hex()),
+            parent_id: m.parent_id.map(|id| id.to_hex()),
+            author_id: m.author_id.to_hex(),
+            author_name: m.author_name,
+            body: m.body,
+            created_at: m.created_at.timestamp_millis(),
+            reply_count: m.reply_count,
+            reactions: reactions(&m.reactions),
+        }
+    }
+}
+
+fn reactions(stored: &Document) -> Vec<Reaction> {
+    stored
+        .iter()
+        .filter_map(|(emoji, users)| {
+            let user_ids: Vec<String> = users
+                .as_array()?
+                .iter()
+                .filter_map(Bson::as_object_id)
+                .map(|id| id.to_hex())
+                .collect();
+            (!user_ids.is_empty()).then(|| Reaction {
+                emoji: emoji.clone(),
+                user_ids,
+            })
+        })
+        .collect()
+}
+
+fn channels(db: &Database) -> Collection<ChannelDoc> {
+    db.collection("channels")
+}
+
+fn messages(db: &Database) -> Collection<MessageDoc> {
+    db.collection("messages")
+}
+
+pub async fn prepare(db: &Database) -> mongodb::error::Result<()> {
+    channels(db)
+        .create_index(
+            IndexModel::builder()
+                .keys(doc! { "kind": 1, "name_key": 1 })
+                .options(IndexOptions::builder().unique(true).build())
+                .build(),
+        )
+        .await?;
+    for keys in [
+        doc! { "channel_id": 1, "root_id": 1, "_id": -1 },
+        doc! { "root_id": 1, "_id": 1 },
+    ] {
+        messages(db)
+            .create_index(IndexModel::builder().keys(keys).build())
+            .await?;
+    }
+
+    if channels(db).find_one(doc! {}).await?.is_none() {
+        channels(db)
+            .insert_many([
+                new_channel("general", ChannelKind::Text),
+                new_channel("Lounge", ChannelKind::Voice),
+            ])
+            .await?;
+    }
+    Ok(())
+}
+
+fn new_channel(name: &str, kind: ChannelKind) -> ChannelDoc {
+    ChannelDoc {
+        _id: ObjectId::new(),
+        name: name.to_owned(),
+        name_key: name.to_lowercase(),
+        kind,
+        created_at: DateTime::now(),
+    }
+}
+
+pub async fn is_voice_channel(db: &Database, id: &str) -> Result<bool> {
+    let Ok(id) = ObjectId::parse_str(id) else {
+        return Ok(false);
+    };
+    let found = channels(db).find_one(doc! { "_id": id }).await?;
+    Ok(found.is_some_and(|c| c.kind == ChannelKind::Voice))
+}
+
+pub async fn list_channels(State(app): State<App>, _: User) -> Result<Json<Vec<Channel>>> {
+    let all: Vec<ChannelDoc> = channels(&app.db)
+        .find(doc! {})
+        .sort(doc! { "_id": 1 })
+        .await?
+        .try_collect()
+        .await?;
+    Ok(Json(all.into_iter().map(Channel::from).collect()))
+}
+
+#[derive(Deserialize)]
+pub struct NewChannel {
+    name: String,
+    kind: ChannelKind,
+}
+
+pub async fn create_channel(
+    State(app): State<App>,
+    _: User,
+    Json(input): Json<NewChannel>,
+) -> Result<(StatusCode, Json<Channel>)> {
+    let name = input.name.trim();
+    if !(1..=40).contains(&name.chars().count()) || name.chars().any(char::is_control) {
+        return Err(Error::Invalid("Use a channel name of 1 to 40 characters"));
+    }
+    let channel = new_channel(name, input.kind);
+    match channels(&app.db).insert_one(&channel).await {
+        Ok(_) => {}
+        Err(e) if is_duplicate(&e) => {
+            return Err(Error::Conflict("There is already a channel with that name"));
+        }
+        Err(e) => return Err(e.into()),
+    }
+    let channel = Channel::from(channel);
+    app.bus.send(&ServerMsg::ChannelCreated {
+        channel: channel.clone(),
+    });
+    Ok((StatusCode::CREATED, Json(channel)))
+}
+
+#[derive(Deserialize)]
+pub struct Before {
+    before: Option<String>,
+}
+
+#[derive(Serialize)]
+pub struct Page {
+    /// Oldest first.
+    messages: Vec<Message>,
+    has_more: bool,
+}
+
+pub async fn list_messages(
+    State(app): State<App>,
+    _: User,
+    Path(channel): Path<String>,
+    Query(page): Query<Before>,
+) -> Result<Json<Page>> {
+    let mut filter = doc! { "channel_id": parse_id(&channel)?, "root_id": null };
+    if let Some(before) = page.before {
+        filter.insert("_id", doc! { "$lt": parse_id(&before)? });
+    }
+    let mut found: Vec<MessageDoc> = messages(&app.db)
+        .find(filter)
+        .sort(doc! { "_id": -1 })
+        .limit(PAGE as i64 + 1)
+        .await?
+        .try_collect()
+        .await?;
+    let has_more = found.len() > PAGE;
+    found.truncate(PAGE);
+    Ok(Json(Page {
+        messages: found.into_iter().rev().map(Message::from).collect(),
+        has_more,
+    }))
+}
+
+/// All replies below a top-level message, at every depth, oldest first.
+pub async fn list_replies(
+    State(app): State<App>,
+    _: User,
+    Path(root): Path<String>,
+) -> Result<Json<Vec<Message>>> {
+    let found: Vec<MessageDoc> = messages(&app.db)
+        .find(doc! { "root_id": parse_id(&root)? })
+        .sort(doc! { "_id": 1 })
+        .limit(MAX_REPLIES)
+        .await?
+        .try_collect()
+        .await?;
+    Ok(Json(found.into_iter().map(Message::from).collect()))
+}
+
+#[derive(Deserialize)]
+pub struct NewMessage {
+    body: String,
+    parent_id: Option<String>,
+}
+
+pub async fn post_message(
+    State(app): State<App>,
+    user: User,
+    Path(channel): Path<String>,
+    Json(input): Json<NewMessage>,
+) -> Result<(StatusCode, Json<Message>)> {
+    let channel_id = parse_id(&channel)?;
+    let body = input.body.trim();
+    if body.is_empty() {
+        return Err(Error::Invalid("Write something first"));
+    }
+    if body.chars().count() > MAX_BODY {
+        return Err(Error::Invalid("Messages can be up to 4000 characters"));
+    }
+
+    let mut message = MessageDoc {
+        _id: ObjectId::new(),
+        channel_id,
+        root_id: None,
+        parent_id: None,
+        author_id: user.id,
+        author_name: user.name,
+        body: body.to_owned(),
+        created_at: DateTime::now(),
+        reply_count: 0,
+        reactions: Document::new(),
+    };
+
+    let mut root_reply_count = None;
+    if let Some(parent) = input.parent_id {
+        let parent = messages(&app.db)
+            .find_one(doc! { "_id": parse_id(&parent)?, "channel_id": channel_id })
+            .await?
+            .ok_or(Error::NotFound(
+                "The message you are replying to does not exist",
+            ))?;
+        let root_id = parent.root_id.unwrap_or(parent._id);
+        message.root_id = Some(root_id);
+        message.parent_id = Some(parent._id);
+        // Counting first makes the limit exact even when replies arrive together.
+        let root = messages(&app.db)
+            .find_one_and_update(
+                doc! { "_id": root_id, "reply_count": { "$lt": MAX_REPLIES } },
+                doc! { "$inc": { "reply_count": 1 } },
+            )
+            .return_document(ReturnDocument::After)
+            .await?
+            .ok_or(Error::Invalid("This thread is full"))?;
+        root_reply_count = Some(root.reply_count);
+    } else {
+        let channel = channels(&app.db)
+            .find_one(doc! { "_id": channel_id })
+            .await?
+            .ok_or(Error::NotFound("That channel does not exist"))?;
+        if channel.kind != ChannelKind::Text {
+            return Err(Error::Invalid("Voice channels have no messages"));
+        }
+    }
+    messages(&app.db).insert_one(&message).await?;
+
+    let message = Message::from(message);
+    app.bus.send(&ServerMsg::MessageCreated {
+        message: message.clone(),
+        root_reply_count,
+    });
+    Ok((StatusCode::CREATED, Json(message)))
+}
+
+pub async fn add_reaction(
+    state: State<App>,
+    user: User,
+    path: Path<(String, String)>,
+) -> Result<StatusCode> {
+    change_reaction(state, user, path, "$addToSet").await
+}
+
+pub async fn remove_reaction(
+    state: State<App>,
+    user: User,
+    path: Path<(String, String)>,
+) -> Result<StatusCode> {
+    change_reaction(state, user, path, "$pull").await
+}
+
+async fn change_reaction(
+    State(app): State<App>,
+    user: User,
+    Path((id, emoji)): Path<(String, String)>,
+    operator: &str,
+) -> Result<StatusCode> {
+    if !is_emoji(&emoji) {
+        return Err(Error::Invalid("That is not an emoji"));
+    }
+    let mut change = Document::new();
+    change.insert(format!("reactions.{emoji}"), user.id);
+    let mut update = Document::new();
+    update.insert(operator, change);
+
+    let message = messages(&app.db)
+        .find_one_and_update(doc! { "_id": parse_id(&id)? }, update)
+        .return_document(ReturnDocument::After)
+        .await?
+        .ok_or(Error::NotFound("That message does not exist"))?;
+    app.bus.send(&ServerMsg::ReactionsChanged {
+        channel_id: message.channel_id.to_hex(),
+        root_id: message.root_id.map(|id| id.to_hex()),
+        message_id: message._id.to_hex(),
+        reactions: reactions(&message.reactions),
+    });
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// The emoji becomes a field name, so plain text and MongoDB's special characters must
+/// not get through. ASCII is only valid inside keycaps such as "1️⃣".
+fn is_emoji(s: &str) -> bool {
+    let keycap = s.ends_with('\u{20e3}');
+    !s.is_empty()
+        && s.len() <= 40
+        && s.chars().all(|c| {
+            (keycap && (c.is_ascii_digit() || c == '#' || c == '*'))
+                || !(c.is_ascii() || c.is_alphanumeric() || c.is_whitespace() || c.is_control())
+        })
+}
+
+fn parse_id(id: &str) -> Result<ObjectId> {
+    ObjectId::parse_str(id).map_err(|_| Error::NotFound("Not found"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn emoji() {
+        for good in ["👍", "❤️", "👩‍👩‍👧‍👦", "🇹🇷", "1️⃣", "👋🏽"]
+        {
+            assert!(is_emoji(good), "{good}");
+        }
+        for bad in [
+            "",
+            "a",
+            "1",
+            "$set",
+            "👍.x",
+            "é",
+            "👍 👍",
+            "\u{0}",
+            &"👍".repeat(11),
+        ] {
+            assert!(!is_emoji(bad), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn empty_reactions_are_hidden() {
+        let id = ObjectId::new();
+        let shown = reactions(&doc! { "👍": [id], "🎉": [] });
+        assert_eq!(shown.len(), 1);
+        assert_eq!(shown[0].user_ids, [id.to_hex()]);
+    }
+}

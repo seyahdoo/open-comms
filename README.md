@@ -1,0 +1,85 @@
+# Open Comms
+
+Text and voice channels in the browser, on your own server. See [Requirements.md](Requirements.md)
+for what it is meant to do.
+
+- **Text:** messages, replies to replies (folded away inside the message), emoji reactions, all live.
+- **Voice:** relayed by the server, with screen, window and audio sharing.
+- **Accounts:** a name and a password. Everyone who is signed in can do everything.
+
+## Run
+
+You need Docker.
+
+1. Copy `.env.example` to `.env` and set `MEDIA_HOST` to this machine's network address, such as
+   `192.168.1.10`. Voice needs it; everything else works without.
+2. `docker compose up --build -d`
+3. Open http://localhost:8080 and create an account.
+
+`docker compose stop` stops it, and `docker compose down` removes the containers. Both keep the data.
+`docker compose down -v` also deletes the data.
+
+### From a phone or another computer
+
+Browsers only allow the microphone and screen sharing over HTTPS (or on localhost). To try it on your
+own network:
+
+```
+docker compose --profile https up --build -d
+```
+
+Then open `https://<MEDIA_HOST>:8443` and accept the certificate warning. This makes the app reachable
+for everyone on your network, and anyone who can reach it can create an account.
+
+On a real server, use an HTTPS proxy with a proper certificate in front of `localhost:8080`. It must
+pass on WebSockets, the original `Host` header and `X-Forwarded-Proto`. Set `MEDIA_HOST` to the public
+address and open UDP port 3478 in the firewall; voice does not go through the proxy.
+
+## Develop
+
+The server needs a MongoDB on `localhost:27017`, for example
+`docker run --rm -p 127.0.0.1:27017:27017 mongo:7`.
+
+```
+cargo run            # server on :8080
+
+cd web               # in a second terminal
+npm install
+npm run dev          # client on :5173, with live reload
+```
+
+Tests:
+
+```
+cargo test
+
+# Browser tests, on a separate instance with its own data. They need Chrome.
+docker compose --env-file .env --env-file e2e/test.env -p open-comms-test up --build -d
+npm --prefix e2e install
+npm --prefix e2e test
+docker compose -p open-comms-test down -v
+```
+
+## How it fits together
+
+| Path | What it is |
+| --- | --- |
+| `server/src/auth.rs` | Accounts and login sessions |
+| `server/src/chat.rs` | Channels, messages, replies, reactions |
+| `server/src/ws.rs` | The WebSocket that carries live updates and voice signalling |
+| `server/src/sfu.rs` | The voice and screen-share relay |
+| `web/src/store.ts` | Client state and actions |
+| `web/src/voice.ts` | The client's side of voice |
+| `e2e/` | Browser tests |
+
+Voice uses two WebRTC connections per person: one to send, which only the browser offers, and one to
+receive, which only the server offers. Because neither can be offered from both ends, there are no
+conflicting offers to untangle. All media uses a single UDP port.
+
+## Known limits
+
+- Phone browsers cannot share their screen; they can watch. Which kinds of sound can be shared depends
+  on the browser and system.
+- There is no TURN server, so voice fails on networks that block UDP.
+- There is no limit on sign-in attempts and no way to reset a password, edit a message or delete
+  anything yet.

@@ -1,0 +1,301 @@
+import { type Browser, type BrowserContext, expect, type Page, test } from '@playwright/test';
+
+const PASSWORD = 'correct horse battery';
+const unique = () => Math.random().toString(36).slice(2, 8);
+
+// Playwright leaves these open, and then their users would stay in the voice channel.
+const contexts: BrowserContext[] = [];
+test.afterEach(async () => {
+  await Promise.all(contexts.splice(0).map((c) => c.close()));
+});
+
+/** Opens the app in a browser profile of its own, signed in as a new user. */
+async function newUser(browser: Browser, prefix: string) {
+  const context = await browser.newContext();
+  contexts.push(context);
+  await context.addInitScript(() => {
+    // Keep the connections, so tests can check what really arrives.
+    const w = window as any;
+    w.connections = [];
+    const Original = window.RTCPeerConnection;
+    window.RTCPeerConnection = class extends Original {
+      constructor(config?: RTCConfiguration) {
+        super(config);
+        w.connections.push(this);
+      }
+    };
+    // Stands in for the screen picker, which cannot be automated: a green picture and a tone.
+    navigator.mediaDevices.getDisplayMedia = async () => {
+      const canvas = Object.assign(document.createElement('canvas'), { width: 1280, height: 720 });
+      const draw = canvas.getContext('2d')!;
+      let n = 0;
+      setInterval(() => {
+        draw.fillStyle = '#00c000';
+        draw.fillRect(0, 0, 1280, 720);
+        draw.fillStyle = '#fff';
+        draw.fillRect((n++ * 8) % 1280, 0, 8, 40);
+      }, 50);
+      const audio = new AudioContext();
+      const tone = audio.createOscillator();
+      const out = audio.createMediaStreamDestination();
+      tone.connect(out);
+      tone.start();
+      const stream = canvas.captureStream(20);
+      stream.addTrack(out.stream.getAudioTracks()[0]!);
+      return stream;
+    };
+  });
+  const page = await context.newPage();
+  const errors: string[] = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  const name = `${prefix}-${unique()}`;
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Create an account' }).click();
+  // Only from here on: asking "am I signed in?" before is answered with an expected 401.
+  page.on('console', (m) => m.type() === 'error' && errors.push(m.text()));
+  await page.getByLabel('Name').fill(name);
+  await page.getByLabel('Password').fill(PASSWORD);
+  await page.getByRole('button', { name: 'Create account' }).click();
+  await expect(page.getByRole('button', { name: 'general' })).toBeVisible();
+  return { page, name, context, errors };
+}
+
+const message = (page: Page, text: string) =>
+  page.locator('article').filter({ has: page.getByText(text, { exact: true }) }).last();
+
+async function say(page: Page, text: string) {
+  const box = page.getByRole('textbox', { name: /^Message #/ });
+  await box.fill(text);
+  await box.press('Enter');
+}
+
+async function reply(page: Page, to: string, text: string) {
+  const own = message(page, to).locator('.message-own').first();
+  await own.hover();
+  await own.getByRole('button', { name: 'Reply' }).click();
+  const box = page.getByRole('textbox', { name: /^Reply to/ });
+  await box.fill(text);
+  await box.press('Enter');
+  await expect(box).toBeHidden();
+}
+
+/** Sound energy received so far, per incoming audio track. */
+const heard = (page: Page) =>
+  page.evaluate(async () => {
+    const energy: number[] = [];
+    for (const pc of (window as any).connections as RTCPeerConnection[]) {
+      if (pc.connectionState === 'closed') continue;
+      (await pc.getStats()).forEach((s) => {
+        if (s.type === 'inbound-rtp' && s.kind === 'audio') energy.push(s.totalAudioEnergy ?? 0);
+      });
+    }
+    return energy;
+  });
+
+async function expectNewSound(page: Page, tracks: number) {
+  const before = await heard(page);
+  await expect
+    .poll(async () => {
+      const now = await heard(page);
+      return now.filter((e, i) => e > (before[i] ?? 0) + 1e-6).length;
+    })
+    .toBe(tracks);
+}
+
+async function joinVoice(page: Page, channel = 'Lounge') {
+  await page.getByRole('button', { name: channel, exact: true }).first().click();
+  await page.getByRole('button', { name: 'Join voice' }).click();
+  await expect(page.locator('.voice-status strong')).toHaveText('Connected');
+}
+
+test('accounts need the right password', async ({ browser }) => {
+  const ada = await newUser(browser, 'ada');
+  await ada.page.getByRole('button', { name: 'Sign out' }).click();
+  await ada.page.getByLabel('Name').fill(ada.name);
+  await ada.page.getByLabel('Password').fill('wrong password');
+  await ada.page.getByRole('button', { name: 'Sign in' }).click();
+  await expect(ada.page.getByRole('alert')).toHaveText('Wrong name or password');
+  await ada.page.getByLabel('Password').fill(PASSWORD);
+  await ada.page.getByRole('button', { name: 'Sign in' }).click();
+  await expect(ada.page.getByRole('button', { name: 'general' })).toBeVisible();
+
+  await ada.page.reload();
+  await expect(ada.page.getByText(ada.name)).toBeVisible();
+
+  const other = await browser.newContext();
+  const taken = await other.request.post('/api/register', {
+    data: { name: ada.name.toUpperCase(), password: PASSWORD },
+  });
+  expect(taken.status()).toBe(409);
+  expect((await other.request.get('/api/channels')).status()).toBe(401);
+});
+
+test('messages, nested replies and reactions appear live for others', async ({ browser }) => {
+  const [ada, bob] = await Promise.all([newUser(browser, 'ada'), newUser(browser, 'bob')]);
+  const id = unique();
+  await say(ada.page, `hello ${id}`);
+  await expect(message(bob.page, `hello ${id}`)).toContainText(ada.name);
+
+  await reply(bob.page, `hello ${id}`, `first ${id}`);
+  // Hidden inside the message until opened.
+  const toggle = message(ada.page, `hello ${id}`).getByRole('button', { name: '1 reply' });
+  await expect(toggle).toBeVisible();
+  await expect(ada.page.getByText(`first ${id}`)).toBeHidden();
+  await toggle.click();
+  await reply(ada.page, `first ${id}`, `second ${id}`);
+
+  // Bob's thread is already open and nests the reply under the one it answers.
+  await expect(message(bob.page, `first ${id}`).locator('article')).toContainText(`second ${id}`);
+  await message(bob.page, `hello ${id}`).getByRole('button', { name: '2 replies' }).click();
+  await expect(bob.page.getByText(`second ${id}`)).toBeHidden();
+
+  const own = message(ada.page, `hello ${id}`).locator('.message-own').first();
+  await own.hover();
+  await own.getByRole('button', { name: 'Add reaction' }).click();
+  await ada.page.getByRole('button', { name: '🎉', exact: true }).click();
+  const chip = message(bob.page, `hello ${id}`).getByRole('button', { name: '🎉 1' });
+  await expect(chip).toHaveAttribute('aria-pressed', 'false');
+  await chip.click();
+  const both = message(ada.page, `hello ${id}`).getByRole('button', { name: '🎉 2' });
+  await expect(both).toHaveAttribute('aria-pressed', 'true');
+  await both.click();
+  await expect(message(bob.page, `hello ${id}`).getByRole('button', { name: '🎉 1' })).toBeVisible();
+  expect([...ada.errors, ...bob.errors]).toEqual([]);
+});
+
+test('markup in messages is shown as text', async ({ browser }) => {
+  const { page, errors } = await newUser(browser, 'eve');
+  const text = `<img src=x onerror=alert(1)> ${unique()}`;
+  await say(page, text);
+  await expect(page.getByText(text)).toBeVisible();
+  await expect(page.locator('.messages img')).toHaveCount(0);
+  expect(errors).toEqual([]);
+});
+
+test('older messages load on demand, and unread channels are marked', async ({ browser }) => {
+  const [ada, bob] = await Promise.all([newUser(browser, 'ada'), newUser(browser, 'bob')]);
+  const name = `history-${unique()}`;
+  await ada.page.getByRole('button', { name: 'Add text channel' }).click();
+  await ada.page.getByRole('textbox', { name: 'Channel name' }).fill(name);
+  await ada.page.getByRole('button', { name: 'Add', exact: true }).click();
+  await expect(ada.page.getByRole('heading', { name })).toBeVisible();
+
+  const channels = await (await ada.context.request.get('/api/channels')).json();
+  const { id } = channels.find((c: { name: string }) => c.name === name);
+  for (let i = 1; i <= 60; i++) {
+    await ada.context.request.post(`/api/channels/${id}/messages`, { data: { body: `line ${i}` } });
+  }
+  const entry = bob.page.getByRole('button', { name });
+  await expect(entry).toHaveClass(/unread/);
+  await entry.click();
+  await expect(entry).not.toHaveClass(/unread/);
+  await expect(bob.page.getByText('line 60', { exact: true })).toBeInViewport();
+  await expect(bob.page.getByText('line 10', { exact: true })).toHaveCount(0);
+  await bob.page.getByRole('button', { name: 'Load older messages' }).click();
+  await expect(bob.page.getByText('line 1', { exact: true })).toBeAttached();
+  await expect(bob.page.locator('article')).toHaveCount(60);
+});
+
+test('three people hear each other, and mute works', async ({ browser }) => {
+  const users = [];
+  for (const name of ['ada', 'bob', 'cem']) users.push(await newUser(browser, name));
+  // All at once, which is the hardest case for the connection setup.
+  await Promise.all(users.map((u) => joinVoice(u.page)));
+  for (const u of users) {
+    await expect(u.page.locator('.people li')).toHaveCount(3);
+    await expectNewSound(u.page, 2);
+  }
+  const [ada, bob, cem] = users as [(typeof users)[0], (typeof users)[0], (typeof users)[0]];
+
+  await expect(bob.page.locator('.people .speaking').first()).toBeVisible();
+  await ada.page.getByRole('main').getByRole('button', { name: 'Mute' }).click();
+  await expect(bob.page.locator('.people li', { hasText: ada.name }).locator('.flags .icon')).toBeVisible();
+  await bob.page.waitForTimeout(1000);
+  await expectNewSound(bob.page, 1);
+
+  await cem.page.getByRole('main').getByRole('button', { name: 'Leave voice' }).click();
+  await expect(bob.page.locator('.people li')).toHaveCount(2);
+  await ada.context.close(); // Closing the browser counts as leaving.
+  await expect(bob.page.locator('.people li')).toHaveCount(1);
+  expect([...bob.errors, ...cem.errors]).toEqual([]);
+});
+
+test('a shared screen reaches others, with sound, also when they join later', async ({ browser }) => {
+  const [ada, bob, cem] = await Promise.all(['ada', 'bob', 'cem'].map((n) => newUser(browser, n)));
+  await joinVoice(ada!.page);
+  await joinVoice(bob!.page);
+
+  const picture = async (page: Page) =>
+    page.getByLabel(`${ada!.name}'s screen`).evaluate((video: HTMLVideoElement) => {
+      const canvas = document.createElement('canvas');
+      const draw = canvas.getContext('2d')!;
+      draw.drawImage(video, 0, 0, 1, 1, 0, 0, 1, 1);
+      draw.drawImage(video, video.videoWidth / 2, video.videoHeight / 2, 1, 1, 0, 0, 1, 1);
+      const [r, g, b] = draw.getImageData(0, 0, 1, 1).data;
+      return g! > 120 && r! < 80 && b! < 80 ? 'green' : `rgb ${r} ${g} ${b}`;
+    });
+
+  // Twice, because starting again reuses the same connection.
+  for (let round = 0; round < 2; round++) {
+    await ada!.page.getByRole('main').getByRole('button', { name: 'Share screen' }).click();
+    await expect(ada!.page.getByLabel('Your screen')).toBeVisible();
+    await expect.poll(() => picture(bob!.page)).toBe('green');
+    await expectNewSound(bob!.page, 2);
+    if (round === 0) {
+      await ada!.page.getByRole('main').getByRole('button', { name: 'Stop sharing' }).click();
+      await expect(bob!.page.locator('video')).toHaveCount(0);
+    }
+  }
+  await joinVoice(cem!.page);
+  await expect.poll(() => picture(cem!.page)).toBe('green');
+  expect([...ada!.errors, ...bob!.errors, ...cem!.errors]).toEqual([]);
+});
+
+test('voice and messages recover from a lost connection', async ({ browser }) => {
+  const [ada, bob] = await Promise.all([newUser(browser, 'ada'), newUser(browser, 'bob')]);
+  await joinVoice(ada.page);
+  await joinVoice(bob.page);
+  await ada.page.evaluate(() => {
+    // Cut every media connection without telling the app, as a network change would.
+    for (const pc of (window as any).connections as RTCPeerConnection[]) {
+      if (pc.connectionState === 'closed') continue;
+      Object.defineProperty(pc, 'connectionState', { value: 'failed' });
+      pc.dispatchEvent(new Event('connectionstatechange'));
+    }
+  });
+  await expect(ada.page.locator('.voice-status strong')).toHaveText('Reconnecting…');
+  await expect(ada.page.locator('.voice-status strong')).toHaveText('Connected');
+  await expectNewSound(bob.page, 1);
+  await expectNewSound(ada.page, 1);
+  await expect(bob.page.locator('.people li')).toHaveCount(2);
+});
+
+test('works on a phone-sized touch screen', async ({ browser }) => {
+  const { page } = await newUserOnPhone(browser);
+  const id = unique();
+  await page.getByRole('textbox', { name: /^Message #/ }).fill(`from my phone ${id}`);
+  await page.getByRole('button', { name: 'Send' }).tap();
+  await expect(page.getByText(`from my phone ${id}`)).toBeVisible();
+  const width = await page.evaluate(() => document.documentElement.scrollWidth);
+  expect(width).toBeLessThanOrEqual(390);
+  await page.getByRole('button', { name: 'Channels' }).tap();
+  await page.getByRole('button', { name: 'Lounge' }).tap();
+  await page.getByRole('button', { name: 'Join voice' }).tap();
+  await expect(page.getByRole('main').getByRole('button', { name: 'Leave voice' })).toBeInViewport();
+});
+
+async function newUserOnPhone(browser: Browser) {
+  const context = await browser.newContext({
+    viewport: { width: 390, height: 844 },
+    hasTouch: true,
+    isMobile: true,
+  });
+  contexts.push(context);
+  const page = await context.newPage();
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Create an account' }).tap();
+  await page.getByLabel('Name').fill(`phone-${unique()}`);
+  await page.getByLabel('Password').fill(PASSWORD);
+  await page.getByRole('button', { name: 'Create account' }).tap();
+  return { page };
+}

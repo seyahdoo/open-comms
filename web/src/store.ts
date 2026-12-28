@@ -1,0 +1,276 @@
+// Everything the screens show, and the actions that change it.
+
+import { batch, computed, signal } from '@preact/signals';
+import {
+  api,
+  ApiError,
+  type Channel,
+  type Message,
+  type Participant,
+  type ServerMsg,
+  type User,
+} from './api';
+import { connect, disconnect } from './socket';
+import * as voice from './voice';
+
+/** `undefined` until we know whether there is a session. */
+export const me = signal<User | null | undefined>(undefined);
+export const channels = signal<Channel[]>([]);
+export const selectedId = signal<string | null>(null);
+export const selected = computed(() => channels.value.find((c) => c.id === selectedId.value));
+export const unread = signal<ReadonlySet<string>>(new Set());
+
+/** Top-level messages of the selected channel, oldest first. */
+export const messages = signal<Message[]>([]);
+export const hasMore = signal(false);
+export const loading = signal(false);
+/** Reply trees that have been opened, as flat lists by top-level message id. */
+export const threads = signal<ReadonlyMap<string, Message[]>>(new Map());
+
+export const rooms = signal<ReadonlyMap<string, Participant[]>>(new Map());
+export const speaking = signal<ReadonlySet<number>>(new Set());
+
+export const toast = signal<string | null>(null);
+let toastTimer: number | undefined;
+
+export function notify(problem: unknown) {
+  toast.value = problem instanceof Error ? problem.message : String(problem);
+  clearTimeout(toastTimer);
+  toastTimer = window.setTimeout(() => (toast.value = null), 6000);
+}
+
+/** Runs an action and shows its error, if any. Returns whether it worked. */
+export async function attempt(action: () => Promise<unknown>): Promise<boolean> {
+  try {
+    await action();
+    return true;
+  } catch (e) {
+    if (e instanceof ApiError && e.status === 401 && me.value) signedOut();
+    notify(e);
+    return false;
+  }
+}
+
+export async function start() {
+  try {
+    signedIn(await api.me());
+  } catch (e) {
+    me.value = null;
+    if (!(e instanceof ApiError && e.status === 401)) notify(e);
+  }
+}
+
+export function signedIn(user: User) {
+  me.value = user;
+  connect(onServerMessage);
+}
+
+export async function signOut() {
+  if (await attempt(api.logout)) signedOut();
+}
+
+function signedOut() {
+  voice.leave();
+  disconnect();
+  batch(() => {
+    me.value = null;
+    channels.value = [];
+    selectedId.value = null;
+    unread.value = new Set();
+    messages.value = [];
+    threads.value = new Map();
+    rooms.value = new Map();
+    speaking.value = new Set();
+  });
+}
+
+export async function select(id: string) {
+  batch(() => {
+    selectedId.value = id;
+    messages.value = [];
+    hasMore.value = false;
+    threads.value = new Map();
+    unread.value = without(unread.value, id);
+  });
+  localStorage.setItem('channel', id);
+  await loadMessages();
+}
+
+async function loadMessages() {
+  const channel = selected.value;
+  if (channel?.kind !== 'text') return;
+  loading.value = true;
+  await attempt(async () => {
+    const page = await api.messages(channel.id);
+    if (selectedId.value !== channel.id) return;
+    const last = page.messages.at(-1)?.id ?? '';
+    batch(() => {
+      // Keep what arrived over the socket while the page was loading.
+      messages.value = [...page.messages, ...messages.value.filter((m) => m.id > last)];
+      hasMore.value = page.has_more;
+    });
+  });
+  if (selectedId.value === channel.id) loading.value = false;
+}
+
+export async function loadOlder() {
+  const channel = selectedId.value;
+  const first = messages.value[0];
+  if (!channel || !first || loading.value) return;
+  loading.value = true;
+  await attempt(async () => {
+    const page = await api.messages(channel, first.id);
+    if (selectedId.value !== channel) return;
+    batch(() => {
+      messages.value = [...page.messages, ...messages.value];
+      hasMore.value = page.has_more;
+    });
+  });
+  if (selectedId.value === channel) loading.value = false;
+}
+
+export async function openThread(root: string) {
+  await attempt(async () => {
+    const replies = await api.replies(root);
+    setThread(root, merge(replies, threads.value.get(root) ?? []));
+  });
+}
+
+export function closeThread(root: string) {
+  const next = new Map(threads.value);
+  next.delete(root);
+  threads.value = next;
+}
+
+export async function post(channel: string, body: string, parent?: Message): Promise<boolean> {
+  return attempt(async () => {
+    const message = await api.post(channel, body, parent?.id);
+    const root = message.root_id;
+    if (!root) return addMessage(message);
+    // Show a reply right away, together with the rest of its thread.
+    if (threads.value.has(root)) addReply(root, message);
+    else await openThread(root);
+  });
+}
+
+export async function toggleReaction(message: Message, emoji: string) {
+  const mine = message.reactions.some(
+    (r) => r.emoji === emoji && r.user_ids.includes(me.value?.id ?? ''),
+  );
+  await attempt(() => api.react(message.id, emoji, !mine));
+}
+
+export async function createChannel(name: string, kind: Channel['kind']): Promise<boolean> {
+  return attempt(async () => {
+    const channel = await api.createChannel(name, kind);
+    addChannel(channel);
+    await select(channel.id);
+  });
+}
+
+function addChannel(channel: Channel) {
+  if (!channels.value.some((c) => c.id === channel.id)) {
+    channels.value = [...channels.value, channel];
+  }
+}
+
+function addMessage(message: Message) {
+  if (message.channel_id === selectedId.value) messages.value = merge(messages.value, [message]);
+}
+
+function addReply(root: string, reply: Message) {
+  const thread = threads.value.get(root);
+  if (thread) setThread(root, merge(thread, [reply]));
+}
+
+function setThread(root: string, replies: Message[]) {
+  threads.value = new Map(threads.value).set(root, replies);
+}
+
+/** Combines two lists without duplicates. Ids sort by creation time. */
+function merge(a: Message[], b: Message[]): Message[] {
+  const byId = new Map([...a, ...b].map((m) => [m.id, m]));
+  return [...byId.values()].sort((x, y) => (x.id < y.id ? -1 : 1));
+}
+
+function without<T>(set: ReadonlySet<T>, item: T): ReadonlySet<T> {
+  if (!set.has(item)) return set;
+  const next = new Set(set);
+  next.delete(item);
+  return next;
+}
+
+function patch(list: Message[], id: string, change: Partial<Message>): Message[] {
+  return list.map((m) => (m.id === id ? { ...m, ...change } : m));
+}
+
+function onServerMessage(msg: ServerMsg) {
+  switch (msg.type) {
+    case 'hello':
+      batch(() => {
+        rooms.value = new Map(msg.voice.map((r) => [r.channel_id, r.participants]));
+        speaking.value = new Set();
+      });
+      void resync();
+      voice.onConnected(msg.session);
+      break;
+    case 'channel_created':
+      addChannel(msg.channel);
+      break;
+    case 'message_created': {
+      const { message } = msg;
+      if (message.root_id) {
+        messages.value = patch(messages.value, message.root_id, {
+          reply_count: msg.root_reply_count ?? 0,
+        });
+        addReply(message.root_id, message);
+      } else {
+        addMessage(message);
+      }
+      const seen = message.channel_id === selectedId.value || message.author_id === me.value?.id;
+      if (!seen) unread.value = new Set(unread.value).add(message.channel_id);
+      break;
+    }
+    case 'reactions_changed': {
+      const change = { reactions: msg.reactions };
+      if (!msg.root_id) {
+        messages.value = patch(messages.value, msg.message_id, change);
+      } else {
+        const thread = threads.value.get(msg.root_id);
+        if (thread) setThread(msg.root_id, patch(thread, msg.message_id, change));
+      }
+      break;
+    }
+    case 'voice_state': {
+      const next = new Map(rooms.value);
+      if (msg.participants.length) next.set(msg.channel_id, msg.participants);
+      else next.delete(msg.channel_id);
+      rooms.value = next;
+      break;
+    }
+    case 'voice_speaking':
+      speaking.value = msg.speaking
+        ? new Set(speaking.value).add(msg.session)
+        : without(speaking.value, msg.session);
+      break;
+    default:
+      voice.onSignal(msg);
+  }
+}
+
+/** Loads the current state, both at the start and after a lost connection. */
+async function resync() {
+  await attempt(async () => {
+    channels.value = await api.channels();
+  });
+  if (selected.value) {
+    await loadMessages();
+    await Promise.all([...threads.value.keys()].map(openThread));
+  } else {
+    const remembered = localStorage.getItem('channel');
+    const list = channels.value;
+    const first =
+      list.find((c) => c.id === remembered) ?? list.find((c) => c.kind === 'text') ?? list[0];
+    if (first) await select(first.id);
+  }
+}

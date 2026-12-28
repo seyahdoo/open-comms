@@ -1,0 +1,50 @@
+# See .env.example for the settings.
+name: open-comms-v2
+
+services:
+  app:
+    build: .
+    restart: unless-stopped
+    environment:
+      MONGODB_URI: mongodb://mongo:27017
+      MEDIA_HOST: ${MEDIA_HOST:-}
+      MEDIA_PORT: ${MEDIA_PORT:-3478}
+    ports:
+      - "${BIND_IP:-127.0.0.1}:${PORT:-8080}:8080"
+      # The inside and outside port must be equal, because browsers are told this number.
+      - "${MEDIA_PORT:-3478}:${MEDIA_PORT:-3478}/udp"
+    depends_on:
+      mongo:
+        condition: service_healthy
+
+  # Deliberately not published: only the app can reach the database.
+  mongo:
+    image: mongo:7
+    restart: unless-stopped
+    volumes:
+      - mongo:/data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.runCommand({ ping: 1 })"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  # HTTPS for testing from phones and other computers: docker compose --profile https up
+  https:
+    image: caddy:2-alpine
+    profiles: [https]
+    restart: unless-stopped
+    environment:
+      SITE: ${MEDIA_HOST:-localhost}
+      HTTPS_PORT: ${HTTPS_PORT:-8443}
+    ports:
+      - "${HTTPS_PORT:-8443}:${HTTPS_PORT:-8443}"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy:/data
+    depends_on:
+      - app
+
+volumes:
+  mongo:
+  caddy:

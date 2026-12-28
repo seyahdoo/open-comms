@@ -1,0 +1,286 @@
+import { useSignal } from '@preact/signals';
+import { useEffect } from 'preact/hooks';
+import { api, type Channel, type Participant } from './api';
+import { Icon } from './icons';
+import { connected } from './socket';
+import * as store from './store';
+import { TextChannel } from './text';
+import * as voice from './voice';
+import { VoiceChannel } from './voice-view';
+
+export function App() {
+  const user = store.me.value;
+  return (
+    <>
+      {user === undefined ? null : user ? <Main /> : <SignIn />}
+      {store.toast.value && (
+        <div class="toast" role="alert" onClick={() => (store.toast.value = null)}>
+          {store.toast.value}
+        </div>
+      )}
+    </>
+  );
+}
+
+function SignIn() {
+  const creating = useSignal(false);
+  const busy = useSignal(false);
+  const error = useSignal('');
+
+  async function submit(e: SubmitEvent) {
+    e.preventDefault();
+    const form = new FormData(e.currentTarget as HTMLFormElement);
+    const name = String(form.get('name'));
+    const password = String(form.get('password'));
+    busy.value = true;
+    error.value = '';
+    try {
+      store.signedIn(await (creating.value ? api.register : api.login)(name, password));
+    } catch (e) {
+      error.value = (e as Error).message;
+    }
+    busy.value = false;
+  }
+
+  return (
+    <main class="sign-in">
+      <form onSubmit={submit}>
+        <img src="/icon.svg" alt="" width="44" height="44" />
+        <h1>{creating.value ? 'Create your account' : 'Sign in to Open Comms'}</h1>
+        <label>
+          Name
+          <input name="name" autocomplete="username" autocapitalize="none" required autofocus />
+        </label>
+        <label>
+          Password
+          <input
+            name="password"
+            type="password"
+            autocomplete={creating.value ? 'new-password' : 'current-password'}
+            minLength={creating.value ? 8 : undefined}
+            required
+          />
+          {creating.value && <small>At least 8 characters</small>}
+        </label>
+        {error.value && (
+          <p class="error" role="alert">
+            {error.value}
+          </p>
+        )}
+        <button class="primary" disabled={busy.value}>
+          {creating.value ? 'Create account' : 'Sign in'}
+        </button>
+        <button
+          type="button"
+          class="link"
+          onClick={() => {
+            creating.value = !creating.value;
+            error.value = '';
+          }}
+        >
+          {creating.value ? 'I already have an account' : 'Create an account'}
+        </button>
+      </form>
+    </main>
+  );
+}
+
+function Main() {
+  const menuOpen = useSignal(false);
+  const channel = store.selected.value;
+
+  useEffect(() => {
+    menuOpen.value = false;
+  }, [channel?.id]);
+
+  return (
+    <div class={`layout ${menuOpen.value ? 'menu-open' : ''}`}>
+      <Sidebar />
+      <div class="scrim" onClick={() => (menuOpen.value = false)} />
+      <main class="content">
+        <header>
+          <button
+            class="icon-button menu-button"
+            aria-label="Channels"
+            onClick={() => (menuOpen.value = true)}
+          >
+            <Icon name="menu" />
+          </button>
+          {channel && <Icon name={channel.kind === 'text' ? 'hash' : 'speaker'} />}
+          <h1>{channel?.name}</h1>
+          {!connected.value && <span class="offline">Reconnecting…</span>}
+        </header>
+        {channel?.kind === 'text' && <TextChannel key={channel.id} channel={channel} />}
+        {channel?.kind === 'voice' && <VoiceChannel key={channel.id} channel={channel} />}
+      </main>
+    </div>
+  );
+}
+
+function Sidebar() {
+  return (
+    <nav class="sidebar" aria-label="Channels">
+      <div class="brand">
+        <img src="/icon.svg" alt="" width="24" height="24" />
+        Open Comms
+      </div>
+      <div class="channels">
+        <ChannelList kind="text" title="Text" />
+        <ChannelList kind="voice" title="Voice" />
+      </div>
+      <VoiceBar />
+      <div class="account">
+        <Avatar name={store.me.value!.name} />
+        <span class="name">{store.me.value!.name}</span>
+        <button class="link" onClick={store.signOut}>
+          Sign out
+        </button>
+      </div>
+    </nav>
+  );
+}
+
+function ChannelList({ kind, title }: { kind: Channel['kind']; title: string }) {
+  const adding = useSignal(false);
+
+  async function add(e: SubmitEvent) {
+    e.preventDefault();
+    const form = e.currentTarget as HTMLFormElement;
+    if (await store.createChannel(String(new FormData(form).get('name')), kind)) {
+      adding.value = false;
+    }
+  }
+
+  return (
+    <section>
+      <h2>
+        {title}
+        <button
+          class="icon-button"
+          aria-label={`Add ${kind} channel`}
+          aria-expanded={adding.value}
+          onClick={() => (adding.value = !adding.value)}
+        >
+          <Icon name="plus" />
+        </button>
+      </h2>
+      {adding.value && (
+        <form class="add-channel" onSubmit={add}>
+          <input
+            name="name"
+            aria-label="Channel name"
+            placeholder="Channel name"
+            maxLength={40}
+            required
+            ref={(el) => el?.focus()}
+            onKeyDown={(e) => e.key === 'Escape' && (adding.value = false)}
+          />
+          <button class="primary">Add</button>
+        </form>
+      )}
+      <ul>
+        {store.channels.value
+          .filter((c) => c.kind === kind)
+          .map((c) => (
+            <li key={c.id}>
+              <button
+                class={`channel ${store.unread.value.has(c.id) ? 'unread' : ''}`}
+                aria-current={c.id === store.selectedId.value ? 'page' : undefined}
+                onClick={() => store.select(c.id)}
+              >
+                <Icon name={kind === 'text' ? 'hash' : 'speaker'} />
+                <span class="name">{c.name}</span>
+              </button>
+              {kind === 'voice' && <Occupants people={store.rooms.value.get(c.id) ?? []} />}
+            </li>
+          ))}
+      </ul>
+    </section>
+  );
+}
+
+function Occupants({ people }: { people: Participant[] }) {
+  if (!people.length) return null;
+  return (
+    <ul class="occupants">
+      {people.map((p) => (
+        <li key={p.session}>
+          <Avatar name={p.name} speaking={store.speaking.value.has(p.session)} />
+          <span class="name">{p.name}</span>
+          {p.sharing && <Icon name="screen" />}
+          {p.muted && <Icon name="micOff" />}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/** Stays visible while in a call, whichever channel is open. */
+function VoiceBar() {
+  const id = voice.channelId.value;
+  if (!id) return null;
+  const channel = store.channels.value.find((c) => c.id === id);
+  // The server ends the call when the WebSocket drops, before the media connection notices.
+  const status = connected.value ? voice.status.value : 'reconnecting';
+  const labels = { idle: '', connecting: 'Connecting…', connected: 'Connected', reconnecting: 'Reconnecting…' };
+  return (
+    <div class="voice-bar" role="group" aria-label="Voice controls">
+      <button class="voice-status" onClick={() => store.select(id)}>
+        <strong class={status}>{labels[status]}</strong>
+        <span class="name">{channel?.name}</span>
+      </button>
+      <VoiceButtons />
+    </div>
+  );
+}
+
+export function VoiceButtons() {
+  const sharing = voice.ownScreen.value !== null;
+  const muted = voice.muted.value || voice.listenOnly.value;
+  return (
+    <div class="voice-buttons">
+      <button
+        class={`icon-button ${muted ? 'off' : ''}`}
+        aria-label={voice.listenOnly.value ? 'No microphone' : muted ? 'Unmute' : 'Mute'}
+        title={voice.listenOnly.value ? 'No microphone' : muted ? 'Unmute' : 'Mute'}
+        disabled={voice.listenOnly.value}
+        onClick={() => voice.setMuted(!voice.muted.value)}
+      >
+        <Icon name={muted ? 'micOff' : 'mic'} />
+      </button>
+      <button
+        class={`icon-button ${sharing ? 'on' : ''}`}
+        aria-label={sharing ? 'Stop sharing' : 'Share screen'}
+        title={
+          voice.canShare
+            ? sharing
+              ? 'Stop sharing'
+              : 'Share screen'
+            : 'This browser cannot share the screen'
+        }
+        disabled={!voice.canShare}
+        onClick={sharing ? voice.stopShare : voice.startShare}
+      >
+        <Icon name="screen" />
+      </button>
+      <button class="icon-button danger" aria-label="Leave voice" title="Leave voice" onClick={voice.leave}>
+        <Icon name="leave" />
+      </button>
+    </div>
+  );
+}
+
+export function Avatar({ name, speaking }: { name: string; speaking?: boolean }) {
+  // A stable color per name.
+  let hue = 0;
+  for (const c of name) hue = (hue * 31 + c.codePointAt(0)!) % 360;
+  return (
+    <span
+      class={`avatar ${speaking ? 'speaking' : ''}`}
+      style={{ '--hue': String(hue) }}
+      aria-hidden="true"
+    >
+      {[...name][0]?.toUpperCase()}
+    </span>
+  );
+}

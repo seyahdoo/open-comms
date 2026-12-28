@@ -1,0 +1,11 @@
+# Development only: Caddy signs this certificate itself, so browsers show a warning.
+{
+	# Browsers do not say which host they want when it is an IP address.
+	default_sni {$SITE}
+	auto_https disable_redirects
+}
+
+https://{$SITE}:{$HTTPS_PORT} {
+	tls internal
+	reverse_proxy app:8080
+}

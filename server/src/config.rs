@@ -1,0 +1,73 @@
+use std::{
+    env,
+    net::{IpAddr, SocketAddr, UdpSocket},
+};
+
+use anyhow::{Context, bail};
+use tracing::{info, warn};
+
+pub struct Config {
+    pub bind: SocketAddr,
+    pub mongodb_uri: String,
+    pub mongodb_database: String,
+    pub web_dir: String,
+    /// UDP port for all voice and screen-share traffic.
+    pub media_port: u16,
+    /// Addresses browsers are told to send media to.
+    pub media_addrs: Vec<SocketAddr>,
+}
+
+impl Config {
+    pub async fn from_env() -> anyhow::Result<Self> {
+        let media_port = var("MEDIA_PORT", "3478").parse().context("MEDIA_PORT")?;
+        Ok(Self {
+            bind: var("BIND", "0.0.0.0:8080").parse().context("BIND")?,
+            mongodb_uri: var("MONGODB_URI", "mongodb://localhost:27017"),
+            mongodb_database: var("MONGODB_DATABASE", "open_comms_v2"),
+            web_dir: var("WEB_DIR", "web/dist"),
+            media_port,
+            media_addrs: media_addrs(&var("MEDIA_HOST", ""), media_port).await?,
+        })
+    }
+}
+
+/// An empty value counts as unset, because Compose passes `${X:-}` through as "".
+fn var(key: &str, default: &str) -> String {
+    env::var(key)
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .unwrap_or_else(|| default.to_owned())
+}
+
+async fn media_addrs(hosts: &str, port: u16) -> anyhow::Result<Vec<SocketAddr>> {
+    let mut addrs = Vec::new();
+    for host in hosts.split(',').map(str::trim).filter(|h| !h.is_empty()) {
+        let found = tokio::net::lookup_host((host, port))
+            .await
+            .with_context(|| format!("MEDIA_HOST: cannot resolve {host}"))?
+            .find(SocketAddr::is_ipv4);
+        let Some(addr) = found else {
+            bail!("MEDIA_HOST: {host} has no IPv4 address");
+        };
+        if !addrs.contains(&addr) {
+            addrs.push(addr);
+        }
+    }
+    if addrs.is_empty() {
+        let ip = outbound_ip().unwrap_or(IpAddr::from([127, 0, 0, 1]));
+        warn!(
+            "MEDIA_HOST is not set, so voice uses {ip}. In Docker that is a container address: \
+             set MEDIA_HOST to an IP address that browsers can reach."
+        );
+        addrs.push(SocketAddr::new(ip, port));
+    }
+    info!("voice traffic is advertised at {addrs:?} (UDP)");
+    Ok(addrs)
+}
+
+/// The local address used for outbound traffic. Connecting a UDP socket sends nothing.
+fn outbound_ip() -> Option<IpAddr> {
+    let socket = UdpSocket::bind("0.0.0.0:0").ok()?;
+    socket.connect("192.0.2.1:9").ok()?;
+    Some(socket.local_addr().ok()?.ip())
+}
