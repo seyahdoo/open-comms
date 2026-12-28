@@ -14,7 +14,8 @@ export function TextChannel({ channel }: { channel: Channel }) {
   const list = useRef<HTMLDivElement>(null);
   const atBottom = useRef(true);
   const heightBefore = useRef<number | null>(null);
-  const messages = store.messages.value;
+  // A deleted message stays only while there are replies to hold together.
+  const messages = store.messages.value.filter((m) => !m.deleted || m.reply_count > 0);
 
   useLayoutEffect(() => {
     const el = list.current!;
@@ -39,7 +40,7 @@ export function TextChannel({ channel }: { channel: Channel }) {
 
   async function older() {
     heightBefore.current = list.current!.scrollHeight;
-    const first = messages[0]?.id;
+    const first = store.messages.value[0]?.id;
     await store.loadOlder();
     if (store.messages.value[0]?.id === first) heightBefore.current = null;
   }
@@ -92,6 +93,13 @@ function Root({ message }: { message: Message }) {
       if (siblings) siblings.push(reply);
       else byParent.set(reply.parent_id!, [reply]);
     }
+    // Drop deleted replies with nothing below them. Replies are newer than what they
+    // answer, so going from the newest back removes whole deleted branches.
+    for (const reply of (replies ?? []).toReversed()) {
+      if (!reply.deleted || byParent.get(reply.id)?.length) continue;
+      const siblings = byParent.get(reply.parent_id!)!;
+      siblings.splice(siblings.indexOf(reply), 1);
+    }
     return byParent;
   }, [replies]);
 
@@ -114,7 +122,7 @@ function Root({ message }: { message: Message }) {
 
 function Replies(props: { parent: string; tree: Map<string, Message[]>; depth: number }) {
   const replies = props.tree.get(props.parent);
-  if (!replies) return null;
+  if (!replies?.length) return null;
   return (
     <div class={`replies ${props.depth > MAX_INDENT ? 'flat' : ''}`}>
       {replies.map((reply) => (
@@ -129,12 +137,25 @@ function Replies(props: { parent: string; tree: Map<string, Message[]>; depth: n
 function MessageRow({ message, children }: { message: Message; children?: ComponentChildren }) {
   const replying = useSignal(false);
   const picking = useSignal(false);
+  const editing = useSignal(false);
   const mine = store.me.value?.id ?? '';
   const sent = new Date(message.created_at);
 
   function react(emoji: string) {
     picking.value = false;
     void store.toggleReaction(message, emoji);
+  }
+
+  if (message.deleted) {
+    return (
+      <article class="message">
+        <span class="avatar gone" aria-hidden="true" />
+        <div class="message-main">
+          <p class="gone">Message deleted</p>
+          {children}
+        </div>
+      </article>
+    );
   }
 
   return (
@@ -147,8 +168,23 @@ function MessageRow({ message, children }: { message: Message; children?: Compon
             <time dateTime={sent.toISOString()} title={sent.toLocaleString()}>
               {sent.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
             </time>
+            {message.edited && <small>edited</small>}
           </div>
-          <p class="body">{linkify(message.body)}</p>
+          {editing.value ? (
+            <Composer
+              focus
+              label="Edit message"
+              text={message.body}
+              onCancel={() => (editing.value = false)}
+              onSend={async (body) => {
+                const saved = body.trim() === message.body || (await store.edit(message, body));
+                if (saved) editing.value = false;
+                return saved;
+              }}
+            />
+          ) : (
+            <p class="body">{linkify(message.body)}</p>
+          )}
           <div class="message-actions">
             <button
               class="icon-button"
@@ -167,6 +203,26 @@ function MessageRow({ message, children }: { message: Message; children?: Compon
             >
               <Icon name="smile" />
             </button>
+            {message.author_id === mine && (
+              <>
+                <button
+                  class="icon-button"
+                  aria-label="Edit"
+                  title="Edit"
+                  onClick={() => (editing.value = !editing.value)}
+                >
+                  <Icon name="edit" />
+                </button>
+                <button
+                  class="icon-button"
+                  aria-label="Delete"
+                  title="Delete"
+                  onClick={() => confirm('Delete this message?') && store.remove(message)}
+                >
+                  <Icon name="trash" />
+                </button>
+              </>
+            )}
           </div>
         </div>
         {picking.value && (
@@ -213,16 +269,27 @@ function MessageRow({ message, children }: { message: Message; children?: Compon
 interface ComposerProps {
   label: string;
   focus?: boolean;
+  /** What the input starts with. */
+  text?: string;
   onSend: (body: string) => Promise<boolean>;
   onCancel?: () => void;
 }
 
-function Composer({ label, focus, onSend, onCancel }: ComposerProps) {
+function Composer({ label, focus, text, onSend, onCancel }: ComposerProps) {
   const input = useRef<HTMLTextAreaElement>(null);
   const busy = useRef(false);
 
-  useEffect(() => {
-    if (focus) input.current!.focus();
+  // Before painting, so the input never shows up empty or half outside the list.
+  useLayoutEffect(() => {
+    const el = input.current!;
+    if (text) {
+      el.value = text;
+      fit();
+    }
+    if (focus) {
+      el.focus();
+      el.form!.scrollIntoView({ block: 'nearest' });
+    }
   }, []);
 
   function fit() {
@@ -270,7 +337,7 @@ function Composer({ label, focus, onSend, onCancel }: ComposerProps) {
           }
         }}
       />
-      <button class="icon-button" aria-label="Send">
+      <button class="icon-button" aria-label={text ? 'Save' : 'Send'}>
         <Icon name="send" />
       </button>
     </form>

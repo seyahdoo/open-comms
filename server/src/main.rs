@@ -12,7 +12,7 @@ use axum::{
     Router,
     extract::DefaultBodyLimit,
     http::{HeaderName, HeaderValue, header},
-    routing::{get, post, put},
+    routing::{get, patch, post, put},
 };
 use mongodb::Database;
 use tower_http::{
@@ -31,6 +31,9 @@ pub struct App {
     pub sfu: SfuHandle,
     /// Caps concurrent password hashing, which is deliberately slow and memory hungry.
     pub hashing: Arc<tokio::sync::Semaphore>,
+    pub attempts: Arc<auth::Attempts>,
+    /// Announces that a user's login sessions have ended.
+    pub revoked: tokio::sync::broadcast::Sender<auth::Revoked>,
 }
 
 const CSP: &str = "default-src 'self'; connect-src 'self' ws: wss:; media-src 'self' blob: mediastream:; \
@@ -45,11 +48,19 @@ async fn main() -> anyhow::Result<()> {
         )
         .init();
 
+    let mut args = std::env::args().skip(1);
+    if let Some(command) = args.next() {
+        return match (command.as_str(), args.next()) {
+            ("reset-password", Some(name)) => {
+                auth::reset_password(&config::database().await?, &name).await
+            }
+            _ => anyhow::bail!("usage: open-comms [reset-password NAME]"),
+        };
+    }
+
     let config = Config::from_env().await?;
 
-    let db = mongodb::Client::with_uri_str(&config.mongodb_uri)
-        .await?
-        .database(&config.mongodb_database);
+    let db = config::database().await?;
     auth::prepare(&db).await?;
     chat::prepare(&db).await?;
 
@@ -61,6 +72,8 @@ async fn main() -> anyhow::Result<()> {
         bus,
         sfu,
         hashing: Arc::new(tokio::sync::Semaphore::new(4)),
+        attempts: Arc::default(),
+        revoked: tokio::sync::broadcast::channel(64).0,
     };
 
     let api = Router::new()
@@ -69,6 +82,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/login", post(auth::login))
         .route("/logout", post(auth::logout))
         .route("/me", get(auth::me))
+        .route("/password", post(auth::change_password))
         .route(
             "/channels",
             get(chat::list_channels).post(chat::create_channel),
@@ -76,6 +90,10 @@ async fn main() -> anyhow::Result<()> {
         .route(
             "/channels/{id}/messages",
             get(chat::list_messages).post(chat::post_message),
+        )
+        .route(
+            "/messages/{id}",
+            patch(chat::edit_message).delete(chat::delete_message),
         )
         .route("/messages/{id}/replies", get(chat::list_replies))
         .route(

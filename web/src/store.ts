@@ -62,7 +62,23 @@ export async function start() {
 
 export function signedIn(user: User) {
   me.value = user;
-  connect(onServerMessage);
+  connect(onServerMessage, checkSignedIn);
+}
+
+/** False once the session has ended, for example by a password change on another device. */
+async function checkSignedIn(): Promise<boolean> {
+  try {
+    await api.me();
+  } catch (e) {
+    if (e instanceof ApiError && e.status === 401) {
+      if (me.value) {
+        signedOut();
+        notify('You were signed out');
+      }
+      return false;
+    }
+  }
+  return true; // Any other problem is a matter of trying again.
 }
 
 export async function signOut() {
@@ -132,7 +148,7 @@ export async function loadOlder() {
 export async function openThread(root: string) {
   await attempt(async () => {
     const replies = await api.replies(root);
-    setThread(root, merge(replies, threads.value.get(root) ?? []));
+    setThread(root, merge(threads.value.get(root) ?? [], replies));
   });
 }
 
@@ -151,6 +167,14 @@ export async function post(channel: string, body: string, parent?: Message): Pro
     if (threads.value.has(root)) addReply(root, message);
     else await openThread(root);
   });
+}
+
+export async function edit(message: Message, body: string): Promise<boolean> {
+  return attempt(() => api.edit(message.id, body));
+}
+
+export async function remove(message: Message) {
+  await attempt(() => api.remove(message.id));
 }
 
 export async function toggleReaction(message: Message, emoji: string) {
@@ -187,7 +211,7 @@ function setThread(root: string, replies: Message[]) {
   threads.value = new Map(threads.value).set(root, replies);
 }
 
-/** Combines two lists without duplicates. Ids sort by creation time. */
+/** Combines two lists; where both have a message, the one in `b` counts. Ids sort by creation time. */
 function merge(a: Message[], b: Message[]): Message[] {
   const byId = new Map([...a, ...b].map((m) => [m.id, m]));
   return [...byId.values()].sort((x, y) => (x.id < y.id ? -1 : 1));
@@ -229,6 +253,20 @@ function onServerMessage(msg: ServerMsg) {
       }
       const seen = message.channel_id === selectedId.value || message.author_id === me.value?.id;
       if (!seen) unread.value = new Set(unread.value).add(message.channel_id);
+      break;
+    }
+    case 'message_changed': {
+      const { message } = msg;
+      const root = message.root_id;
+      if (!root) {
+        messages.value = patch(messages.value, message.id, message);
+        break;
+      }
+      const thread = threads.value.get(root);
+      if (thread) setThread(root, patch(thread, message.id, message));
+      if (msg.root_reply_count !== null) {
+        messages.value = patch(messages.value, root, { reply_count: msg.root_reply_count });
+      }
       break;
     }
     case 'reactions_changed': {

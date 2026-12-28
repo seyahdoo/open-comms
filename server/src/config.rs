@@ -8,8 +8,6 @@ use tracing::{info, warn};
 
 pub struct Config {
     pub bind: SocketAddr,
-    pub mongodb_uri: String,
-    pub mongodb_database: String,
     pub web_dir: String,
     /// UDP port for all voice and screen-share traffic.
     pub media_port: u16,
@@ -22,13 +20,17 @@ impl Config {
         let media_port = var("MEDIA_PORT", "3478").parse().context("MEDIA_PORT")?;
         Ok(Self {
             bind: var("BIND", "0.0.0.0:8080").parse().context("BIND")?,
-            mongodb_uri: var("MONGODB_URI", "mongodb://localhost:27017"),
-            mongodb_database: var("MONGODB_DATABASE", "open_comms_v2"),
             web_dir: var("WEB_DIR", "web/dist"),
             media_port,
             media_addrs: media_addrs(&var("MEDIA_HOST", ""), media_port).await?,
         })
     }
+}
+
+pub async fn database() -> mongodb::error::Result<mongodb::Database> {
+    let uri = var("MONGODB_URI", "mongodb://localhost:27017");
+    let client = mongodb::Client::with_uri_str(uri).await?;
+    Ok(client.database(&var("MONGODB_DATABASE", "open_comms_v2")))
 }
 
 /// An empty value counts as unset, because Compose passes `${X:-}` through as "".

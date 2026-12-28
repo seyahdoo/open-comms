@@ -3,7 +3,11 @@
 //! The browser holds a random token in an HttpOnly cookie. The database only
 //! holds its hash, so a leaked database does not contain usable sessions.
 
-use std::time::Duration;
+use std::{
+    collections::HashMap,
+    sync::Mutex,
+    time::{Duration, Instant},
+};
 
 use argon2::{
     Argon2,
@@ -27,6 +31,8 @@ use crate::{
 
 const COOKIE: &str = "oc_session";
 const SESSION_DAYS: u64 = 30;
+const MAX_ATTEMPTS: u32 = 10;
+const ATTEMPT_WINDOW: Duration = Duration::from_secs(15 * 60);
 
 #[derive(Serialize, Deserialize)]
 struct UserDoc {
@@ -51,6 +57,52 @@ struct SessionDoc {
 pub struct User {
     pub id: ObjectId,
     pub name: String,
+    /// Id of the login session, not the secret token.
+    session: String,
+}
+
+/// All login sessions of a user have ended, except one.
+#[derive(Clone)]
+pub struct Revoked {
+    user_id: ObjectId,
+    except: String,
+}
+
+impl Revoked {
+    pub fn applies_to(&self, user: &User) -> bool {
+        user.id == self.user_id && user.session != self.except
+    }
+}
+
+/// Counts password checks per name, so passwords cannot be guessed at full speed.
+#[derive(Default)]
+pub struct Attempts(Mutex<HashMap<String, (u32, Instant)>>);
+
+impl Attempts {
+    /// Counts before the check, so parallel guesses cannot slip through.
+    fn begin(&self, name_key: &str) -> Result<()> {
+        let mut names = self.0.lock().expect("attempts lock");
+        if names.len() > 10_000 {
+            names.retain(|_, (_, since)| since.elapsed() < ATTEMPT_WINDOW);
+        }
+        let entry = names
+            .entry(name_key.to_owned())
+            .or_insert((0, Instant::now()));
+        if entry.1.elapsed() >= ATTEMPT_WINDOW {
+            *entry = (0, Instant::now());
+        }
+        if entry.0 >= MAX_ATTEMPTS {
+            return Err(Error::TooMany(
+                "Too many wrong passwords. Try again in 15 minutes",
+            ));
+        }
+        entry.0 += 1;
+        Ok(())
+    }
+
+    fn succeeded(&self, name_key: &str) {
+        self.0.lock().expect("attempts lock").remove(name_key);
+    }
 }
 
 #[derive(Serialize)]
@@ -109,12 +161,7 @@ pub async fn register(
     Json(input): Json<Credentials>,
 ) -> Result<Response> {
     let name = valid_name(&input.name)?.to_owned();
-    if input.password.chars().count() < 8 {
-        return Err(Error::Invalid("Use a password of at least 8 characters"));
-    }
-    if input.password.len() > 256 {
-        return Err(Error::Invalid("That password is too long"));
-    }
+    check_new_password(&input.password)?;
 
     let user = UserDoc {
         _id: ObjectId::new(),
@@ -128,11 +175,7 @@ pub async fn register(
         Err(e) if is_duplicate(&e) => return Err(Error::Conflict("That name is already taken")),
         Err(e) => return Err(e.into()),
     }
-    let user = User {
-        id: user._id,
-        name: user.name,
-    };
-    start_session(&app, &headers, StatusCode::CREATED, user).await
+    start_session(&app, &headers, StatusCode::CREATED, user._id, user.name).await
 }
 
 pub async fn login(
@@ -141,11 +184,14 @@ pub async fn login(
     Json(input): Json<Credentials>,
 ) -> Result<Response> {
     let wrong = || Error::Unauthorized("Wrong name or password");
-    if input.password.len() > 256 {
+    let name_key = input.name.trim().to_lowercase();
+    // No account can have these, and the limits keep the attempt counter small.
+    if input.password.len() > 256 || name_key.len() > 200 {
         return Err(wrong());
     }
+    app.attempts.begin(&name_key)?;
     let found = users(&app.db)
-        .find_one(doc! { "name_key": input.name.trim().to_lowercase() })
+        .find_one(doc! { "name_key": &name_key })
         .await?;
     let Some(user) = found else {
         // Spend the same time as a real check, so timing does not reveal which names exist.
@@ -155,11 +201,68 @@ pub async fn login(
     if !verify_password(&app, input.password, user.password).await? {
         return Err(wrong());
     }
-    let user = User {
-        id: user._id,
-        name: user.name,
+    app.attempts.succeeded(&name_key);
+    start_session(&app, &headers, StatusCode::OK, user._id, user.name).await
+}
+
+#[derive(Deserialize)]
+pub struct PasswordChange {
+    current: String,
+    new: String,
+}
+
+/// Changes the password and signs out every other device.
+pub async fn change_password(
+    State(app): State<App>,
+    user: User,
+    Json(input): Json<PasswordChange>,
+) -> Result<StatusCode> {
+    check_new_password(&input.new)?;
+    let stored = users(&app.db)
+        .find_one(doc! { "_id": user.id })
+        .await?
+        .ok_or(Error::NotFound("This account no longer exists"))?;
+    app.attempts.begin(&stored.name_key)?;
+    if input.current.len() > 256 || !verify_password(&app, input.current, stored.password).await? {
+        return Err(Error::Invalid("The current password is wrong"));
+    }
+    app.attempts.succeeded(&stored.name_key);
+
+    let hash = hash_password(&app, input.new).await?;
+    users(&app.db)
+        .update_one(
+            doc! { "_id": user.id },
+            doc! { "$set": { "password": hash } },
+        )
+        .await?;
+    sessions(&app.db)
+        .delete_many(doc! { "user_id": user.id, "_id": { "$ne": &user.session } })
+        .await?;
+    // An error only means that nobody is connected.
+    let _ = app.revoked.send(Revoked {
+        user_id: user.id,
+        except: user.session,
+    });
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// For the server's administrator: `open-comms reset-password NAME`.
+pub async fn reset_password(db: &Database, name: &str) -> anyhow::Result<()> {
+    let password = random_hex::<8>()?;
+    let user = users(db)
+        .find_one_and_update(
+            doc! { "name_key": name.trim().to_lowercase() },
+            doc! { "$set": { "password": hash(&password)? } },
+        )
+        .await?;
+    let Some(user) = user else {
+        anyhow::bail!("there is no account named {name}");
     };
-    start_session(&app, &headers, StatusCode::OK, user).await
+    sessions(db)
+        .delete_many(doc! { "user_id": user._id })
+        .await?;
+    println!("New password for {}: {password}", user.name);
+    Ok(())
 }
 
 pub async fn logout(State(app): State<App>, headers: HeaderMap) -> Result<Response> {
@@ -182,13 +285,15 @@ impl FromRequestParts<App> for User {
     async fn from_request_parts(parts: &mut Parts, app: &App) -> Result<Self> {
         let signed_out = || Error::Unauthorized("Please sign in");
         let token = session_token(&parts.headers).ok_or_else(signed_out)?;
+        let id = digest(token);
         let session = sessions(&app.db)
-            .find_one(doc! { "_id": digest(token), "expires_at": { "$gt": DateTime::now() } })
+            .find_one(doc! { "_id": &id, "expires_at": { "$gt": DateTime::now() } })
             .await?
             .ok_or_else(signed_out)?;
         Ok(User {
             id: session.user_id,
             name: session.name,
+            session: id,
         })
     }
 }
@@ -197,17 +302,16 @@ async fn start_session(
     app: &App,
     headers: &HeaderMap,
     status: StatusCode,
-    user: User,
+    user_id: ObjectId,
+    name: String,
 ) -> Result<Response> {
-    let mut bytes = [0u8; 32];
-    getrandom::fill(&mut bytes).map_err(|e| Error::Internal(anyhow::anyhow!("{e}")))?;
-    let token = hex(&bytes);
+    let token = random_hex::<32>().map_err(Error::Internal)?;
     let lifetime = Duration::from_secs(SESSION_DAYS * 24 * 60 * 60);
     sessions(&app.db)
         .insert_one(SessionDoc {
             _id: digest(&token),
-            user_id: user.id,
-            name: user.name.clone(),
+            user_id,
+            name: name.clone(),
             expires_at: DateTime::now().saturating_add_duration(lifetime),
         })
         .await?;
@@ -222,7 +326,10 @@ async fn start_session(
         if https { "; Secure" } else { "" },
     );
     let cookie = HeaderValue::from_str(&cookie).expect("cookie is ASCII");
-    let body = Json(UserJson::from(user));
+    let body = Json(UserJson {
+        id: user_id.to_hex(),
+        name,
+    });
     Ok((status, [(header::SET_COOKIE, cookie)], body).into_response())
 }
 
@@ -235,6 +342,12 @@ fn session_token(headers: &HeaderMap) -> Option<&str> {
         .filter_map(|pair| pair.trim().split_once('='))
         .find(|(name, _)| *name == COOKIE)
         .map(|(_, value)| value)
+}
+
+fn random_hex<const N: usize>() -> anyhow::Result<String> {
+    let mut bytes = [0u8; N];
+    getrandom::fill(&mut bytes).map_err(|e| anyhow::anyhow!("random numbers: {e}"))?;
+    Ok(hex(&bytes))
 }
 
 fn digest(token: &str) -> String {
@@ -261,14 +374,25 @@ fn valid_name(name: &str) -> Result<&str> {
     Ok(name)
 }
 
+fn check_new_password(password: &str) -> Result<()> {
+    if password.chars().count() < 8 {
+        return Err(Error::Invalid("Use a password of at least 8 characters"));
+    }
+    if password.len() > 256 {
+        return Err(Error::Invalid("That password is too long"));
+    }
+    Ok(())
+}
+
+fn hash(password: &str) -> anyhow::Result<String> {
+    Argon2::default()
+        .hash_password(password.as_bytes())
+        .map(|h| h.to_string())
+        .map_err(|e| anyhow::anyhow!("hash password: {e}"))
+}
+
 async fn hash_password(app: &App, password: String) -> Result<String> {
-    blocking(app, move || {
-        Argon2::default()
-            .hash_password(password.as_bytes())
-            .map(|h| h.to_string())
-            .map_err(|e| anyhow::anyhow!("hash password: {e}"))
-    })
-    .await
+    blocking(app, move || hash(&password)).await
 }
 
 async fn verify_password(app: &App, password: String, hash: String) -> Result<bool> {
@@ -307,6 +431,18 @@ mod tests {
         for bad in ["", "a", "two words", "<b>x</b>", &"x".repeat(25)] {
             assert!(valid_name(bad).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn guessing_is_limited_per_name() {
+        let attempts = Attempts::default();
+        for _ in 0..MAX_ATTEMPTS {
+            assert!(attempts.begin("ada").is_ok());
+        }
+        assert!(attempts.begin("ada").is_err());
+        assert!(attempts.begin("bob").is_ok());
+        attempts.succeeded("ada");
+        assert!(attempts.begin("ada").is_ok());
     }
 
     #[test]

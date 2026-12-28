@@ -5,7 +5,8 @@ for what it is meant to do.
 
 - **Text:** messages, replies to replies (folded away inside the message), emoji reactions, all live.
 - **Voice:** relayed by the server, with screen, window and audio sharing.
-- **Accounts:** a name and a password. Everyone who is signed in can do everything.
+- **Accounts:** a name and a password. Everyone who is signed in can use every channel; only the
+  author can edit or delete a message.
 
 ## Run
 
@@ -18,6 +19,15 @@ You need Docker.
 
 `docker compose stop` stops it, and `docker compose down` removes the containers. Both keep the data.
 `docker compose down -v` also deletes the data.
+
+### Forgotten password
+
+There is no email involved, so whoever runs the server sets a new one. This prints it and ends the
+person's sessions; they can change it afterwards by clicking their name.
+
+```
+docker compose exec app open-comms reset-password NAME
+```
 
 ### From a phone or another computer
 
@@ -81,5 +91,6 @@ conflicting offers to untangle. All media uses a single UDP port.
 - Phone browsers cannot share their screen; they can watch. Which kinds of sound can be shared depends
   on the browser and system.
 - There is no TURN server, so voice fails on networks that block UDP.
-- There is no limit on sign-in attempts and no way to reset a password, edit a message or delete
-  anything yet.
+- After 10 wrong passwords a name is locked for 15 minutes. Someone could use that to keep another
+  person from signing in, though not to sign them out.
+- Channels cannot be renamed or deleted yet.

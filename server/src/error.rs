@@ -15,6 +15,7 @@ pub enum Error {
     Forbidden(&'static str),
     NotFound(&'static str),
     Conflict(&'static str),
+    TooMany(&'static str),
     Internal(anyhow::Error),
 }
 
@@ -26,6 +27,7 @@ impl IntoResponse for Error {
             Error::Forbidden(m) => (StatusCode::FORBIDDEN, m),
             Error::NotFound(m) => (StatusCode::NOT_FOUND, m),
             Error::Conflict(m) => (StatusCode::CONFLICT, m),
+            Error::TooMany(m) => (StatusCode::TOO_MANY_REQUESTS, m),
             Error::Internal(e) => {
                 tracing::error!("{e:#}");
                 (

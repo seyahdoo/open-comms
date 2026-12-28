@@ -163,6 +163,87 @@ test('messages, nested replies and reactions appear live for others', async ({ b
   expect([...ada.errors, ...bob.errors]).toEqual([]);
 });
 
+test('authors can edit and delete their messages, others cannot', async ({ browser }) => {
+  const [ada, bob] = await Promise.all([newUser(browser, 'ada'), newUser(browser, 'bob')]);
+  const id = unique();
+  const act = async (page: Page, text: string, action: string) => {
+    const own = message(page, text).locator('.message-own').first();
+    await own.hover();
+    await own.getByRole('button', { name: action }).click();
+  };
+  for (const { page } of [ada, bob]) page.on('dialog', (d) => d.accept());
+
+  await say(ada.page, `tpyo ${id}`);
+  await act(ada.page, `tpyo ${id}`, 'Edit');
+  const box = ada.page.getByRole('textbox', { name: 'Edit message' });
+  await expect(box).toHaveValue(`tpyo ${id}`);
+  await expect(box).toBeInViewport({ ratio: 1 });
+  await box.fill(`typo ${id}`);
+  await box.press('Enter');
+  await expect(message(bob.page, `typo ${id}`)).toContainText('edited');
+  await expect(message(bob.page, `typo ${id}`).getByRole('button', { name: 'Edit' })).toHaveCount(0);
+
+  // With a reply below it, a deleted message leaves a marker. Without one, it is gone.
+  await reply(bob.page, `typo ${id}`, `answer ${id}`);
+  await act(ada.page, `typo ${id}`, 'Delete');
+  await expect(bob.page.getByText(`typo ${id}`)).toHaveCount(0);
+  const marked = bob.page.locator('article').filter({ hasText: `answer ${id}` }).first();
+  await expect(marked).toContainText('Message deleted');
+  await act(bob.page, `answer ${id}`, 'Delete');
+  for (const { page } of [ada, bob]) {
+    await expect(page.getByText(id)).toHaveCount(0);
+    await expect(page.getByText('Message deleted')).toHaveCount(0);
+  }
+  await bob.page.reload();
+  await expect(bob.page.getByRole('textbox', { name: /^Message #/ })).toBeVisible();
+  await expect(bob.page.getByText('Message deleted')).toHaveCount(0);
+
+  const channels = await (await ada.context.request.get('/api/channels')).json();
+  const text = channels.find((c: { kind: string }) => c.kind === 'text').id;
+  const post = { data: { body: `mine ${id}` } };
+  const mine = await (await ada.context.request.post(`/api/channels/${text}/messages`, post)).json();
+  const url = `/api/messages/${mine.id}`;
+  expect((await bob.context.request.patch(url, { data: { body: 'x' } })).status()).toBe(403);
+  expect((await bob.context.request.delete(url)).status()).toBe(403);
+  expect((await ada.context.request.delete(url)).status()).toBe(204);
+  expect((await ada.context.request.delete(url)).status()).toBe(404);
+  expect([...ada.errors, ...bob.errors]).toEqual([]);
+});
+
+test('changing the password signs out other devices', async ({ browser }) => {
+  const { page, name } = await newUser(browser, 'ada');
+  const second = await browser.newContext();
+  contexts.push(second);
+  const other = await second.newPage();
+  await other.goto('/');
+  await other.getByLabel('Name').fill(name);
+  await other.getByLabel('Password').fill(PASSWORD);
+  await other.getByRole('button', { name: 'Sign in' }).click();
+  await expect(other.getByRole('button', { name: 'general' })).toBeVisible();
+
+  await page.getByRole('button', { name: `Account: ${name}` }).click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByLabel('Current password').fill('not my password');
+  await dialog.getByLabel('New password').fill('an even better one');
+  await dialog.getByRole('button', { name: 'Change password' }).click();
+  await expect(dialog.getByRole('alert')).toHaveText('The current password is wrong');
+  await dialog.getByLabel('Current password').fill(PASSWORD);
+  await dialog.getByRole('button', { name: 'Change password' }).click();
+  await expect(dialog).toBeHidden();
+
+  await expect(other.getByRole('button', { name: 'Sign in' })).toBeVisible();
+  await page.reload();
+  await expect(page.getByRole('button', { name: 'general' })).toBeVisible();
+});
+
+test('guessing passwords is stopped', async ({ browser }) => {
+  const { context, name } = await newUser(browser, 'ada');
+  const login = async (password: string) =>
+    (await context.request.post('/api/login', { data: { name, password } })).status();
+  for (let i = 0; i < 10; i++) expect(await login(`guess ${i}`)).toBe(401);
+  expect(await login(PASSWORD)).toBe(429);
+});
+
 test('markup in messages is shown as text', async ({ browser }) => {
   const { page, errors } = await newUser(browser, 'eve');
   const text = `<img src=x onerror=alert(1)> ${unique()}`;

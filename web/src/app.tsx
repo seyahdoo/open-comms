@@ -1,5 +1,5 @@
 import { useSignal } from '@preact/signals';
-import { useEffect } from 'preact/hooks';
+import { useEffect, useRef } from 'preact/hooks';
 import { api, type Channel, type Participant } from './api';
 import { Icon } from './icons';
 import { connected } from './socket';
@@ -130,13 +130,71 @@ function Sidebar() {
       </div>
       <VoiceBar />
       <div class="account">
-        <Avatar name={store.me.value!.name} />
-        <span class="name">{store.me.value!.name}</span>
+        <Account />
         <button class="link" onClick={store.signOut}>
           Sign out
         </button>
       </div>
     </nav>
+  );
+}
+
+function Account() {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const error = useSignal('');
+  const { name } = store.me.value!;
+
+  async function submit(e: SubmitEvent) {
+    e.preventDefault();
+    const form = e.currentTarget as HTMLFormElement;
+    const data = new FormData(form);
+    error.value = '';
+    try {
+      await api.changePassword(String(data.get('current')), String(data.get('new')));
+    } catch (e) {
+      error.value = (e as Error).message;
+      return;
+    }
+    form.reset();
+    dialog.current?.close();
+    store.notify('Password changed. Your other devices are signed out.');
+  }
+
+  return (
+    <>
+      <button
+        class="account-button"
+        aria-label={`Account: ${name}`}
+        title="Change password"
+        onClick={() => dialog.current?.showModal()}
+      >
+        <Avatar name={name} />
+        <span class="name">{name}</span>
+      </button>
+      <dialog ref={dialog} aria-label="Account">
+        <form onSubmit={submit}>
+          <h1>Change password</h1>
+          <label>
+            Current password
+            <input name="current" type="password" autocomplete="current-password" required />
+          </label>
+          <label>
+            New password
+            <input name="new" type="password" autocomplete="new-password" minLength={8} required />
+            <small>At least 8 characters</small>
+          </label>
+          {error.value && (
+            <p class="error" role="alert">
+              {error.value}
+            </p>
+          )}
+          <button class="primary">Change password</button>
+          <button type="button" class="link" onClick={() => dialog.current?.close()}>
+            Cancel
+          </button>
+        </form>
+      </dialog>
+    </>
   );
 }
 

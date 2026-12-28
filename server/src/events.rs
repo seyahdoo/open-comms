@@ -22,6 +22,11 @@ pub enum ServerMsg {
         message: Message,
         root_reply_count: Option<i64>,
     },
+    /// Edited or deleted. `root_reply_count` is set when a reply was deleted.
+    MessageChanged {
+        message: Message,
+        root_reply_count: Option<i64>,
+    },
     ReactionsChanged {
         channel_id: String,
         root_id: Option<String>,

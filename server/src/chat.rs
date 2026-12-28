@@ -56,7 +56,12 @@ struct MessageDoc {
     author_name: String,
     body: String,
     created_at: DateTime,
-    /// Replies at any depth. Only maintained on top-level messages.
+    #[serde(default)]
+    edited: bool,
+    /// A deleted message keeps its place, because replies may hang under it.
+    #[serde(default)]
+    deleted: bool,
+    /// Replies at any depth, without deleted ones. Only maintained on top-level messages.
     reply_count: i64,
     /// Emoji to the ids of the users who reacted with it.
     reactions: Document,
@@ -79,6 +84,8 @@ pub struct Message {
     author_name: String,
     body: String,
     created_at: i64,
+    edited: bool,
+    deleted: bool,
     reply_count: i64,
     reactions: Vec<Reaction>,
 }
@@ -110,6 +117,8 @@ impl From<MessageDoc> for Message {
             author_name: m.author_name,
             body: m.body,
             created_at: m.created_at.timestamp_millis(),
+            edited: m.edited,
+            deleted: m.deleted,
             reply_count: m.reply_count,
             reactions: reactions(&m.reactions),
         }
@@ -247,7 +256,12 @@ pub async fn list_messages(
     Path(channel): Path<String>,
     Query(page): Query<Before>,
 ) -> Result<Json<Page>> {
-    let mut filter = doc! { "channel_id": parse_id(&channel)?, "root_id": null };
+    let mut filter = doc! {
+        "channel_id": parse_id(&channel)?,
+        "root_id": null,
+        // Deleted messages are only shown to hold the replies below them.
+        "$nor": [{ "deleted": true, "reply_count": 0 }],
+    };
     if let Some(before) = page.before {
         filter.insert("_id", doc! { "$lt": parse_id(&before)? });
     }
@@ -275,7 +289,8 @@ pub async fn list_replies(
     let found: Vec<MessageDoc> = messages(&app.db)
         .find(doc! { "root_id": parse_id(&root)? })
         .sort(doc! { "_id": 1 })
-        .limit(MAX_REPLIES)
+        // Deleted replies do not count towards the maximum but are still part of the tree.
+        .limit(MAX_REPLIES * 2)
         .await?
         .try_collect()
         .await?;
@@ -295,13 +310,7 @@ pub async fn post_message(
     Json(input): Json<NewMessage>,
 ) -> Result<(StatusCode, Json<Message>)> {
     let channel_id = parse_id(&channel)?;
-    let body = input.body.trim();
-    if body.is_empty() {
-        return Err(Error::Invalid("Write something first"));
-    }
-    if body.chars().count() > MAX_BODY {
-        return Err(Error::Invalid("Messages can be up to 4000 characters"));
-    }
+    let body = valid_body(&input.body)?;
 
     let mut message = MessageDoc {
         _id: ObjectId::new(),
@@ -312,6 +321,8 @@ pub async fn post_message(
         author_name: user.name,
         body: body.to_owned(),
         created_at: DateTime::now(),
+        edited: false,
+        deleted: false,
         reply_count: 0,
         reactions: Document::new(),
     };
@@ -319,7 +330,11 @@ pub async fn post_message(
     let mut root_reply_count = None;
     if let Some(parent) = input.parent_id {
         let parent = messages(&app.db)
-            .find_one(doc! { "_id": parse_id(&parent)?, "channel_id": channel_id })
+            .find_one(doc! {
+                "_id": parse_id(&parent)?,
+                "channel_id": channel_id,
+                "deleted": { "$ne": true },
+            })
             .await?
             .ok_or(Error::NotFound(
                 "The message you are replying to does not exist",
@@ -356,6 +371,81 @@ pub async fn post_message(
     Ok((StatusCode::CREATED, Json(message)))
 }
 
+fn valid_body(body: &str) -> Result<&str> {
+    let body = body.trim();
+    if body.is_empty() {
+        return Err(Error::Invalid("Write something first"));
+    }
+    if body.chars().count() > MAX_BODY {
+        return Err(Error::Invalid("Messages can be up to 4000 characters"));
+    }
+    Ok(body)
+}
+
+#[derive(Deserialize)]
+pub struct Edit {
+    body: String,
+}
+
+pub async fn edit_message(
+    State(app): State<App>,
+    user: User,
+    Path(id): Path<String>,
+    Json(input): Json<Edit>,
+) -> Result<StatusCode> {
+    let body = valid_body(&input.body)?;
+    let change = doc! { "$set": { "body": body, "edited": true } };
+    let message = change_own(&app, &user, &id, change).await?;
+    app.bus.send(&ServerMsg::MessageChanged {
+        message: message.into(),
+        root_reply_count: None,
+    });
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn delete_message(
+    State(app): State<App>,
+    user: User,
+    Path(id): Path<String>,
+) -> Result<StatusCode> {
+    let change = doc! { "$set": { "body": "", "reactions": {}, "deleted": true } };
+    let message = change_own(&app, &user, &id, change).await?;
+    let root_reply_count = match message.root_id {
+        None => None,
+        Some(root) => messages(&app.db)
+            .find_one_and_update(doc! { "_id": root }, doc! { "$inc": { "reply_count": -1 } })
+            .return_document(ReturnDocument::After)
+            .await?
+            .map(|root| root.reply_count),
+    };
+    app.bus.send(&ServerMsg::MessageChanged {
+        message: message.into(),
+        root_reply_count,
+    });
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Updates a message, provided the user wrote it and has not deleted it.
+async fn change_own(app: &App, user: &User, id: &str, update: Document) -> Result<MessageDoc> {
+    let id = parse_id(id)?;
+    let changed = messages(&app.db)
+        .find_one_and_update(
+            doc! { "_id": id, "author_id": user.id, "deleted": { "$ne": true } },
+            update,
+        )
+        .return_document(ReturnDocument::After)
+        .await?;
+    if let Some(message) = changed {
+        return Ok(message);
+    }
+    Err(
+        match messages(&app.db).find_one(doc! { "_id": id }).await? {
+            Some(m) if !m.deleted => Error::Forbidden("You can only change your own messages"),
+            _ => Error::NotFound("That message does not exist"),
+        },
+    )
+}
+
 pub async fn add_reaction(
     state: State<App>,
     user: User,
@@ -387,7 +477,10 @@ async fn change_reaction(
     update.insert(operator, change);
 
     let message = messages(&app.db)
-        .find_one_and_update(doc! { "_id": parse_id(&id)? }, update)
+        .find_one_and_update(
+            doc! { "_id": parse_id(&id)?, "deleted": { "$ne": true } },
+            update,
+        )
         .return_document(ReturnDocument::After)
         .await?
         .ok_or(Error::NotFound("That message does not exist"))?;

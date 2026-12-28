@@ -65,6 +65,7 @@ async fn run(app: App, user: User, socket: WebSocket) {
     let (direct_tx, mut direct) = mpsc::unbounded_channel::<ServerMsg>();
     // Subscribe before taking the snapshot, so nothing falls between the two.
     let mut events = app.bus.subscribe();
+    let mut revoked = app.revoked.subscribe();
     let hello = ServerMsg::Hello {
         session,
         voice: app.sfu.rooms(),
@@ -95,6 +96,12 @@ async fn run(app: App, user: User, socket: WebSocket) {
                 // Too slow to keep up. The client reconnects and reloads what it missed.
                 Err(RecvError::Lagged(_) | RecvError::Closed) => break,
             },
+            Ok(revoked) = revoked.recv() => {
+                if revoked.applies_to(&user) {
+                    break;
+                }
+                continue;
+            }
             _ = ping.tick() => {
                 if last_heard.elapsed() > SILENCE_LIMIT {
                     break;

@@ -8,10 +8,15 @@ let wanted = false;
 let attempts = 0;
 let timer: number | undefined;
 let listener: (msg: ServerMsg) => void = () => {};
+let isSignedIn = async () => true;
 
 /** Opens the connection and keeps reopening it until `disconnect` is called. */
-export function connect(onMessage: (msg: ServerMsg) => void) {
+export function connect(
+  onMessage: (msg: ServerMsg) => void,
+  checkSignedIn: () => Promise<boolean>,
+) {
   listener = onMessage;
+  isSignedIn = checkSignedIn;
   wanted = true;
   open();
 }
@@ -48,13 +53,18 @@ function open() {
     if (socket !== ws) return;
     socket = null;
     connected.value = false;
-    if (wanted) timer = window.setTimeout(open, Math.min(500 * 2 ** attempts++, 10_000));
+    if (wanted) timer = window.setTimeout(reopen, Math.min(500 * 2 ** attempts++, 10_000));
   };
+}
+
+/** A refused WebSocket does not say why, so ask first whether we are still signed in. */
+async function reopen() {
+  if ((await isSignedIn()) && wanted && !socket) open();
 }
 
 // Do not sit out the delay when the network is back or the tab is opened again.
 function retryNow() {
-  if (wanted && !socket) open();
+  if (wanted && !socket) void reopen();
 }
 addEventListener('online', retryNow);
 document.addEventListener('visibilitychange', () => {

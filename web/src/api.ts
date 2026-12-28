@@ -25,6 +25,8 @@ export interface Message {
   author_name: string;
   body: string;
   created_at: number;
+  edited: boolean;
+  deleted: boolean;
   reply_count: number;
   reactions: Reaction[];
 }
@@ -54,6 +56,7 @@ export type ServerMsg =
   | { type: 'hello'; session: number; voice: VoiceRoom[] }
   | { type: 'channel_created'; channel: Channel }
   | { type: 'message_created'; message: Message; root_reply_count: number | null }
+  | { type: 'message_changed'; message: Message; root_reply_count: number | null }
   | {
       type: 'reactions_changed';
       channel_id: string;
@@ -110,6 +113,8 @@ export const api = {
   me: () => call<User>('GET', '/me'),
   register: (name: string, password: string) => call<User>('POST', '/register', { name, password }),
   login: (name: string, password: string) => call<User>('POST', '/login', { name, password }),
+  changePassword: (current: string, next: string) =>
+    call<void>('POST', '/password', { current, new: next }),
   logout: () => call<void>('POST', '/logout'),
 
   channels: () => call<Channel[]>('GET', '/channels'),
@@ -124,6 +129,8 @@ export const api = {
   replies: (root: string) => call<Message[]>('GET', `/messages/${root}/replies`),
   post: (channel: string, body: string, parent?: string) =>
     call<Message>('POST', `/channels/${channel}/messages`, { body, parent_id: parent }),
+  edit: (message: string, body: string) => call<void>('PATCH', `/messages/${message}`, { body }),
+  remove: (message: string) => call<void>('DELETE', `/messages/${message}`),
   react: (message: string, emoji: string, on: boolean) =>
     call<void>(on ? 'PUT' : 'DELETE', `/messages/${message}/reactions/${encodeURIComponent(emoji)}`),
 };
