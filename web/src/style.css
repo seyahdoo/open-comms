@@ -632,18 +632,18 @@ p.gone {
   padding: 0;
 }
 
+/* Shares the free height between the screens. Scrolls when they would get too small. */
 .screens {
-  display: flex;
-  flex: 1;
-  flex-wrap: wrap;
+  display: grid;
+  flex: 1 0 auto;
+  grid-template-columns: repeat(auto-fit, minmax(min(420px, 100%), 1fr));
+  grid-auto-rows: minmax(240px, 1fr);
   gap: 12px;
   width: 100%;
-  min-height: 240px;
 }
 
 .screens figure {
   display: flex;
-  flex: 1 1 420px;
   flex-direction: column;
   min-width: 0;
   min-height: 0;
@@ -652,10 +652,17 @@ p.gone {
   background: #000;
 }
 
-.screens video {
+.screens .picture {
+  position: relative;
   flex: 1;
+}
+
+/* Out of the flow, so that a tall phone screen cannot stretch the page. */
+.screens video {
+  position: absolute;
+  inset: 0;
   width: 100%;
-  min-height: 0;
+  height: 100%;
   object-fit: contain;
 }
 

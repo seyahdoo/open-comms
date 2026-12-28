@@ -332,6 +332,54 @@ test('a shared screen reaches others, with sound, also when they join later', as
   expect([...ada!.errors, ...bob!.errors, ...cem!.errors]).toEqual([]);
 });
 
+test('a tall phone screen fits the page on a desktop and on a phone', async ({ browser }) => {
+  const [ada, bob] = await Promise.all([newUser(browser, 'ada'), newUser(browser, 'bob')]);
+  await joinVoice(ada.page);
+  await joinVoice(bob.page);
+  await ada.page.evaluate(() => {
+    navigator.mediaDevices.getDisplayMedia = async () => {
+      const canvas = Object.assign(document.createElement('canvas'), { width: 590, height: 1280 });
+      const draw = canvas.getContext('2d')!;
+      let n = 0;
+      setInterval(() => {
+        draw.fillStyle = n++ % 2 ? '#00c000' : '#00a000';
+        draw.fillRect(0, 0, 590, 1280);
+      }, 50);
+      return canvas.captureStream(20);
+    };
+  });
+  await ada.page.getByRole('main').getByRole('button', { name: 'Share screen' }).click();
+
+  const views = [
+    { page: ada.page, video: ada.page.getByLabel('Your screen') },
+    { page: bob.page, video: bob.page.getByLabel(`${ada.name}'s screen`) },
+  ];
+  for (const { page, video } of views) {
+    await expect
+      .poll(() => video.evaluate((v: HTMLVideoElement) => v.videoHeight > v.videoWidth))
+      .toBe(true);
+    for (const viewport of [
+      { width: 1280, height: 720 },
+      { width: 390, height: 664 },
+    ]) {
+      await page.setViewportSize(viewport);
+      await expect(video).toBeInViewport({ ratio: 1 });
+      await expect(
+        page.getByRole('main').getByRole('button', { name: /Share screen|Stop sharing/ }),
+      ).toBeInViewport({ ratio: 1 });
+      const overflow = await page
+        .locator('.voice')
+        .evaluate((el) => [el.scrollWidth - el.clientWidth, el.scrollHeight - el.clientHeight]);
+      expect(overflow).toEqual([0, 0]);
+      if (process.env.SHOTS) {
+        const who = page === ada.page ? 'own' : 'other';
+        await page.screenshot({ path: `${process.env.SHOTS}/${who}-${viewport.width}.png` });
+      }
+    }
+  }
+  expect([...ada.errors, ...bob.errors]).toEqual([]);
+});
+
 test('voice and messages recover from a lost connection', async ({ browser }) => {
   const [ada, bob] = await Promise.all([newUser(browser, 'ada'), newUser(browser, 'bob')]);
   await joinVoice(ada.page);

@@ -82,7 +82,9 @@ function Screen({ track, label }: { track: MediaStreamTrack; label: string }) {
 
   return (
     <figure>
-      <video ref={video} muted playsInline aria-label={label} />
+      <div class="picture">
+        <video ref={video} muted playsInline aria-label={label} />
+      </div>
       <figcaption>
         {label}
         <button class="icon-button" aria-label="Full screen" title="Full screen" onClick={fullscreen}>
