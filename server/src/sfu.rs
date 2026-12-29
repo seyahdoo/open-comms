@@ -81,9 +81,9 @@ pub enum Command {
         session: Session,
         guild_id: ObjectId,
     },
-    /// Only these people may be in calls of this guild. All others leave.
+    /// Only these people may be in the call in this channel. All others leave.
     Restrict {
-        guild_id: ObjectId,
+        channel_id: String,
         allowed: HashSet<ObjectId>,
     },
     /// Other people can see a private channel now. Those who no longer can leave the call.
@@ -585,11 +585,14 @@ impl Sfu {
                     self.leave(session);
                 }
             }
-            Command::Restrict { guild_id, allowed } => {
+            Command::Restrict {
+                channel_id,
+                allowed,
+            } => {
                 let peers = self.peers.iter();
                 let out: Vec<Session> = peers
                     .filter(|(_, peer)| {
-                        peer.guild_id == Some(guild_id) && !allowed.contains(&peer.user.id)
+                        peer.channel_id == channel_id && !allowed.contains(&peer.user.id)
                     })
                     .map(|(&session, _)| session)
                     .collect();

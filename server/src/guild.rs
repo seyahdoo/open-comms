@@ -63,12 +63,12 @@ impl Permission {
         [Self::Write, Self::Voice, Self::Pin, Self::MentionEveryone].into()
     }
 
-    fn refusal(self) -> Error {
+    pub fn refusal(self) -> Error {
         Error::Forbidden(match self {
-            Self::Write => "You are not allowed to write in this guild",
-            Self::Voice => "You are not allowed to join calls in this guild",
-            Self::Pin => "You are not allowed to pin messages in this guild",
-            Self::MentionEveryone => "You are not allowed to mention everyone in this guild",
+            Self::Write => "You are not allowed to write here",
+            Self::Voice => "You are not allowed to join calls here",
+            Self::Pin => "You are not allowed to pin messages here",
+            Self::MentionEveryone => "You are not allowed to mention everyone here",
             Self::Invite => "You are not allowed to invite people to this guild",
             Self::DeleteMessages => "You can only delete your own messages",
             Self::ManageChannels => "You are not allowed to manage the channels of this guild",
@@ -76,6 +76,16 @@ impl Permission {
             Self::ManageGuild => "You are not allowed to change this guild",
         })
     }
+}
+
+/// Who may do something in one channel, instead of those who may in the rest of the guild. The
+/// owner and admins always may.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Rule {
+    pub permission: Permission,
+    pub everyone: bool,
+    /// May be empty, and then only the owner and admins are left.
+    pub groups: Vec<ObjectId>,
 }
 
 /// Some of the people in a guild, and what they may do on top of what everyone may.
@@ -163,6 +173,19 @@ impl GuildDoc {
                 .groups
                 .iter()
                 .any(|g| g.members.contains(&member) && g.permissions.contains(&what))
+    }
+
+    /// The same in a channel with these rules.
+    fn allows_in(&self, rules: &[Rule], member: ObjectId, what: Permission) -> bool {
+        let Some(rule) = rules.iter().find(|r| r.permission == what) else {
+            return self.allows(member, what);
+        };
+        self.role_of(member) >= Role::Admin
+            || rule.everyone
+            || self
+                .groups
+                .iter()
+                .any(|g| rule.groups.contains(&g._id) && g.members.contains(&member))
     }
 
     fn check(&self, member: ObjectId, what: Permission) -> Result<()> {
@@ -372,20 +395,39 @@ pub async fn open_for_channels(app: &App, user: &User, id: &str) -> Result<Objec
     Ok(guild._id)
 }
 
-/// Whether one of these people, who are all in the guild, may do this there.
+/// Whether one of these people, who are all in the guild, may do this in a channel with these
+/// rules.
 pub async fn allows(
     db: &Database,
     id: ObjectId,
+    rules: &[Rule],
     people: &[ObjectId],
     what: Permission,
 ) -> Result<bool> {
     let guild = find(db, id).await?;
-    Ok(people.iter().any(|p| guild.allows(*p, what)))
+    Ok(people.iter().any(|p| guild.allows_in(rules, *p, what)))
 }
 
-/// Checks that someone who is in the guild may do this there.
-pub async fn check(db: &Database, id: ObjectId, person: ObjectId, what: Permission) -> Result<()> {
-    find(db, id).await?.check(person, what)
+/// The ids of the groups in a guild, provided the user may choose permissions there.
+pub async fn open_for_rules(app: &App, user: &User, id: ObjectId) -> Result<Vec<ObjectId>> {
+    let guild = open_as(app, user, &id.to_hex(), Role::Admin).await?;
+    Ok(guild.groups.iter().map(|g| g._id).collect())
+}
+
+/// Takes people out of the calls in a guild that they may no longer be in.
+pub async fn end_forbidden_calls(app: &App, id: ObjectId) -> Result<()> {
+    let guild = find(&app.db, id).await?;
+    let people = members(&app.db, id).await?;
+    for (channel_id, rules) in chat::voice_rules(&app.db, id).await? {
+        let people = people.iter().map(|m| m._id);
+        app.sfu.send(Command::Restrict {
+            channel_id,
+            allowed: people
+                .filter(|person| guild.allows_in(&rules, *person, Permission::Voice))
+                .collect(),
+        });
+    }
+    Ok(())
 }
 
 /// Everyone else in a guild that the user is in.
@@ -505,16 +547,7 @@ async fn change_permissions(
     let Some(guild) = changed else {
         return Ok(None);
     };
-    let (guild_id, everyone) = (guild._id, guild.everyone());
-    if !everyone.contains(&Permission::Voice) {
-        let people = members(&app.db, guild_id).await?.into_iter().map(|m| m._id);
-        app.sfu.send(Command::Restrict {
-            guild_id,
-            allowed: people
-                .filter(|id| guild.allows(*id, Permission::Voice))
-                .collect(),
-        });
-    }
+    end_forbidden_calls(app, guild._id).await?;
     Ok(Some(show(app, guild)))
 }
 
@@ -676,6 +709,7 @@ pub async fn delete_group(
     Path((id, group)): Path<(String, String)>,
 ) -> Result<StatusCode> {
     let (guild, group) = open_group(&app, &user, &id, &group).await?;
+    chat::forget_group(&app.db, guild._id, group).await?;
     let update = doc! { "$pull": { "groups": { "_id": group } } };
     change_permissions(&app, doc! { "_id": guild._id }, update).await?;
     Ok(StatusCode::NO_CONTENT)
@@ -982,6 +1016,21 @@ mod tests {
         assert_eq!(who(&guild, Permission::Invite), [true, true, false, false]);
         guild.everyone = Some(Permissions::new());
         assert_eq!(who(&guild, Permission::Write), [true, true, true, false]);
+
+        // The rule of a channel counts instead, whether it allows less or more.
+        let in_channel = |everyone, groups| {
+            let rules = [Rule {
+                permission: Permission::Write,
+                everyone,
+                groups,
+            }];
+            [owner, admin, helper, member]
+                .map(|person| guild.allows_in(&rules, person, Permission::Write))
+        };
+        let helpers = guild.groups[0]._id;
+        assert_eq!(in_channel(false, vec![]), [true, true, false, false]);
+        assert_eq!(in_channel(false, vec![helpers]), [true, true, true, false]);
+        assert_eq!(in_channel(true, vec![]), [true; 4]);
     }
 
     #[test]

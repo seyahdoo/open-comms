@@ -106,7 +106,12 @@ the guild above the channels to see its members or leave it, and to manage it.
 What members may do is chosen under "Permissions" in the guild's window. "Everyone" holds what all members may
 do. Groups, such as "Moderators", allow the people in them more. Someone in several groups may do what any
 of them allows; a group cannot take away what everyone may do. Changes count at once, also for a call that
-someone is in. Permissions are the same in all channels of a guild, and do not open private channels.
+someone is in.
+
+The settings of a channel can choose who may write, pin, mention everyone or delete messages there, or join
+its calls: the same people as in the rest of the guild, everyone, or only some groups. For an announcements
+channel, let only some groups write, or nobody but the owner and admins by choosing no group. Only the
+owner and admins choose this. Being in a group does not open private channels.
 
 Whoever creates a guild owns it. Removing someone also cancels the invites they made. Deleting a channel
 deletes its messages for good.

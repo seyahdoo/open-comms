@@ -29,7 +29,7 @@ use crate::{
     error::{Error, Result, is_duplicate},
     events::{ServerMsg, To},
     files::{self, Attachment},
-    guild::{self, Member, Permission},
+    guild::{self, Member, Permission, Rule},
     later,
     mention::{self, Mention},
     preview::{self, Preview},
@@ -73,6 +73,9 @@ pub struct ChannelDoc {
     /// What the channel is about.
     #[serde(default)]
     pub topic: String,
+    /// Where the channel differs from its guild. At most one for each permission.
+    #[serde(default)]
+    pub rules: Vec<Rule>,
     /// Who has a direct conversation in their list while there are no messages in it.
     #[serde(default)]
     pub opened_by: Vec<ObjectId>,
@@ -177,6 +180,15 @@ pub struct Channel {
     /// Only for conversations and private channels.
     members: Vec<Member>,
     topic: String,
+    rules: Vec<ChannelRule>,
+}
+
+/// See `Rule`.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct ChannelRule {
+    permission: Permission,
+    everyone: bool,
+    group_ids: Vec<String>,
 }
 
 /// A channel as one person sees it.
@@ -241,6 +253,15 @@ impl Channel {
                 .collect(),
             private: doc.private,
             topic: doc.topic.clone(),
+            rules: doc
+                .rules
+                .iter()
+                .map(|r| ChannelRule {
+                    permission: r.permission,
+                    everyone: r.everyone,
+                    group_ids: r.groups.iter().map(|id| id.to_hex()).collect(),
+                })
+                .collect(),
         }
     }
 }
@@ -379,6 +400,7 @@ fn new_channel(guild_id: ObjectId, name: &str, kind: ChannelKind) -> ChannelDoc 
         private: false,
         members: Vec::new(),
         topic: String::new(),
+        rules: Vec::new(),
         opened_by: Vec::new(),
         last_message: None,
         created_at: DateTime::now(),
@@ -429,10 +451,13 @@ async fn check_allowed(
     person: ObjectId,
     what: Permission,
 ) -> Result<()> {
-    match channel.guild_id {
-        Some(guild) => guild::check(&app.db, guild, person, what).await,
-        None => Ok(()),
+    let Some(guild) = channel.guild_id else {
+        return Ok(());
+    };
+    if guild::allows(&app.db, guild, &channel.rules, &[person], what).await? {
+        return Ok(());
     }
+    Err(what.refusal())
 }
 
 /// Finds a voice channel, provided the user can see it and may be in calls.
@@ -696,8 +721,8 @@ pub async fn managed_channel(app: &App, user: &User, id: &str) -> Result<Channel
         // Once nobody who may is left in a private channel, those who are have to do it.
         (Some(guild), _)
             if channel.private
-                && !guild::allows(&app.db, guild, &channel.members, manage).await? => {}
-        (Some(guild), _) => guild::check(&app.db, guild, user.id, manage).await?,
+                && !guild::allows(&app.db, guild, &[], &channel.members, manage).await? => {}
+        (Some(_), _) => check_allowed(app, &channel, user.id, manage).await?,
         // Everyone in there can name it.
         (None, ChannelKind::Group) => {}
         (None, _) => return Err(Error::Invalid("This conversation has no name of its own")),
@@ -748,6 +773,98 @@ pub async fn update_channel(
         show_changed(&app, &channel).await?;
     }
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// Chooses who may do what in a channel, where that differs from its guild. Only the owner and
+/// admins can, because those who manage channels could otherwise give themselves more.
+pub async fn set_rules(
+    State(app): State<App>,
+    user: User,
+    Path(id): Path<String>,
+    Json(input): Json<Vec<ChannelRule>>,
+) -> Result<StatusCode> {
+    let channel = open_channel(&app, &user, parse_id(&id)?).await?;
+    let Some(guild) = channel.guild_id else {
+        return Err(Error::Invalid("Conversations have no permissions"));
+    };
+    let groups = guild::open_for_rules(&app, &user, guild).await?;
+    let mut rules: Vec<Rule> = Vec::new();
+    for rule in input {
+        let fits = match channel.kind {
+            ChannelKind::Voice => rule.permission == Permission::Voice,
+            _ => matches!(
+                rule.permission,
+                Permission::Write
+                    | Permission::Pin
+                    | Permission::MentionEveryone
+                    | Permission::DeleteMessages
+            ),
+        };
+        if !fits || rules.iter().any(|r| r.permission == rule.permission) {
+            return Err(Error::Invalid(
+                "That permission cannot be chosen for this channel",
+            ));
+        }
+        let mut chosen = Vec::new();
+        for id in &rule.group_ids {
+            let found = groups.iter().find(|g| g.to_hex() == *id);
+            let group = *found.ok_or(Error::NotFound("That group does not exist"))?;
+            if !chosen.contains(&group) {
+                chosen.push(group);
+            }
+        }
+        rules.push(Rule {
+            permission: rule.permission,
+            everyone: rule.everyone,
+            groups: chosen,
+        });
+    }
+    let rules = bson::serialize_to_bson(&rules).map_err(|e| Error::Internal(e.into()))?;
+    let changed = channels(&app.db)
+        .find_one_and_update(
+            doc! { "_id": channel._id },
+            doc! { "$set": { "rules": rules } },
+        )
+        .return_document(ReturnDocument::After)
+        .await?;
+    if let Some(channel) = changed {
+        if channel.kind == ChannelKind::Voice {
+            guild::end_forbidden_calls(&app, guild).await?;
+        }
+        show_changed(&app, &channel).await?;
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// The voice channels of a guild with their rules.
+pub async fn voice_rules(
+    db: &Database,
+    guild: ObjectId,
+) -> mongodb::error::Result<Vec<(String, Vec<Rule>)>> {
+    let found: Vec<ChannelDoc> = channels(db)
+        .find(doc! { "guild_id": guild, "kind": "voice" })
+        .await?
+        .try_collect()
+        .await?;
+    Ok(found
+        .into_iter()
+        .map(|c| (c._id.to_hex(), c.rules))
+        .collect())
+}
+
+/// Takes a group that is being deleted out of all rules.
+pub async fn forget_group(
+    db: &Database,
+    guild: ObjectId,
+    group: ObjectId,
+) -> mongodb::error::Result<()> {
+    channels(db)
+        .update_many(
+            doc! { "guild_id": guild, "rules.groups": group },
+            doc! { "$pull": { "rules.$[].groups": group } },
+        )
+        .await?;
+    Ok(())
 }
 
 /// Shows a change of the channel itself to everyone in it.
@@ -1156,7 +1273,8 @@ async fn mentions_in(
     let (mentions, everyone) = mention::find(body, people.collect());
     let allowed = match channel.guild_id {
         Some(guild) if everyone => {
-            guild::allows(&app.db, guild, &[author], Permission::MentionEveryone).await?
+            let what = Permission::MentionEveryone;
+            guild::allows(&app.db, guild, &channel.rules, &[author], what).await?
         }
         _ => true,
     };
@@ -1357,7 +1475,8 @@ pub async fn delete_message(
     let channel = channel_of(&app, &user, id).await?;
     let moderates = match channel.guild_id {
         Some(guild) => {
-            guild::allows(&app.db, guild, &[user.id], Permission::DeleteMessages).await?
+            let what = Permission::DeleteMessages;
+            guild::allows(&app.db, guild, &channel.rules, &[user.id], what).await?
         }
         None => false, // In conversations outside of guilds, nobody can.
     };

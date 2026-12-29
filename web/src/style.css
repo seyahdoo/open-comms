@@ -484,6 +484,11 @@ dialog h2 {
   font-weight: 400;
 }
 
+.rule {
+  display: grid;
+  gap: 8px;
+}
+
 .inline-form {
   display: flex;
   gap: 8px;

@@ -88,6 +88,7 @@ pub async fn open(
         },
         private: false,
         topic: String::new(),
+        rules: Vec::new(),
         members,
         opened_by: vec![user.id],
         last_message: None,
