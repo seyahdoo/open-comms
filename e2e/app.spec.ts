@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { type Browser, type BrowserContext, chromium, expect, type Page, test } from '@playwright/test';
+import { type Browser, type BrowserContext, chromium, expect, type Locator, type Page, test } from '@playwright/test';
 
 const PASSWORD = 'correct horse battery';
 const unique = () => Math.random().toString(36).slice(2, 8);
@@ -100,7 +100,7 @@ async function newUser(browser: Browser, prefix: string) {
   await page.goto(`/#invite=${await newInvite(browser)}`);
   await expect(page.getByRole('button', { name: 'Create account' })).toBeVisible();
   // Only from here on: asking "am I signed in?" before is answered with an expected 401.
-  page.on('console', (m) => m.type() === 'error' && errors.push(m.text()));
+  page.on('console', (m) => m.type() === 'error' && errors.push(`${m.text()} ${m.location().url}`));
   await page.getByLabel('Name').fill(name);
   await page.getByLabel('Password').fill(PASSWORD);
   await page.getByRole('button', { name: 'Create account' }).click();
@@ -108,11 +108,13 @@ async function newUser(browser: Browser, prefix: string) {
   return { page, name, context, errors };
 }
 
+type Person = Awaited<ReturnType<typeof newUser>>;
+
 const message = (page: Page, text: string) =>
   page.locator('article').filter({ has: page.getByText(text, { exact: true }) }).last();
 
 async function say(page: Page, text: string) {
-  const box = page.getByRole('textbox', { name: /^Message #/ });
+  const box = page.getByRole('textbox', { name: /^Message (?!edit)/ });
   await box.fill(text);
   await box.press('Enter');
 }
@@ -125,6 +127,18 @@ async function reply(page: Page, to: string, text: string) {
   await box.fill(text);
   await box.press('Enter');
   await expect(box).toBeHidden();
+}
+
+async function openMenu(page: Page, text: string) {
+  const own = message(page, text).locator('.message-own').first();
+  await own.hover();
+  await own.getByRole('button', { name: 'More', exact: true }).click();
+}
+
+/** Chooses an action from the menu of a message. */
+async function act(page: Page, text: string, action: string) {
+  await openMenu(page, text);
+  await page.locator('.menu-list').getByRole('button', { name: action, exact: true }).click();
 }
 
 /** Sound energy received so far, per incoming audio track. */
@@ -168,7 +182,7 @@ test('accounts need the right password', async ({ browser }) => {
   await expect(ada.page.getByRole('button', { name: 'general' })).toBeVisible();
 
   await ada.page.reload();
-  await expect(ada.page.getByText(ada.name)).toBeVisible();
+  await expect(ada.page.getByRole('button', { name: `Account: ${ada.name}` })).toBeVisible();
 
   const other = await browser.newContext();
   const taken = await other.request.post('/api/register', {
@@ -251,11 +265,6 @@ test('messages, nested replies and reactions appear live for others', async ({ b
 test('authors can edit and delete their messages, others cannot', async ({ browser }) => {
   const [ada, bob] = await Promise.all([newUser(browser, 'ada'), newUser(browser, 'bob')]);
   const id = unique();
-  const act = async (page: Page, text: string, action: string) => {
-    const own = message(page, text).locator('.message-own').first();
-    await own.hover();
-    await own.getByRole('button', { name: action }).click();
-  };
   for (const { page } of [ada, bob]) page.on('dialog', (d) => d.accept());
 
   await say(ada.page, `tpyo ${id}`);
@@ -266,7 +275,10 @@ test('authors can edit and delete their messages, others cannot', async ({ brows
   await box.fill(`typo ${id}`);
   await box.press('Enter');
   await expect(message(bob.page, `typo ${id}`)).toContainText('edited');
-  await expect(message(bob.page, `typo ${id}`).getByRole('button', { name: 'Edit' })).toHaveCount(0);
+  await openMenu(bob.page, `typo ${id}`);
+  await expect(bob.page.getByRole('button', { name: 'Pin', exact: true })).toBeVisible();
+  await expect(bob.page.getByRole('button', { name: /^(Edit|Delete)$/ })).toHaveCount(0);
+  await bob.page.keyboard.press('Escape');
 
   // With a reply below it, a deleted message leaves a marker. Without one, it is gone.
   await reply(bob.page, `typo ${id}`, `answer ${id}`);
@@ -363,6 +375,7 @@ test('a guild has its own channels, and people join it by invite', async ({ brow
   await ada.page.getByRole('button', { name: 'Close' }).click();
   await bob.page.goto(link);
   await bob.page.getByRole('dialog').getByRole('button', { name: 'Join' }).click();
+  await expect(bob.page.getByRole('dialog')).toBeHidden();
   await expect(bob.page.getByText(`opening ${id}`)).toBeVisible();
   expect(bob.page.url()).not.toContain('invite');
   await say(bob.page, `answer ${id}`);
@@ -384,9 +397,11 @@ test('a guild has its own channels, and people join it by invite', async ({ brow
   await say(ada.page, `more ${id}`);
   const entry = bob.page.getByRole('button', { name, exact: true });
   await expect(entry).toHaveClass(/unread/);
+  const read = bob.page.waitForResponse(/\/read$/);
   await entry.click();
   await expect(entry).not.toHaveClass(/unread/);
   await expect(bob.page.getByText(`more ${id}`)).toBeVisible();
+  await read;
 
   await ada.page.getByRole('button', { name: `Guild: ${name}` }).click();
   const settings = ada.page.getByRole('dialog', { name: 'Guild' });
@@ -584,8 +599,26 @@ test('the owner and admins manage a guild, others cannot', async ({ browser }) =
   await bob.page.getByRole('button', { name: 'Channel settings' }).click();
   const channel = bob.page.getByRole('dialog', { name: 'Channel settings' });
   await channel.getByLabel('Name').fill(`talk-${id}`);
-  await channel.getByRole('button', { name: 'Rename' }).click();
+  await channel.getByRole('button', { name: 'Save' }).click();
   await expect(cem.page.getByRole('heading', { name: `talk-${id}` })).toBeVisible();
+
+  // Admins can delete what others wrote, but not change it. Members can do neither.
+  await say(cem.page, `rude ${id}`);
+  await expect(message(bob.page, `rude ${id}`)).toBeVisible();
+  await ada.context.request.post(`/api/channels/${text}/messages`, { data: { body: `kind ${id}` } });
+  await openMenu(cem.page, `kind ${id}`);
+  await expect(cem.page.locator('.menu-list').getByRole('button')).toHaveText(['Pin', 'Save for later', 'Remind me']);
+  await cem.page.keyboard.press('Escape');
+  await openMenu(bob.page, `rude ${id}`);
+  await expect(bob.page.locator('.menu-list').getByRole('button')).toHaveText(['Pin', 'Save for later', 'Remind me', 'Delete']);
+  await bob.page.keyboard.press('Escape');
+  const { messages } = await (await cem.context.request.get(`/api/channels/${text}/messages`)).json();
+  const [rude, kind] = messages.slice(-2).map((m: { id: string }) => `/api/messages/${m.id}`);
+  expect((await cem.context.request.delete(kind)).status()).toBe(403);
+  expect((await bob.context.request.patch(rude, { data: { body: 'x' } })).status()).toBe(403);
+  await act(bob.page, `rude ${id}`, 'Delete');
+  await expect(cem.page.getByText(`rude ${id}`)).toHaveCount(0);
+  await expect(cem.page.getByText(`kind ${id}`)).toBeVisible();
 
   // Deleting a channel ends the call in it.
   await joinVoice(cem.page);
@@ -646,13 +679,788 @@ test('the owner and admins manage a guild, others cannot', async ({ browser }) =
   expect([...ada.errors, ...bob.errors, ...cem.errors]).toEqual([]);
 });
 
+const idOf = async (user: { context: BrowserContext }): Promise<string> =>
+  (await (await user.context.request.get('/api/me')).json()).id;
+
+/** Starts a conversation from the list of direct messages. */
+async function openChat(page: Page, ...names: string[]) {
+  await page.getByRole('button', { name: 'Direct messages' }).click();
+  await page.getByRole('button', { name: 'New message' }).first().click();
+  const dialog = page.getByRole('dialog', { name: 'New message' });
+  for (const name of names) {
+    await dialog.getByLabel('Find people').fill(name);
+    await dialog.getByLabel(name).check();
+  }
+  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/new-chat.png` });
+  await dialog.getByRole('button', { name: 'Start' }).click();
+  await expect(dialog).toBeHidden();
+}
+
+test('two people can write to each other in private', async ({ browser }) => {
+  const [ada, bob, eve] = await Promise.all([
+    newUser(browser, 'ada'),
+    newUser(browser, 'bob'),
+    newUser(browser, 'eve'),
+  ]);
+  const id = unique();
+  const told: string[] = [];
+  eve.page.on('websocket', (ws) => ws.on('framereceived', (f) => told.push(String(f.payload))));
+  await eve.page.reload();
+  await expect(eve.page.getByRole('button', { name: 'general' })).toBeVisible();
+
+  await openChat(ada.page, bob.name);
+  await expect(ada.page.getByRole('heading', { name: bob.name })).toBeVisible();
+  // Bob hears of it only once something has been said.
+  const direct = bob.page.getByRole('button', { name: 'Direct messages' });
+  await expect(direct).not.toHaveClass(/unread/);
+  await say(ada.page, `psst ${id}`);
+  await expect(direct).toHaveClass(/unread/);
+
+  // Being unread survives opening the app again, and so does having read it.
+  await bob.page.reload();
+  await expect(direct).toHaveClass(/unread/);
+  await direct.click();
+  await expect(message(bob.page, `psst ${id}`)).toContainText(ada.name);
+  await expect(direct).not.toHaveClass(/unread/);
+  await expect
+    .poll(async () => {
+      const list = await (await bob.context.request.get('/api/channels')).json();
+      return list.find((c: any) => c.kind === 'direct').unread;
+    })
+    .toBe(false);
+  await reply(bob.page, `psst ${id}`, `what ${id}`);
+  await message(ada.page, `psst ${id}`).getByRole('button', { name: '1 reply' }).click();
+  await expect(ada.page.getByText(`what ${id}`)).toBeVisible();
+  if (process.env.SHOTS) await ada.page.screenshot({ path: `${process.env.SHOTS}/direct.png` });
+
+  // Both get the same conversation, whoever opens it.
+  const open = async (who: typeof ada, ...people: string[]) =>
+    who.context.request.post('/api/chats', { data: { people } });
+  const chat = await (await open(bob, await idOf(ada))).json();
+  expect((await (await open(ada, await idOf(bob))).json()).id).toBe(chat.id);
+
+  // Nobody else can see it or get into it.
+  const { request } = eve.context;
+  const history = await (await ada.context.request.get(`/api/channels/${chat.id}/messages`)).json();
+  const first = history.messages[0].id;
+  for (const attempt of [
+    request.get(`/api/channels/${chat.id}/messages`),
+    request.post(`/api/channels/${chat.id}/messages`, { data: { body: 'x' } }),
+    request.get(`/api/messages/${first}/replies`),
+    request.patch(`/api/channels/${chat.id}`, { data: { name: 'x' } }),
+    request.put(`/api/channels/${chat.id}/read`, { data: { message_id: chat.id } }),
+    request.post(`/api/channels/${chat.id}/members`, { data: { people: [await idOf(ada)] } }),
+  ]) {
+    expect((await attempt).status()).toBe(404);
+  }
+  expect(told.join()).toContain('hello');
+  expect(told.join()).not.toContain(id);
+  expect((await ada.context.request.delete(`/api/channels/${chat.id}`)).status()).toBe(400);
+
+  // Without a guild in common, they can read what was said but not go on.
+  const guild = await firstGuild(bob.context);
+  expect((await bob.context.request.delete(`/api/guilds/${guild}/members/me`)).status()).toBe(204);
+  const late = { data: { body: 'too late' } };
+  expect((await ada.context.request.post(`/api/channels/${chat.id}/messages`, late)).status()).toBe(403);
+  expect((await ada.context.request.get(`/api/channels/${chat.id}/messages`)).status()).toBe(200);
+  expect((await open(ada, await idOf(bob))).status()).toBe(404);
+  expect([...ada.errors, ...bob.errors, ...eve.errors]).toEqual([]);
+});
+
+test('a group chat can be named, joined by others and left', async ({ browser }) => {
+  const [ada, bob, cem, dan] = (await Promise.all(
+    ['ada', 'bob', 'cem', 'dan'].map((n) => newUser(browser, n)),
+  )) as [Person, Person, Person, Person];
+  const id = unique();
+  for (const { page } of [ada, bob, cem, dan]) page.on('dialog', (d) => d.accept());
+  await openChat(ada.page, bob.name, cem.name);
+  await expect(ada.page.getByRole('heading', { name: `${bob.name}, ${cem.name}` })).toBeVisible();
+  await say(ada.page, `lunch ${id}`);
+  for (const { page } of [bob, cem]) {
+    await page.getByRole('button', { name: 'Direct messages' }).click();
+    await expect(page.getByText(`lunch ${id}`)).toBeVisible();
+  }
+
+  await bob.page.getByRole('button', { name: 'Group settings' }).click();
+  const settings = bob.page.getByRole('dialog', { name: 'Group settings' });
+  await settings.getByLabel('Name').fill(`Food ${id}`);
+  await settings.getByRole('button', { name: 'Save' }).click();
+  await expect(ada.page.getByRole('heading', { name: `Food ${id}` })).toBeVisible();
+  await bob.page.getByRole('button', { name: 'Group settings' }).click();
+  await settings.getByRole('button', { name: 'Add people' }).click();
+  const add = bob.page.getByRole('dialog', { name: 'Add people' });
+  await expect(add.getByLabel(cem.name)).toHaveCount(0);
+  await add.getByLabel(dan.name).check();
+  await add.getByRole('button', { name: 'Add', exact: true }).click();
+  await expect(settings.getByRole('listitem')).toHaveCount(4);
+  if (process.env.SHOTS) await bob.page.screenshot({ path: `${process.env.SHOTS}/group.png` });
+  await dan.page.getByRole('button', { name: 'Direct messages' }).click();
+  await expect(dan.page.getByText(`lunch ${id}`)).toBeVisible();
+
+  await settings.getByRole('button', { name: 'Leave' }).click();
+  await expect(bob.page.getByText('Write to someone from your guilds')).toBeVisible();
+  await say(ada.page, `without bob ${id}`);
+  await expect(dan.page.getByText(`without bob ${id}`)).toBeVisible();
+  const [chat] = (await (await ada.context.request.get('/api/channels')).json()).filter(
+    (c: any) => c.kind === 'group',
+  );
+  expect(chat.members.map((m: any) => m.name).sort()).toEqual([ada.name, cem.name, dan.name].sort());
+  expect((await bob.context.request.get(`/api/channels/${chat.id}/messages`)).status()).toBe(404);
+  expect([...ada.errors, ...bob.errors, ...cem.errors, ...dan.errors]).toEqual([]);
+});
+
+/** Creates a guild with some people in it, and opens it for all of them. */
+async function newCrew(browser: Browser, ...names: string[]) {
+  const people = await Promise.all(names.map((n) => newUser(browser, n)));
+  const name = `Crew ${unique()}`;
+  const guild = await createGuild(people[0]!, name);
+  for (const person of people) {
+    person.page.on('dialog', (d) => d.accept());
+    if (person === people[0]) continue;
+    const invite = await inviteTo(people[0]!.context, guild);
+    await person.context.request.post('/api/guilds/join', { data: { invite } });
+    await person.page.getByRole('button', { name, exact: true }).click();
+    await expect(person.page.getByRole('button', { name: `Guild: ${name}` })).toBeVisible();
+  }
+  return { people, guild, name };
+}
+
+test('only the people in a private channel know of it', async ({ browser }) => {
+  const { people, guild } = await newCrew(browser, 'ada', 'bob', 'eve');
+  const [ada, bob, eve] = people as [Person, Person, Person];
+  const id = unique();
+  const told: string[] = [];
+  eve.page.on('websocket', (ws) => ws.on('framereceived', (f) => told.push(String(f.payload))));
+  await eve.page.reload();
+  await expect(eve.page.getByRole('button', { name: 'general' })).toBeVisible();
+
+  const add = async (kind: 'text' | 'voice', name: string) => {
+    await ada.page.getByRole('button', { name: `Add ${kind} channel` }).click();
+    await ada.page.getByRole('textbox', { name: 'Channel name' }).fill(name);
+    await ada.page.getByLabel('Private').check();
+    if (process.env.SHOTS) await ada.page.screenshot({ path: `${process.env.SHOTS}/add-private.png` });
+    await ada.page.getByRole('button', { name: 'Add', exact: true }).click();
+    await expect(ada.page.getByRole('heading', { name })).toBeVisible();
+  };
+  const invitePerson = async (name: string) => {
+    await ada.page.getByRole('button', { name: 'Channel settings' }).click();
+    const settings = ada.page.getByRole('dialog', { name: 'Channel settings' });
+    await settings.getByRole('button', { name: 'Add people' }).click();
+    const dialog = ada.page.getByRole('dialog', { name: 'Add people' });
+    await dialog.getByLabel(name).check();
+    await dialog.getByRole('button', { name: 'Add', exact: true }).click();
+    await expect(settings.getByRole('listitem')).toHaveCount(2);
+    if (process.env.SHOTS) await ada.page.screenshot({ path: `${process.env.SHOTS}/private.png` });
+    await settings.getByRole('button', { name: 'Close' }).click();
+  };
+  const plans = `plans-${id}`;
+  await add('text', plans);
+  await say(ada.page, `party ${id}`);
+  await invitePerson(bob.name);
+  await bob.page.getByRole('button', { name: plans }).click();
+  await expect(bob.page.getByText(`party ${id}`)).toBeVisible();
+
+  // Someone who is added while a call is going on sees who is in it.
+  const den = `den-${id}`;
+  await add('voice', den);
+  await joinVoice(ada.page, den);
+  await invitePerson(bob.name);
+  await expect(bob.page.locator('.occupants li')).toHaveText([new RegExp(ada.name)]);
+  await joinVoice(bob.page, den);
+  await expect(ada.page.locator('.people li')).toHaveCount(2);
+  await expectNewSound(ada.page, 1);
+
+  const all = await (await ada.context.request.get('/api/channels')).json();
+  const [text, voice] = [plans, den].map((name) => all.find((c: any) => c.name === name).id);
+  const { messages } = await (await ada.context.request.get(`/api/channels/${text}/messages`)).json();
+  const { request } = eve.context;
+  const [adaId, bobId, eveId] = [await idOf(ada), await idOf(bob), await idOf(eve)];
+  for (const attempt of [
+    request.get(`/api/channels/${text}/messages`),
+    request.get(`/api/channels/${text}/pins`),
+    request.post(`/api/channels/${text}/messages`, { data: { body: 'x' } }),
+    request.get(`/api/messages/${messages[0].id}/replies`),
+    request.put(`/api/messages/${messages[0].id}/pin`),
+    request.patch(`/api/channels/${text}`, { data: { topic: 'x' } }),
+    request.delete(`/api/channels/${text}`),
+    request.post(`/api/channels/${text}/members`, { data: { people: [bobId] } }),
+    request.delete(`/api/channels/${text}/members/${bobId}`),
+    request.delete(`/api/channels/${text}/members/me`),
+  ]) {
+    expect((await attempt).status()).toBe(404);
+  }
+  expect(await (await request.get('/api/channels')).text()).not.toContain(id);
+  // Bob is in it, but does not manage it.
+  const asBob = bob.context.request;
+  expect((await asBob.delete(`/api/channels/${text}/members/${adaId}`)).status()).toBe(403);
+  const eveToo = { data: { people: [eveId] } };
+  expect((await asBob.post(`/api/channels/${text}/members`, eveToo)).status()).toBe(403);
+  expect((await asBob.patch(`/api/channels/${text}`, { data: { topic: 'x' } })).status()).toBe(403);
+  // An admin who is not in it does not see it either, and does not learn of it from the name.
+  const role = { data: { role: 'admin' } };
+  await ada.context.request.put(`/api/guilds/${guild}/members/${eveId}/role`, role);
+  expect((await request.get(`/api/channels/${text}/messages`)).status()).toBe(404);
+  expect((await request.delete(`/api/channels/${text}`)).status()).toBe(404);
+  const same = { data: { guild_id: guild, name: plans, kind: 'text' } };
+  const twin = await request.post('/api/channels', same);
+  expect(twin.status()).toBe(201);
+  await request.delete(`/api/channels/${(await twin.json()).id}`);
+
+  // Whoever is taken out loses it at once, together with the call.
+  await ada.page.getByRole('button', { name: 'Channel settings' }).click();
+  await ada.page.getByRole('button', { name: `Remove ${bob.name}` }).click();
+  await ada.page.getByRole('button', { name: 'Close' }).click();
+  await expect(bob.page.getByRole('button', { name: den })).toHaveCount(0);
+  await expect(bob.page.locator('.voice-status')).toHaveCount(0);
+  await expect(ada.page.locator('.people li')).toHaveCount(1);
+  expect((await ada.context.request.delete(`/api/guilds/${guild}/members/${bobId}`)).status()).toBe(204);
+  expect((await asBob.get(`/api/channels/${text}/messages`)).status()).toBe(404);
+  const invite = await inviteTo(ada.context, guild);
+  await asBob.post('/api/guilds/join', { data: { invite } });
+  expect((await asBob.get(`/api/channels/${text}/messages`)).status()).toBe(404);
+
+  const heard = told.filter((t) => !t.includes(`"name":"${plans}","kind":"text","private":false`));
+  expect(heard.join()).toContain('hello');
+  for (const secret of [text, voice, `party ${id}`, den]) expect(heard.join()).not.toContain(secret);
+  expect([...ada.errors, ...bob.errors, ...eve.errors]).toEqual([]);
+});
+
+test('topics and pinned messages are there for everyone, and lead back in time', async ({ browser }) => {
+  const { people } = await newCrew(browser, 'ada', 'bob');
+  const [ada, bob] = people as [Person, Person];
+  const id = unique();
+  await ada.page.getByRole('button', { name: 'Channel settings' }).click();
+  const settings = ada.page.getByRole('dialog', { name: 'Channel settings' });
+  await settings.getByLabel('Topic').fill(`All about ${id}`);
+  await settings.getByRole('button', { name: 'Save' }).click();
+  await expect(settings).toBeHidden();
+  await expect(bob.page.getByRole('button', { name: `Topic: All about ${id}` })).toBeVisible();
+
+  await say(ada.page, `rules ${id}`);
+  await reply(bob.page, `rules ${id}`, `detail ${id}`);
+  const channel = (await (await ada.context.request.get('/api/channels')).json()).find(
+    (c: any) => c.topic === `All about ${id}`,
+  ).id;
+  await act(bob.page, `rules ${id}`, 'Pin');
+  await expect(message(ada.page, `rules ${id}`)).toContainText('pinned');
+  await act(bob.page, `detail ${id}`, 'Pin');
+  for (let i = 1; i <= 130; i++) {
+    await ada.context.request.post(`/api/channels/${channel}/messages`, { data: { body: `line ${i}` } });
+  }
+  await bob.page.reload();
+  await expect(bob.page.getByText('line 130', { exact: true })).toBeInViewport();
+
+  // From the list to the message, which is a reply far back in time.
+  await bob.page.getByRole('button', { name: 'Pinned messages' }).click();
+  const pins = bob.page.getByRole('dialog', { name: 'Pinned messages' });
+  await expect(pins.getByRole('listitem')).toHaveCount(2);
+  if (process.env.SHOTS) await bob.page.screenshot({ path: `${process.env.SHOTS}/pins.png` });
+  await pins.getByRole('button', { name: `detail ${id}` }).click();
+  await expect(message(bob.page, `detail ${id}`)).toBeInViewport();
+  await expect(bob.page.getByText('line 25', { exact: true })).toBeAttached();
+  await expect(bob.page.getByText('line 26', { exact: true })).toHaveCount(0);
+  if (process.env.SHOTS) await bob.page.screenshot({ path: `${process.env.SHOTS}/jumped.png` });
+
+  // New messages wait at the end, and reading on works as well.
+  await say(ada.page, `meanwhile ${id}`);
+  await bob.page.getByRole('button', { name: 'Load newer messages' }).click();
+  await expect(bob.page.getByText('line 75', { exact: true })).toBeAttached();
+  await expect(bob.page.getByText(`meanwhile ${id}`)).toHaveCount(0);
+  await bob.page.getByRole('button', { name: 'Jump to the newest messages' }).click();
+  await expect(bob.page.getByText(`meanwhile ${id}`)).toBeInViewport();
+  await expect(bob.page.getByRole('button', { name: 'Load newer messages' })).toHaveCount(0);
+
+  // Deleted messages are not pinned any more.
+  await ada.page.getByRole('button', { name: 'Pinned messages' }).click();
+  await ada.page.getByRole('button', { name: `rules ${id}` }).last().click();
+  await act(ada.page, `rules ${id}`, 'Delete');
+  const left = await (await bob.context.request.get(`/api/channels/${channel}/pins`)).json();
+  expect(left.map((m: any) => m.body)).toEqual([`detail ${id}`]);
+  expect([...ada.errors, ...bob.errors]).toEqual([]);
+});
+
 test('markup in messages is shown as text', async ({ browser }) => {
   const { page, errors } = await newUser(browser, 'eve');
   const text = `<img src=x onerror=alert(1)> ${unique()}`;
   await say(page, text);
   await expect(page.getByText(text)).toBeVisible();
-  await expect(page.locator('.messages img')).toHaveCount(0);
+  await expect(message(page, text).locator('img')).toHaveCount(0);
   expect(errors).toEqual([]);
+});
+
+test('messages can be formatted, by hand or with buttons', async ({ browser }) => {
+  const { page, errors } = await newUser(browser, 'eve');
+  const id = unique();
+  const box = page.getByRole('textbox', { name: /^Message #/ });
+  const last = page.locator('article .body').last();
+
+  await box.fill(
+    `**loud ${id}** and _soft_ and ~~wrong~~, 2 * 3 * 4 in snake_case_name\n` +
+      `- see https://example.org/a_b_c\n- \`<b>**x**</b>\`\n> said before\n\`\`\`\nlet x = '**';\n\`\`\``,
+  );
+  await box.press('Enter');
+  await expect(last.locator('strong')).toHaveText([`loud ${id}`]);
+  await expect(last.locator('em')).toHaveText(['soft']);
+  await expect(last.locator('s')).toHaveText(['wrong']);
+  await expect(last).toContainText('2 * 3 * 4 in snake_case_name');
+  await expect(last.locator('li')).toHaveText(['see https://example.org/a_b_c', '<b>**x**</b>']);
+  await expect(last.locator('li a')).toHaveAttribute('href', 'https://example.org/a_b_c');
+  await expect(last.locator('blockquote')).toHaveText('said before');
+  await expect(last.locator('pre')).toHaveText("let x = '**';");
+  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/format.png` });
+
+  // The buttons mark what is selected, and unmark it again.
+  await page.getByRole('button', { name: 'Formatting' }).click();
+  const bar = page.getByRole('toolbar', { name: 'Formatting' });
+  await box.fill('one two');
+  await box.press('Shift+Control+ArrowLeft');
+  await bar.getByRole('button', { name: 'Bold' }).click();
+  await expect(box).toHaveValue('one **two**');
+  await bar.getByRole('button', { name: 'Bold' }).click();
+  await expect(box).toHaveValue('one two');
+  await box.press('Control+i');
+  await expect(box).toHaveValue('one _two_');
+  await bar.getByRole('button', { name: 'Quote' }).click();
+  await expect(box).toHaveValue('> one _two_');
+  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/format-bar.png` });
+  await box.press('Control+z');
+  await expect(box).toHaveValue('one _two_');
+  expect(errors).toEqual([]);
+});
+
+test('mentions stand out, and every channel can be louder or quieter', async ({ browser }) => {
+  const { people, name: guild } = await newCrew(browser, 'ada', 'bob', 'cem');
+  const [ada, bob, cem] = people as [Person, Person, Person];
+  const id = unique();
+  const crew = ada.page.getByRole('button', { name: guild, exact: true });
+  const general = (who: Person) => who.page.getByRole('button', { name: 'general', exact: true });
+  const box = bob.page.getByRole('textbox', { name: /^Message #/ });
+
+  // Suggestions appear while writing, and can be chosen with the keyboard.
+  await box.pressSequentially(`hey @${ada.name.slice(0, 4)}`);
+  const list = bob.page.getByRole('listbox', { name: 'People to mention' });
+  await expect(list.getByRole('option')).toHaveText([new RegExp(ada.name)]);
+  await box.press('Enter');
+  await expect(list).toHaveCount(0);
+  await expect(box).toHaveValue(`hey @${ada.name} `);
+  await box.pressSequentially('and @');
+  await expect(list.getByRole('option')).toHaveCount(3);
+  if (process.env.SHOTS) await bob.page.screenshot({ path: `${process.env.SHOTS}/suggestions.png` });
+  await box.press('Escape');
+  await expect(list).toHaveCount(0);
+
+  await ada.page.getByRole('button', { name: 'Open Comms', exact: true }).click();
+  await cem.page.getByRole('button', { name: 'Open Comms', exact: true }).click();
+  await box.fill(`hey @${ada.name.toUpperCase()}, mail me@${cem.name} ${id}`);
+  await box.press('Enter');
+  await expect(crew.locator('.pings')).toHaveText('1');
+  const cems = cem.page.getByRole('button', { name: guild, exact: true });
+  await expect(cems).toHaveClass(/unread/);
+  await expect(cems.locator('.pings')).toHaveCount(0);
+  await say(bob.page, `@everyone, lunch ${id}`);
+  await expect(crew.locator('.pings')).toHaveText('2');
+  await expect(cems.locator('.pings')).toHaveText('1');
+  // The count is kept on the server.
+  await ada.page.reload();
+  await expect(crew.locator('.pings')).toHaveText('2');
+  await crew.click();
+  await expect(crew.locator('.pings')).toHaveCount(0);
+  await expect(ada.page.locator('.for-us .mention.own')).toHaveText([
+    `@${ada.name.toUpperCase()}`,
+    '@everyone',
+  ]);
+  if (process.env.SHOTS) await ada.page.screenshot({ path: `${process.env.SHOTS}/mentions.png` });
+
+  // A reply is meant for whom it answers.
+  await say(ada.page, `question ${id}`);
+  await ada.page.getByRole('button', { name: 'Open Comms', exact: true }).click();
+  await reply(bob.page, `question ${id}`, `answer ${id}`);
+  await expect(crew.locator('.pings')).toHaveText('1');
+  await crew.click();
+
+  // Quiet channels do not show up as unread, not even with a mention.
+  await ada.page.getByRole('button', { name: 'Notify me of' }).click();
+  await ada.page.getByRole('button', { name: 'Nothing' }).click();
+  await expect(general(ada)).toHaveClass(/muted/);
+  await ada.page.getByRole('button', { name: 'Open Comms', exact: true }).click();
+  await say(bob.page, `@${ada.name} psst ${id}`);
+  await expect(cems).toHaveClass(/unread/);
+  await expect(crew).not.toHaveClass(/unread/);
+  await ada.page.reload();
+  await expect(ada.page.getByRole('button', { name: 'Guild: Open Comms' })).toBeVisible();
+  await expect(crew).not.toHaveClass(/unread/);
+
+  // Nobody can take the name that means everyone.
+  const invite = await newInvite(browser);
+  const data = { name: 'Everyone', password: PASSWORD, invite };
+  expect((await ada.context.request.post('/api/register', { data })).status()).toBe(400);
+  expect([...ada.errors, ...bob.errors, ...cem.errors]).toEqual([]);
+});
+
+/** A file with a picture in it. */
+const picture = async (page: Page, name: string, width: number, height: number) => {
+  const data = await page.evaluate(
+    ([w, h]) => {
+      const canvas = Object.assign(document.createElement('canvas'), { width: w, height: h });
+      const context = canvas.getContext('2d')!;
+      context.fillStyle = 'teal';
+      context.fillRect(0, 0, w!, h! / 2);
+      return canvas.toDataURL('image/png').split(',')[1]!;
+    },
+    [width, height],
+  );
+  return { name, mimeType: 'image/png', buffer: Buffer.from(data, 'base64') };
+};
+
+test('files can be sent, seen by who can see the message, and are deleted with it', async ({ browser }) => {
+  const { people, guild } = await newCrew(browser, 'ada', 'bob');
+  const [ada, bob] = people as [Person, Person];
+  const eve = await newUser(browser, 'eve');
+  const id = unique();
+  const attach = async (page: Page, files: Parameters<Locator['setInputFiles']>[0]) => {
+    const chooser = page.waitForEvent('filechooser');
+    await page.getByRole('button', { name: 'Attach files' }).first().click();
+    await (await chooser).setFiles(files as any);
+  };
+  const waiting = ada.page.getByRole('list', { name: 'Files to send' }).getByRole('listitem');
+
+  // Several at once, more than one piece long, without any text.
+  const large = Buffer.alloc(2_500_000, `${id} `);
+  await attach(ada.page, [
+    await picture(ada.page, 'wide.png', 1600, 400),
+    { name: `Ölçü ${id}.csv`, mimeType: 'text/csv', buffer: large },
+    { name: 'mistake.txt', mimeType: 'text/plain', buffer: Buffer.from('no') },
+  ]);
+  await expect(waiting).toHaveCount(3);
+  await ada.page.getByRole('button', { name: 'Remove mistake.txt' }).click();
+  await expect(waiting).toHaveCount(2);
+  if (process.env.SHOTS) await ada.page.screenshot({ path: `${process.env.SHOTS}/pending.png` });
+  await ada.page.getByRole('button', { name: 'Send' }).click();
+  await expect(waiting).toHaveCount(0);
+
+  const sent = bob.page.locator('article').last();
+  const image = sent.getByRole('button', { name: 'Open wide.png' }).getByRole('img');
+  await expect.poll(() => image.evaluate((i: HTMLImageElement) => i.naturalWidth)).toBe(1600);
+  const box = (await image.boundingBox())!;
+  expect(Math.round(box.width / box.height)).toBe(4);
+  const link = sent.getByRole('link', { name: `Ölçü ${id}.csv` });
+  const download = bob.page.waitForEvent('download');
+  await link.click();
+  expect((await download).suggestedFilename()).toBe(`Ölçü ${id}.csv`);
+  const path = `${(await link.getAttribute('href'))!.split('?')[0]}`;
+  expect((await (await bob.context.request.get(path)).body()).equals(large)).toBe(true);
+  const part = await bob.context.request.get(path, { headers: { Range: 'bytes=1048570-1048589' } });
+  expect(part.status()).toBe(206);
+  expect(part.headers()['content-range']).toBe('bytes 1048570-1048589/2500000');
+  expect((await part.body()).equals(large.subarray(1048570, 1048590))).toBe(true);
+  // Only pictures, video and sound are shown by the browser itself.
+  const headers = (await bob.context.request.get(path)).headers();
+  expect(headers['content-type']).toBe('application/octet-stream');
+  expect(headers['content-disposition']).toMatch(/^attachment/);
+  expect(headers['content-security-policy']).toContain('sandbox');
+
+  await sent.getByRole('button', { name: 'Open wide.png' }).click();
+  await expect(bob.page.getByRole('dialog', { name: 'wide.png' })).toBeVisible();
+  if (process.env.SHOTS) await bob.page.screenshot({ path: `${process.env.SHOTS}/viewer.png` });
+  await bob.page.getByRole('dialog', { name: 'wide.png' }).getByRole('button', { name: 'Close' }).click();
+  if (process.env.SHOTS) await bob.page.screenshot({ path: `${process.env.SHOTS}/files.png` });
+
+  // Pasting and dropping work too.
+  await ada.page.getByRole('textbox', { name: /^Message #/ }).fill(`two more ${id}`);
+  for (const event of ['paste', 'drop']) {
+    await ada.page.evaluate((event) => {
+      const data = new DataTransfer();
+      data.items.add(new File(['x'], `${event}.zip`, { type: 'application/zip' }));
+      const init = { bubbles: true, cancelable: true };
+      const input = document.querySelector('.composer textarea')!;
+      if (event === 'paste') input.dispatchEvent(new ClipboardEvent(event, { ...init, clipboardData: data }));
+      else input.dispatchEvent(new DragEvent(event, { ...init, dataTransfer: data }));
+    }, event);
+    await expect(ada.page.getByRole('button', { name: `Remove ${event}.zip` })).toBeVisible();
+  }
+  await ada.page.getByRole('button', { name: 'Send' }).click();
+  const second = message(bob.page, `two more ${id}`);
+  await expect(second.locator('.file a')).toHaveText(['paste.zip', 'drop.zip']);
+
+  // Nobody else can get at a file, or send it as their own.
+  expect((await eve.context.request.get(path)).status()).toBe(404);
+  const channels = await (await ada.context.request.get('/api/channels')).json();
+  const channel = channels.find((c: any) => c.guild_id === guild && c.kind === 'text').id;
+  const upload = await ada.context.request.post(`/api/channels/${channel}/files?name=own.txt`, {
+    headers: { 'Content-Type': 'text/plain' },
+    data: Buffer.from('own'),
+  });
+  expect(upload.status()).toBe(201);
+  const own = (await upload.json()).id;
+  expect((await bob.context.request.get(`/api/files/${own}`)).status()).toBe(404);
+  expect((await bob.context.request.delete(`/api/files/${own}`)).status()).toBe(204);
+  const send = (who: Person, files: string[]) =>
+    who.context.request.post(`/api/channels/${channel}/messages`, { data: { body: '', files } });
+  expect((await send(bob, [own])).status()).toBe(404);
+  expect((await send(ada, [own, own])).status()).toBe(404);
+  expect((await send(ada, [])).status()).toBe(400);
+  expect((await send(ada, [own])).status()).toBe(201);
+  expect((await send(ada, [own])).status()).toBe(404);
+  expect((await eve.context.request.post(`/api/channels/${channel}/files?name=x`, { data: 'x' })).status()).toBe(404);
+
+  // Deleting the message deletes its files.
+  await ada.page.locator('article').filter({ hasText: `Ölçü ${id}.csv` }).hover();
+  await ada.page
+    .locator('article')
+    .filter({ hasText: `Ölçü ${id}.csv` })
+    .getByRole('button', { name: 'More', exact: true })
+    .click();
+  await ada.page.locator('.menu-list').getByRole('button', { name: 'Delete' }).click();
+  await expect(link).toHaveCount(0);
+  expect((await bob.context.request.get(path)).status()).toBe(404);
+  expect([...ada.errors, ...bob.errors, ...eve.errors]).toEqual([]);
+});
+
+test('messages can be found again, but only by who can see them', async ({ browser }) => {
+  const { people, guild } = await newCrew(browser, 'ada', 'bob');
+  const [ada, bob] = people as [Person, Person];
+  const id = unique();
+  await say(ada.page, `Işıklı ŞEHİR **${id}** (100%)`);
+  await say(ada.page, `another ${id}`);
+  await reply(ada.page, `another ${id}`, `deep reply ${id}`);
+  await openChat(ada.page, bob.name);
+  await say(ada.page, `between us ${id}`);
+
+  await bob.page.keyboard.press('Control+k');
+  const dialog = bob.page.getByRole('dialog', { name: 'Search' });
+  const box = dialog.getByRole('searchbox', { name: 'Search messages' });
+  const results = dialog.getByRole('listitem');
+  await box.fill(id);
+  await expect(results).toHaveCount(4);
+  await expect(results.first()).toContainText(ada.name);
+  await box.fill(`${id} isikli sehir`);
+  await expect(results).toHaveCount(1);
+  await expect(results).toContainText('#general · Crew');
+  await box.fill(`(100%) ${id.toUpperCase()}`);
+  await expect(results).toHaveCount(1);
+  await box.fill(`.* ${id}`);
+  await expect(dialog).toContainText('Nothing found');
+  await box.fill(id);
+  await dialog.getByLabel('Where').selectOption({ label: 'general' });
+  await expect(results).toHaveCount(3);
+  if (process.env.SHOTS) await bob.page.screenshot({ path: `${process.env.SHOTS}/search.png` });
+
+  // A reply is shown in its place.
+  await results.filter({ hasText: 'deep reply' }).getByRole('button').click();
+  await expect(dialog).toBeHidden();
+  await expect(message(bob.page, `deep reply ${id}`)).toBeInViewport();
+
+  // Others find nothing, also when they name the guild.
+  const eve = await newUser(browser, 'eve');
+  for (const more of ['', `&guild=${guild}`]) {
+    const answer = await eve.context.request.get(`/api/search?text=${id}${more}`);
+    expect((await answer.json()).messages).toEqual([]);
+  }
+  expect((await eve.context.request.get('/api/search?text=%20')).status()).toBe(400);
+
+  // Older ones come in portions.
+  const channels = await (await ada.context.request.get('/api/channels')).json();
+  const channel = channels.find((c: any) => c.guild_id === guild && c.kind === 'text').id;
+  for (let i = 0; i < 31; i++) {
+    await ada.context.request.post(`/api/channels/${channel}/messages`, { data: { body: `many ${id} ${i}` } });
+  }
+  await bob.page.getByRole('button', { name: 'Search' }).click();
+  await box.fill(`many ${id}`);
+  await expect(results).toHaveCount(30);
+  await dialog.getByRole('button', { name: 'Show older ones' }).click();
+  await expect(results).toHaveCount(31);
+  await expect(results.last()).toContainText(`many ${id} 0`);
+  expect([...ada.errors, ...bob.errors]).toEqual([]);
+});
+
+test('people see pictures, who is there and who is writing', async ({ browser }) => {
+  const { people, guild } = await newCrew(browser, 'ada', 'bob');
+  const [ada, bob] = people as [Person, Person];
+  const id = unique();
+  await say(ada.page, `hello ${id}`);
+  const face = message(bob.page, `hello ${id}`).locator('.avatar img');
+  await expect(face).toHaveCount(0);
+
+  // A picture shows up everywhere at once, cut to a small square.
+  await ada.page.getByRole('button', { name: `Account: ${ada.name}` }).click();
+  const account = ada.page.getByRole('dialog', { name: 'Account' });
+  const picker = account.getByLabel('Picture', { exact: true });
+  await picker.setInputFiles({ name: 'no.png', mimeType: 'image/png', buffer: Buffer.from('no') });
+  await expect(account.getByRole('alert')).toHaveText('Your browser cannot read that picture');
+  await picker.setInputFiles(await picture(ada.page, 'me.png', 900, 400));
+  await expect(account.getByRole('alert')).toHaveCount(0);
+  await expect(face).toHaveCount(1);
+  await expect.poll(() => face.evaluate((i: HTMLImageElement) => i.naturalWidth)).toBe(256);
+  const first = (await face.getAttribute('src'))!;
+  if (process.env.SHOTS) await ada.page.screenshot({ path: `${process.env.SHOTS}/account.png` });
+  await picker.setInputFiles(await picture(ada.page, 'new.png', 300, 300));
+  await expect(face).not.toHaveAttribute('src', first);
+  expect((await bob.context.request.get(first)).status()).toBe(404);
+  await account.getByRole('button', { name: 'Close' }).click();
+  for (const [data, status] of [[Buffer.from('<svg/>'), 400], [Buffer.alloc(70_000, 0xff), 413]] as const) {
+    expect((await ada.context.request.put('/api/me/picture', { data })).status()).toBe(status);
+  }
+
+  // Writing shows, but not for oneself, and stops when the message is there.
+  const writing = bob.page.getByText(`${ada.name} is typing…`);
+  await ada.page.getByRole('textbox', { name: /^Message #/ }).pressSequentially('wait');
+  await expect(writing).toBeVisible();
+  await expect(ada.page.getByText('is typing…')).toHaveCount(0);
+  if (process.env.SHOTS) await bob.page.screenshot({ path: `${process.env.SHOTS}/typing.png` });
+  await ada.page.getByRole('button', { name: 'Send' }).click();
+  await expect(writing).toHaveCount(0);
+  await ada.page.getByRole('textbox', { name: /^Message #/ }).fill('never mind');
+  await expect(writing).toBeVisible();
+  await expect(writing).toHaveCount(0, { timeout: 8000 });
+
+  // Someone from outside cannot get into it by naming the channel.
+  const eve = await newUser(browser, 'eve');
+  const channels = await (await ada.context.request.get('/api/channels')).json();
+  const channel = channels.find((c: any) => c.guild_id === guild && c.kind === 'text').id;
+  await eve.page.evaluate(async (channel_id) => {
+    const socket = new WebSocket(`ws://${location.host}/api/ws`);
+    await new Promise((resolve) => (socket.onopen = resolve));
+    socket.send(JSON.stringify({ type: 'typing', channel_id }));
+  }, channel);
+  await bob.page.waitForTimeout(500);
+  await expect(bob.page.getByText('is typing…')).toHaveCount(0);
+
+  await openChat(bob.page, ada.name);
+  const chat = bob.page.getByRole('navigation').getByRole('button', { name: ada.name });
+  await expect(chat.getByRole('img', { name: 'Online' })).toBeVisible();
+  if (process.env.SHOTS) await bob.page.screenshot({ path: `${process.env.SHOTS}/online.png` });
+  // Loading the app again is not worth telling.
+  await ada.page.reload();
+  await bob.page.waitForTimeout(2000);
+  await expect(chat.getByRole('img', { name: 'Online' })).toBeVisible();
+  await ada.page.goto('/api/me'); // Any page that is not the app.
+  await expect(chat.getByRole('img', { name: 'Offline' })).toBeVisible({ timeout: 25_000 });
+  await ada.page.goto('/');
+  await expect(chat.getByRole('img', { name: 'Online' })).toBeVisible();
+  expect([...ada.errors, ...bob.errors]).toEqual([]);
+});
+
+test('messages can be kept for later, with a reminder, or be sent later', async ({ browser }) => {
+  const { people, guild } = await newCrew(browser, 'ada', 'bob');
+  const [ada, bob] = people as [Person, Person];
+  const id = unique();
+  await say(ada.page, `keep ${id}`);
+  await say(ada.page, `other ${id}`);
+  const more = async (text: string, item: string) => {
+    const own = message(bob.page, text);
+    await own.hover();
+    await own.getByRole('button', { name: 'More', exact: true }).click();
+    await bob.page.locator('.menu-list').getByRole('button', { name: item }).click();
+  };
+  const button = bob.page.getByRole('button', { name: 'Later', exact: true });
+  const later = bob.page.getByRole('dialog', { name: 'Later' });
+  const saved = later.locator('.later').filter({ hasText: `keep ${id}` });
+
+  await more(`keep ${id}`, 'Save for later');
+  await button.click();
+  await expect(saved).toBeVisible();
+  await expect(saved).toContainText('#general · Crew');
+
+  // Reminders, through the server's clock.
+  await saved.getByRole('button', { name: 'Remind me' }).click();
+  const times = bob.page.getByRole('dialog', { name: 'Remind me' });
+  await times.getByLabel('Another time').fill('2020-01-01T10:00');
+  await times.getByRole('button', { name: 'Set time' }).click();
+  await expect(times.getByRole('alert')).toHaveText('That time has passed');
+  if (process.env.SHOTS) await bob.page.screenshot({ path: `${process.env.SHOTS}/time.png` });
+  await times.getByRole('button', { name: 'Tomorrow at 9:00' }).click();
+  await expect(saved).toContainText('Reminder tomorrow at');
+  const channels = await (await bob.context.request.get('/api/channels')).json();
+  const channel = channels.find((c: any) => c.guild_id === guild && c.kind === 'text').id;
+  const all = await (await bob.context.request.get(`/api/channels/${channel}/messages`)).json();
+  const kept = all.messages.find((m: any) => m.body === `keep ${id}`).id;
+  const remind = (who: Person, at: number) =>
+    who.context.request.put(`/api/messages/${kept}/saved`, { data: { remind_at: at } });
+  expect((await remind(bob, Date.now() + 1500)).status()).toBe(204);
+  await expect(bob.page.getByText(`Reminder: ${ada.name}: keep ${id}`)).toBeVisible();
+  await expect(button.locator('.pings')).toHaveText('1');
+  if (process.env.SHOTS) await bob.page.screenshot({ path: `${process.env.SHOTS}/later.png` });
+  await saved.getByRole('button', { name: 'Done' }).click();
+  await expect(saved).toHaveCount(0);
+  await expect(button.locator('.pings')).toHaveCount(0);
+  await later.getByRole('button', { name: 'Close' }).click();
+
+  // What was saved goes away with the message.
+  await more(`other ${id}`, 'Save for later');
+  const mine = async (who: Person) => (await who.context.request.get('/api/later')).json();
+  await expect.poll(async () => (await mine(bob)).saved.length).toBe(1);
+  const other = all.messages.find((m: any) => m.body === `other ${id}`).id;
+  expect((await ada.context.request.delete(`/api/messages/${other}`)).ok()).toBe(true);
+  expect((await mine(bob)).saved).toEqual([]);
+
+  // Writing now and sending later.
+  const input = ada.page.getByRole('textbox', { name: /^Message #/ });
+  await input.fill(`tomorrow **${id}**`);
+  await ada.page.getByRole('button', { name: 'Schedule' }).click();
+  await ada.page.getByRole('dialog', { name: 'Send later' }).getByRole('button', { name: 'In 3 hours' }).click();
+  await expect(input).toHaveValue('');
+  await ada.page.getByRole('button', { name: 'Later', exact: true }).click();
+  const waiting = ada.page.getByRole('dialog', { name: 'Later' }).locator('.later');
+  await expect(waiting).toContainText(`tomorrow ${id}`);
+  await expect(bob.page.getByText(`tomorrow ${id}`)).toHaveCount(0);
+  if (process.env.SHOTS) await ada.page.screenshot({ path: `${process.env.SHOTS}/scheduled.png` });
+  await waiting.getByRole('button', { name: 'Send now' }).click();
+  await expect(waiting).toHaveCount(0);
+  await expect(bob.page.getByText(`tomorrow ${id}`)).toHaveCount(1);
+
+  const schedule = (who: Person, body: string, wait: number) =>
+    who.context.request.post(`/api/channels/${channel}/scheduled`, { data: { body, send_at: Date.now() + wait } });
+  expect((await schedule(ada, `soon ${id}`, 1500)).status()).toBe(204);
+  await expect(message(bob.page, `soon ${id}`)).toHaveCount(1, { timeout: 10_000 });
+  expect((await schedule(ada, ' ', 1500)).status()).toBe(400);
+  expect((await schedule(ada, 'x', 400 * 86_400_000)).status()).toBe(400);
+
+  // Nobody else can use a channel or a message in this way, or touch what is waiting.
+  const eve = await newUser(browser, 'eve');
+  expect((await schedule(eve, 'x', 1500)).status()).toBe(404);
+  expect((await remind(eve, Date.now())).status()).toBe(404);
+  expect((await schedule(bob, `never ${id}`, 2500)).status()).toBe(204);
+  const [entry] = (await mine(bob)).scheduled;
+  expect((await ada.context.request.delete(`/api/scheduled/${entry.id}`)).status()).toBe(404);
+  expect((await mine(ada)).scheduled).toEqual([]);
+
+  // Someone who may no longer write there gets to know that it was not sent.
+  const users = await (await ada.context.request.get(`/api/guilds/${guild}/members`)).json();
+  const bobId = users.find((u: any) => u.name === bob.name).id;
+  expect((await ada.context.request.delete(`/api/guilds/${guild}/members/${bobId}`)).ok()).toBe(true);
+  await expect(button.locator('.pings')).toHaveText('1', { timeout: 10_000 });
+  await button.click();
+  const failed = later.locator('.later').filter({ hasText: `never ${id}` });
+  await expect(failed).toContainText('Not sent: That channel does not exist');
+  await failed.getByRole('button', { name: 'Delete' }).click();
+  await expect(failed).toHaveCount(0);
+  expect((await mine(ada)).scheduled).toEqual([]);
+  expect([...ada.errors, ...bob.errors]).toEqual([]);
+});
+
+test('links show what is behind them, and authors can remove that', async ({ browser }) => {
+  const [ada, bob] = await Promise.all([newUser(browser, 'ada'), newUser(browser, 'bob')]);
+  const id = unique();
+  // Addresses inside the server's own network must not be looked up.
+  await say(ada.page, `> ${id}\nhttp://localhost:8080/ http://mongo/ https://example.com/`);
+  const preview = message(bob.page, id).locator('.preview');
+  await expect(preview).toHaveCount(1);
+  await expect(preview).toContainText('Example Domain');
+  await expect(preview.getByRole('link')).toHaveAttribute('href', 'https://example.com/');
+  if (process.env.SHOTS) await bob.page.screenshot({ path: `${process.env.SHOTS}/preview.png` });
+  await expect(preview.getByRole('button')).toHaveCount(0);
+
+  const own = message(ada.page, id);
+  await own.locator('.preview').getByRole('button', { name: 'Remove preview' }).click();
+  await expect(preview).toHaveCount(0);
+
+  // A new link gets a new preview, and goes with the message.
+  await act(ada.page, id, 'Edit');
+  const box = ada.page.getByRole('textbox', { name: 'Edit message' });
+  await box.fill(`> ${id}\nhttps://www.example.com/`);
+  await box.press('Enter');
+  await expect(preview.getByRole('link')).toHaveAttribute('href', 'https://www.example.com/');
+  expect([...ada.errors, ...bob.errors]).toEqual([]);
 });
 
 test('older messages load on demand, and unread channels are marked', async ({ browser }) => {
@@ -735,6 +1543,93 @@ test('a shared screen reaches others, with sound, also when they join later', as
   await joinVoice(cem!.page);
   await expect.poll(() => picture(cem!.page)).toBe('green');
   expect([...ada!.errors, ...bob!.errors, ...cem!.errors]).toEqual([]);
+});
+
+test('cameras reach others in the call, next to a shared screen', async ({ browser }) => {
+  const [ada, bob, cem] = (await Promise.all(['ada', 'bob', 'cem'].map((n) => newUser(browser, n)))) as [
+    Person,
+    Person,
+    Person,
+  ];
+  await joinVoice(ada.page);
+  await joinVoice(bob.page);
+  const controls = ada.page.getByRole('main');
+  /** How far a video has played, which only moves on when pictures arrive. */
+  const plays = async (page: Page, label: string) => {
+    const video = page.getByLabel(label, { exact: true });
+    const frames = () =>
+      video.evaluate((v: HTMLVideoElement) => (v.videoWidth ? v.getVideoPlaybackQuality().totalVideoFrames : 0));
+    await expect.poll(frames).toBeGreaterThan(0);
+    const before = await frames();
+    await expect.poll(frames).toBeGreaterThan(before + 10);
+  };
+
+  // Twice, because starting again reuses the same connection.
+  for (let round = 0; round < 2; round++) {
+    await controls.getByRole('button', { name: 'Turn camera on' }).click();
+    await plays(ada.page, 'Your camera');
+    await plays(bob.page, `${ada.name}'s camera`);
+    if (round === 0) {
+      await controls.getByRole('button', { name: 'Turn camera off' }).click();
+      await expect(bob.page.locator('video')).toHaveCount(0);
+      await expect(ada.page.locator('video')).toHaveCount(0);
+    }
+  }
+  await expectNewSound(bob.page, 1);
+
+  // Both ways, for someone who joins later, and together with a screen.
+  await bob.page.getByRole('main').getByRole('button', { name: 'Turn camera on' }).click();
+  await plays(ada.page, `${bob.name}'s camera`);
+  await ada.page.getByRole('main').getByRole('button', { name: 'Share screen' }).click();
+  await joinVoice(cem.page);
+  await plays(cem.page, `${ada.name}'s camera`);
+  await plays(cem.page, `${bob.name}'s camera`);
+  await plays(cem.page, `${ada.name}'s screen`);
+  await expectNewSound(cem.page, 3);
+  if (process.env.SHOTS) {
+    await cem.page.screenshot({ path: `${process.env.SHOTS}/cameras.png` });
+    await cem.page.setViewportSize({ width: 390, height: 780 });
+    await cem.page.waitForTimeout(500);
+    await cem.page.screenshot({ path: `${process.env.SHOTS}/cameras-phone.png` });
+  }
+  const sideways = await cem.page.locator('.voice').evaluate((el) => el.scrollWidth - el.clientWidth);
+  expect(sideways).toBe(0);
+
+  // The camera is off once the call is over.
+  await controls.getByRole('button', { name: 'Leave voice' }).click();
+  await expect(cem.page.locator('video')).toHaveCount(1);
+  await joinVoice(ada.page);
+  await expect(controls.getByRole('button', { name: 'Turn camera on' })).toBeVisible();
+  expect([...ada.errors, ...bob.errors, ...cem.errors]).toEqual([]);
+});
+
+test('an app from before there was video still works in a call with it', async ({ browser }) => {
+  const [ada, bob] = await Promise.all([newUser(browser, 'ada'), newUser(browser, 'bob')]);
+  // What the older app sends has no place for a camera.
+  await bob.page.addInitScript(() => {
+    const send = WebSocket.prototype.send;
+    WebSocket.prototype.send = function (data) {
+      const message = JSON.parse(data as string);
+      if (message.type === 'voice_join') delete message.mids.camera;
+      if (message.type === 'voice_update') delete message.camera;
+      send.call(this, JSON.stringify(message));
+    };
+  });
+  await bob.page.reload();
+  await joinVoice(ada.page);
+  await joinVoice(bob.page);
+  await ada.page.getByRole('main').getByRole('button', { name: 'Turn camera on' }).click();
+  await expect(bob.page.locator('.people li', { hasText: ada.name }).locator('.flags .icon')).toBeVisible();
+  await bob.page.waitForTimeout(1000);
+  await expectNewSound(bob.page, 1);
+  await expect(bob.page.locator('video')).toHaveCount(0);
+  const kinds = await bob.page.evaluate(() =>
+    (window as any).connections
+      .at(-1)
+      .getReceivers()
+      .map((r: RTCRtpReceiver) => r.track.kind),
+  );
+  expect(kinds).toEqual(['audio']);
 });
 
 test('a tall phone screen fits the page on a desktop and on a phone', async ({ browser }) => {
@@ -989,6 +1884,29 @@ test('a device gets notifications while the app is not on screen', async ({ brow
     worker.dispatchEvent(new worker.NotificationEvent('notificationclick', { notification }));
   });
   await expect(page.getByRole('heading', { name })).toBeVisible();
+  expect(await shown()).toEqual([]);
+
+  // A channel can be limited to what is meant for this person, or be silent.
+  await page.goto('/');
+  await expect(page.getByRole('heading', { name })).toBeVisible();
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'hidden', { value: true });
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  const me = (await (await context.request.get('/api/me')).json()).name;
+  const level = (level: string) =>
+    context.request.put(`/api/channels/${id}/notifications`, { data: { level } });
+  expect((await level('mentions')).status()).toBe(204);
+  await post('for nobody');
+  await post(`for @${me}!`);
+  await expect.poll(shown).toEqual([`${bob.name} mentioned you in #${name} · Open Comms: for @${me}!`]);
+  await page.evaluate(async () => {
+    const worker = await navigator.serviceWorker.ready;
+    (await worker.getNotifications()).forEach((n) => n.close());
+  });
+  expect((await level('none')).status()).toBe(204);
+  await post(`again for @${me}`);
+  await page.waitForTimeout(3000);
   expect(await shown()).toEqual([]);
 
   // People joining voice channels are only announced to devices that ask for it.

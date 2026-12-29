@@ -1,10 +1,10 @@
-//! Voice and screen-share relay (a "selective forwarding unit").
+//! Voice, video and screen-share relay (a "selective forwarding unit").
 //!
 //! Each participant has two WebRTC connections, and each is only ever negotiated from
 //! one side, so the two ends can never send conflicting offers:
 //!
-//! * publishing: the browser offers once, with fixed slots for microphone, screen and
-//!   screen audio. Starting a share only swaps a track into its slot.
+//! * publishing: the browser offers once, with fixed slots for microphone, camera, screen
+//!   and screen audio. Starting a share only swaps a track into its slot.
 //! * receiving: the server offers, whenever the set of things to hear or see changes.
 //!
 //! The server is an "ICE lite" endpoint on one UDP port. It never needs the browser's
@@ -32,7 +32,7 @@ use tracing::{debug, info, warn};
 
 use crate::{
     auth::User,
-    events::{Bus, Participant, PublishMids, ServerMsg, Source, TrackInfo, VoiceRoom},
+    events::{Bus, Participant, PublishMids, ServerMsg, Source, To, TrackInfo, VoiceRoom},
 };
 
 /// Media sections cannot be removed from a connection, only switched off. Past this many
@@ -46,17 +46,19 @@ const SPEAKING_HOLD: Duration = Duration::from_millis(500);
 type Session = u64;
 type Sources = Vec<(Mid, Source)>;
 type Out = mpsc::UnboundedSender<ServerMsg>;
-/// Who is in which voice channel, with the guild of the channel.
-type Rooms = Arc<RwLock<HashMap<String, (ObjectId, Vec<Participant>)>>>;
+/// Who is in which voice channel, and who can see that.
+type Rooms = Arc<RwLock<HashMap<String, (To, Vec<Participant>)>>>;
 
 pub enum Command {
     Join {
         session: Session,
         user: User,
-        guild_id: ObjectId,
+        guild_id: Option<ObjectId>,
+        /// Everyone who can see the channel.
+        to: To,
         channel_id: String,
         sdp: String,
-        mids: PublishMids,
+        mids: Box<PublishMids>,
         muted: bool,
         out: Out,
     },
@@ -69,6 +71,7 @@ pub enum Command {
         session: Session,
         muted: bool,
         sharing: bool,
+        camera: bool,
     },
     Leave {
         session: Session,
@@ -77,6 +80,11 @@ pub enum Command {
     LeaveGuild {
         session: Session,
         guild_id: ObjectId,
+    },
+    /// Other people can see a private channel now. Those who no longer can leave the call.
+    SetAudience {
+        channel_id: String,
+        to: To,
     },
     /// Ends the call in a voice channel.
     Close {
@@ -97,12 +105,12 @@ impl SfuHandle {
         }
     }
 
-    /// Who is in which voice channel of these guilds right now.
-    pub fn rooms(&self, guilds: &[ObjectId]) -> Vec<VoiceRoom> {
+    /// Who is in which voice channel right now, as far as this user can see it.
+    pub fn rooms(&self, user: ObjectId, guilds: &[ObjectId]) -> Vec<VoiceRoom> {
         let rooms = self.rooms.read().expect("rooms lock");
         rooms
             .iter()
-            .filter(|(_, (guild, _))| guilds.contains(guild))
+            .filter(|(_, (to, _))| to.includes(user, guilds))
             .map(|(channel_id, (_, participants))| VoiceRoom {
                 channel_id: channel_id.clone(),
                 participants: participants.clone(),
@@ -158,16 +166,19 @@ enum Side {
 
 struct Peer {
     user: User,
-    guild_id: ObjectId,
+    guild_id: Option<ObjectId>,
+    to: To,
     channel_id: String,
     muted: bool,
     sharing: bool,
+    camera: bool,
     out: Out,
     publish: Conn,
     sources: Sources,
     receive: Option<Receiving>,
     epoch: u32,
-    last_keyframe_request: Option<Instant>,
+    /// By media section.
+    keyframe_requests: HashMap<Mid, Instant>,
     speaking: bool,
     last_loud: Option<Instant>,
 }
@@ -344,7 +355,7 @@ impl Sfu {
                     session,
                     speaking: false,
                 };
-                self.bus.send(peer.guild_id, &message);
+                self.bus.send(peer.to.clone(), &message);
             }
         }
         for session in lost {
@@ -357,12 +368,13 @@ impl Sfu {
             match (side, event) {
                 (Side::Publish, Event::MediaData(data)) => self.forward(session, data),
                 (Side::Receive, Event::KeyframeRequest(request)) => {
-                    let from = self.peers.get(&session).and_then(|peer| {
+                    let wanted = self.peers.get(&session).and_then(|peer| {
                         let tracks = &peer.receive.as_ref()?.tracks;
-                        Some(tracks.iter().find(|t| t.mid == request.mid)?.from)
+                        let track = tracks.iter().find(|t| t.mid == request.mid)?;
+                        Some((track.from, track.source))
                     });
-                    if let Some(from) = from {
-                        self.request_keyframe(from);
+                    if let Some((from, source)) = wanted {
+                        self.request_keyframe(from, source);
                     }
                 }
                 (side, Event::Connected) => {
@@ -399,14 +411,15 @@ impl Sfu {
                             session: from,
                             speaking: true,
                         };
-                        self.bus.send(peer.guild_id, &message);
+                        self.bus.send(peer.to.clone(), &message);
                     }
                 }
             }
             Source::Screen | Source::ScreenAudio if !peer.sharing => return,
-            Source::Screen | Source::ScreenAudio => {}
+            Source::Camera if !peer.camera => return,
+            Source::Screen | Source::ScreenAudio | Source::Camera => {}
         }
-        let lost_frame = source == Source::Screen && !data.contiguous;
+        let lost_frame = source.is_video() && !data.contiguous;
 
         for (&session, peer) in &mut self.peers {
             let Some(receive) = &mut peer.receive else {
@@ -436,24 +449,25 @@ impl Sfu {
             });
         }
         if lost_frame {
-            self.request_keyframe(from);
+            self.request_keyframe(from, source);
         }
     }
 
     /// Asks a publisher for a complete picture, needed by new viewers and after losses.
-    fn request_keyframe(&mut self, session: Session) {
+    fn request_keyframe(&mut self, session: Session, source: Source) {
         let Some(peer) = self.peers.get_mut(&session) else {
             return;
         };
+        let Some(&(mid, _)) = peer.sources.iter().find(|(_, s)| *s == source) else {
+            return;
+        };
         if peer
-            .last_keyframe_request
+            .keyframe_requests
+            .get(&mid)
             .is_some_and(|t| t.elapsed() < KEYFRAME_INTERVAL)
         {
             return;
         }
-        let Some(&(mid, _)) = peer.sources.iter().find(|(_, s)| *s == Source::Screen) else {
-            return;
-        };
         let Some(mut writer) = peer.publish.rtc.writer(mid) else {
             return;
         };
@@ -461,7 +475,7 @@ impl Sfu {
             .request_keyframe(None, KeyframeRequestKind::Pli)
             .is_ok()
         {
-            peer.last_keyframe_request = Some(Instant::now());
+            peer.keyframe_requests.insert(mid, Instant::now());
             let events = &mut self.events;
             peer.publish.flush(&self.socket, |e| {
                 events.push_back((session, Side::Publish, e));
@@ -475,6 +489,7 @@ impl Sfu {
                 session,
                 user,
                 guild_id,
+                to,
                 channel_id,
                 sdp,
                 mids,
@@ -489,21 +504,23 @@ impl Sfu {
                         let peer = Peer {
                             user,
                             guild_id,
+                            to: to.clone(),
                             channel_id: channel_id.clone(),
                             muted,
                             sharing: false,
+                            camera: false,
                             out,
                             publish,
                             sources,
                             receive: None,
                             epoch: 0,
-                            last_keyframe_request: None,
+                            keyframe_requests: HashMap::new(),
                             speaking: false,
                             last_loud: None,
                         };
                         self.peers.insert(session, peer);
                         info!(session, name, "joined voice");
-                        self.room_changed(guild_id, &channel_id);
+                        self.room_changed(to, &channel_id);
                     }
                     Err(e) => {
                         warn!(session, name, "cannot join voice: {e:#}");
@@ -521,16 +538,38 @@ impl Sfu {
                 session,
                 muted,
                 sharing,
+                camera,
             } => {
                 let Some(peer) = self.peers.get_mut(&session) else {
                     return;
                 };
                 peer.muted = muted;
                 peer.sharing = sharing;
-                let (guild_id, channel_id) = (peer.guild_id, peer.channel_id.clone());
-                self.room_changed(guild_id, &channel_id);
+                peer.camera = camera;
+                let (to, channel_id) = (peer.to.clone(), peer.channel_id.clone());
+                self.room_changed(to, &channel_id);
             }
             Command::Leave { session } => self.leave(session),
+            Command::SetAudience { channel_id, to } => {
+                let mut out = Vec::new();
+                let mut occupied = false;
+                for (&session, peer) in &mut self.peers {
+                    if peer.channel_id != channel_id {
+                        continue;
+                    }
+                    occupied = true;
+                    peer.to = to.clone();
+                    if !to.includes(peer.user.id, peer.guild_id.as_slice()) {
+                        out.push(session);
+                    }
+                }
+                for session in out {
+                    self.leave(session);
+                }
+                if occupied {
+                    self.room_changed(to, &channel_id);
+                }
+            }
             Command::Close { channel_id } => {
                 let peers = self.peers.iter();
                 let present: Vec<Session> = peers
@@ -543,7 +582,7 @@ impl Sfu {
             }
             Command::LeaveGuild { session, guild_id } => {
                 let peer = self.peers.get(&session);
-                if peer.is_some_and(|peer| peer.guild_id == guild_id) {
+                if peer.is_some_and(|peer| peer.guild_id == Some(guild_id)) {
                     self.leave(session);
                 }
             }
@@ -559,11 +598,14 @@ impl Sfu {
         let offer = SdpOffer::from_sdp_string(sdp).context("parse offer")?;
         let mut conn = Conn::new(&self.addrs)?;
         let answer = conn.rtc.sdp_api().accept_offer(offer)?;
-        let sources = vec![
+        let mut sources = vec![
             (Mid::from(mids.mic.as_str()), Source::Mic),
             (Mid::from(mids.screen.as_str()), Source::Screen),
             (Mid::from(mids.screen_audio.as_str()), Source::ScreenAudio),
         ];
+        if let Some(mid) = &mids.camera {
+            sources.push((Mid::from(mid.as_str()), Source::Camera));
+        }
         Ok((conn, sources, answer.to_sdp_string()))
     }
 
@@ -592,17 +634,17 @@ impl Sfu {
         receive.conn.flush(&self.socket, |e| {
             events.push_back((session, Side::Receive, e));
         });
-        let screens: Vec<Session> = receive
+        let videos: Vec<(Session, Source)> = receive
             .tracks
             .iter()
-            .filter(|t| t.live && t.source == Source::Screen)
-            .map(|t| t.from)
+            .filter(|t| t.live && t.source.is_video())
+            .map(|t| (t.from, t.source))
             .collect();
         if std::mem::take(&mut receive.stale) {
             self.sync(session);
         }
-        for from in screens {
-            self.request_keyframe(from);
+        for (from, source) in videos {
+            self.request_keyframe(from, source);
         }
     }
 
@@ -621,7 +663,7 @@ impl Sfu {
                     );
                 }
             }
-            self.room_changed(peer.guild_id, &peer.channel_id);
+            self.room_changed(peer.to, &peer.channel_id);
         }
     }
 
@@ -635,7 +677,7 @@ impl Sfu {
     }
 
     /// Publishes who is in a channel and updates what everyone there receives.
-    fn room_changed(&mut self, guild_id: ObjectId, channel_id: &str) {
+    fn room_changed(&mut self, to: To, channel_id: &str) {
         let mut members: Vec<Session> = self
             .peers
             .iter()
@@ -653,6 +695,7 @@ impl Sfu {
                     name: peer.user.name.clone(),
                     muted: peer.muted,
                     sharing: peer.sharing,
+                    camera: peer.camera,
                 }
             })
             .collect();
@@ -661,14 +704,14 @@ impl Sfu {
             if participants.is_empty() {
                 rooms.remove(channel_id);
             } else {
-                rooms.insert(channel_id.to_owned(), (guild_id, participants.clone()));
+                rooms.insert(channel_id.to_owned(), (to.clone(), participants.clone()));
             }
         }
         let message = ServerMsg::VoiceState(VoiceRoom {
             channel_id: channel_id.to_owned(),
             participants,
         });
-        self.bus.send(guild_id, &message);
+        self.bus.send(to, &message);
         for session in members {
             self.sync(session);
         }
@@ -679,6 +722,8 @@ impl Sfu {
         let Some(me) = self.peers.get(&session) else {
             return Vec::new();
         };
+        // An app that does not know video would take it for sound.
+        let knows_video = me.sources.iter().any(|(_, s)| *s == Source::Camera);
         let mut wanted = Vec::new();
         for (&other, peer) in &self.peers {
             if other == session || peer.channel_id != me.channel_id {
@@ -688,6 +733,9 @@ impl Sfu {
             if peer.sharing {
                 wanted.push((other, Source::Screen));
                 wanted.push((other, Source::ScreenAudio));
+            }
+            if peer.camera && knows_video {
+                wanted.push((other, Source::Camera));
             }
         }
         wanted
@@ -746,12 +794,12 @@ impl Sfu {
                 continue;
             }
             let kind = match source {
-                Source::Screen => MediaKind::Video,
+                Source::Screen | Source::Camera => MediaKind::Video,
                 Source::Mic | Source::ScreenAudio => MediaKind::Audio,
             };
-            // Screen and screen audio share a stream, so browsers keep them in sync.
+            // What shares a stream is kept in sync by browsers.
             let stream = match source {
-                Source::Mic => format!("mic-{from}"),
+                Source::Mic | Source::Camera => format!("person-{from}"),
                 Source::Screen | Source::ScreenAudio => format!("screen-{from}"),
             };
             let mid = change.add_media(kind, Direction::SendOnly, Some(stream), None, None);

@@ -2,8 +2,14 @@ import { useSignal } from '@preact/signals';
 import type { ComponentChildren } from 'preact';
 import { useEffect, useLayoutEffect, useMemo, useRef } from 'preact/hooks';
 import type { Channel, Message } from './api';
-import { Avatar } from './app';
+import { AttachButton, DropArea, Files, useUploads } from './files';
+import { FormatBar, Formatted, formatKey } from './format';
 import { Icon } from './icons';
+import { askTime, remind, when } from './later';
+import { useSuggestions } from './mention';
+import { Menu } from './menu';
+import { Previews } from './previews';
+import { Avatar, Typing } from './profile';
 import * as store from './store';
 
 const EMOJI = [...'👍👎😂😍😮😢😡🎉🔥👀🙏👏💯✅❌🚀🤔😎🥳💡☕🐛💜🤝'];
@@ -14,6 +20,9 @@ export function TextChannel({ channel }: { channel: Channel }) {
   const list = useRef<HTMLDivElement>(null);
   const atBottom = useRef(true);
   const heightBefore = useRef<number | null>(null);
+  /** Newer messages are being added below old ones, which stay in place. */
+  const readingOn = useRef(false);
+  const title = `${channel.kind === 'text' ? '#' : ''}${store.titleOf(channel)}`;
   // A deleted message stays only while there are replies to hold together.
   const messages = store.messages.value.filter((m) => !m.deleted || m.reply_count > 0);
 
@@ -23,12 +32,21 @@ export function TextChannel({ channel }: { channel: Channel }) {
       // Older messages were added above; keep the ones being read in place.
       el.scrollTop += el.scrollHeight - heightBefore.current;
       heightBefore.current = null;
+    } else if (readingOn.current || store.target.value) {
+      readingOn.current = false;
+      atBottom.current = false;
     } else if (atBottom.current || messages.at(-1)?.author_id === store.me.value?.id) {
       el.scrollTop = el.scrollHeight;
     }
   }, [messages.at(-1)?.id, messages[0]?.id]);
 
-  // Stay at the newest message when the on-screen keyboard shrinks the list.
+  // Stay at the newest message when something is added to it, such as a preview.
+  useLayoutEffect(() => {
+    const el = list.current!;
+    if (atBottom.current && !store.target.value) el.scrollTop = el.scrollHeight;
+  }, [store.messages.value]);
+
+  // The same when the on-screen keyboard shrinks the list.
   useEffect(() => {
     const el = list.current!;
     const observer = new ResizeObserver(() => {
@@ -43,6 +61,16 @@ export function TextChannel({ channel }: { channel: Channel }) {
     const first = store.messages.value[0]?.id;
     await store.loadOlder();
     if (store.messages.value[0]?.id === first) heightBefore.current = null;
+  }
+
+  async function newer() {
+    readingOn.current = true;
+    await store.loadNewer();
+  }
+
+  function newest() {
+    atBottom.current = true;
+    void store.showNewest();
   }
 
   return (
@@ -61,7 +89,9 @@ export function TextChannel({ channel }: { channel: Channel }) {
           </button>
         )}
         {!messages.length && !store.loading.value && (
-          <p class="empty">Nothing here yet. Write the first message in #{channel.name}.</p>
+          <p class="empty">
+            Nothing here yet. Write the first message {channel.kind === 'text' ? 'in' : 'to'} {title}.
+          </p>
         )}
         {messages.map((m, i) => {
           const day = dayOf(m);
@@ -73,11 +103,24 @@ export function TextChannel({ channel }: { channel: Channel }) {
             </div>
           );
         })}
+        {store.hasNewer.value && (
+          <button class="link older" disabled={store.loading.value} onClick={newer}>
+            Load newer messages
+          </button>
+        )}
       </div>
+      {store.hasNewer.value && (
+        <button class="primary newest" onClick={newest}>
+          Jump to the newest messages
+        </button>
+      )}
       <Composer
-        label={`Message #${channel.name}`}
-        onSend={(body) => store.post(channel.id, body)}
+        channel={channel}
+        main
+        label={`Message ${title}`}
+        onSend={(body, files) => store.post(channel.id, body, files)}
       />
+      <Typing channel={channel.id} />
     </>
   );
 }
@@ -140,15 +183,32 @@ function MessageRow({ message, children }: { message: Message; children?: Compon
   const editing = useSignal(false);
   const mine = store.me.value?.id ?? '';
   const sent = new Date(message.created_at);
+  const row = useRef<HTMLElement>(null);
+  const isTarget = store.target.value === message.id;
+  // Messages are only shown inside their channel.
+  const channel = store.selected.value!;
+  const deleteQuestion =
+    message.author_id === mine
+      ? 'Delete this message?'
+      : `Delete this message by ${message.author_name} for everyone?`;
+
+  useEffect(() => {
+    if (!isTarget) return;
+    row.current?.scrollIntoView({ block: 'center' });
+    const timer = setTimeout(() => (store.target.value = null), 2500);
+    return () => clearTimeout(timer);
+  }, [isTarget]);
 
   function react(emoji: string) {
     picking.value = false;
     void store.toggleReaction(message, emoji);
   }
 
+  const saved = store.later.value.saved.some((s) => s.message.id === message.id);
+
   if (message.deleted) {
     return (
-      <article class="message">
+      <article class="message" ref={row}>
         <span class="avatar gone" aria-hidden="true" />
         <div class="message-main">
           <p class="gone">Message deleted</p>
@@ -159,7 +219,10 @@ function MessageRow({ message, children }: { message: Message; children?: Compon
   }
 
   return (
-    <article class="message">
+    <article
+      class={`message ${isTarget ? 'target' : ''} ${store.isForUs(message) ? 'for-us' : ''}`}
+      ref={row}
+    >
       <Avatar name={message.author_name} />
       <div class="message-main">
         <div class="message-own">
@@ -169,12 +232,19 @@ function MessageRow({ message, children }: { message: Message; children?: Compon
               {sent.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
             </time>
             {message.edited && <small>edited</small>}
+            {message.pinned && (
+              <small class="pinned">
+                <Icon name="pin" />
+                pinned
+              </small>
+            )}
           </div>
           {editing.value ? (
             <Composer
               focus
+              channel={channel}
               label="Edit message"
-              text={message.body}
+              editing={message}
               onCancel={() => (editing.value = false)}
               onSend={async (body) => {
                 const saved = body.trim() === message.body || (await store.edit(message, body));
@@ -183,8 +253,10 @@ function MessageRow({ message, children }: { message: Message; children?: Compon
               }}
             />
           ) : (
-            <p class="body">{linkify(message.body)}</p>
+            <Formatted message={message} />
           )}
+          {message.files.length > 0 && <Files files={message.files} />}
+          {message.previews.length > 0 && <Previews message={message} />}
           <div class="message-actions">
             <button
               class="icon-button"
@@ -203,26 +275,37 @@ function MessageRow({ message, children }: { message: Message; children?: Compon
             >
               <Icon name="smile" />
             </button>
-            {message.author_id === mine && (
-              <>
-                <button
-                  class="icon-button"
-                  aria-label="Edit"
-                  title="Edit"
-                  onClick={() => (editing.value = !editing.value)}
-                >
+            <Menu label="More" icon="more">
+              {message.author_id === mine && (
+                <button onClick={() => (editing.value = !editing.value)}>
                   <Icon name="edit" />
+                  Edit
                 </button>
+              )}
+              <button onClick={() => store.togglePin(message)}>
+                <Icon name="pin" />
+                {message.pinned ? 'Unpin' : 'Pin'}
+              </button>
+              <button
+                onClick={() => (saved ? store.unsave(message.id) : store.saveForLater(message.id, null))}
+              >
+                <Icon name="bookmark" />
+                {saved ? 'Remove from later' : 'Save for later'}
+              </button>
+              <button onClick={() => remind(message.id)}>
+                <Icon name="clock" />
+                Remind me
+              </button>
+              {(message.author_id === mine || store.managing.value) && (
                 <button
-                  class="icon-button"
-                  aria-label="Delete"
-                  title="Delete"
-                  onClick={() => confirm('Delete this message?') && store.remove(message)}
+                  class="error"
+                  onClick={() => confirm(deleteQuestion) && store.remove(message)}
                 >
                   <Icon name="trash" />
+                  Delete
                 </button>
-              </>
-            )}
+              )}
+            </Menu>
           </div>
         </div>
         {picking.value && (
@@ -251,10 +334,11 @@ function MessageRow({ message, children }: { message: Message; children?: Compon
         {replying.value && (
           <Composer
             focus
+            channel={channel}
             label={`Reply to ${message.author_name}`}
             onCancel={() => (replying.value = false)}
-            onSend={async (body) => {
-              const sent = await store.post(message.channel_id, body, message);
+            onSend={async (body, files) => {
+              const sent = await store.post(message.channel_id, body, files, message);
               if (sent) replying.value = false;
               return sent;
             }}
@@ -267,23 +351,29 @@ function MessageRow({ message, children }: { message: Message; children?: Compon
 }
 
 interface ComposerProps {
+  channel: Channel;
   label: string;
   focus?: boolean;
-  /** What the input starts with. */
-  text?: string;
-  onSend: (body: string) => Promise<boolean>;
+  /** Whether this is where files go that are dropped on the page. */
+  main?: boolean;
+  /** The message that is being changed. */
+  editing?: Message;
+  onSend: (body: string, files: string[]) => Promise<boolean>;
   onCancel?: () => void;
 }
 
-function Composer({ label, focus, text, onSend, onCancel }: ComposerProps) {
+function Composer({ channel, label, focus, main, editing, onSend, onCancel }: ComposerProps) {
   const input = useRef<HTMLTextAreaElement>(null);
-  const busy = useRef(false);
+  const suggestions = useSuggestions(input, channel);
+  const uploads = useUploads(channel.id);
+  const busy = useSignal(false);
+  const formatting = useSignal(false);
 
   // Before painting, so the input never shows up empty or half outside the list.
   useLayoutEffect(() => {
     const el = input.current!;
-    if (text) {
-      el.value = text;
+    if (editing) {
+      el.value = editing.body;
       fit();
     }
     if (focus) {
@@ -300,16 +390,35 @@ function Composer({ label, focus, text, onSend, onCancel }: ComposerProps) {
 
   async function submit() {
     const el = input.current!;
-    const body = el.value;
-    if (!body.trim() || busy.current) return;
-    busy.current = true;
-    el.value = '';
-    fit();
-    if (!(await onSend(body)) && !el.value) {
-      el.value = body; // Give the text back when sending failed.
+    const something = () =>
+      el.value.trim() || uploads.list.value.length || editing?.files.length;
+    if (!something() || busy.value) return;
+    busy.value = true;
+    suggestions.close();
+    const files = await uploads.finish();
+    if (files && something()) {
+      const body = el.value;
+      el.value = '';
       fit();
+      if (await onSend(body, files)) uploads.clear();
+      else if (!el.value) {
+        el.value = body; // Give the text back when sending failed.
+        fit();
+      }
     }
-    busy.current = false;
+    busy.value = false;
+  }
+
+  async function schedule() {
+    const el = input.current!;
+    if (uploads.list.value.length) return store.notify('Files can only be sent right away');
+    const body = el.value;
+    if (!body.trim()) return store.notify('Write the message first, then choose when to send it');
+    const at = await askTime('Send later');
+    if (!at || !(await store.schedule(channel.id, body, at))) return;
+    store.notify(`Your message will be sent ${when(at)}`);
+    if (el.value === body) el.value = '';
+    fit();
   }
 
   return (
@@ -320,15 +429,48 @@ function Composer({ label, focus, text, onSend, onCancel }: ComposerProps) {
         void submit();
       }}
     >
+      {suggestions.list}
+      {uploads.view}
+      {main && <DropArea onAdd={uploads.add} />}
+      {formatting.value && <FormatBar input={input} />}
+      {!editing && <AttachButton onAdd={uploads.add} />}
+      <button
+        type="button"
+        class="icon-button"
+        aria-label="Formatting"
+        title="Formatting"
+        aria-expanded={formatting.value}
+        onPointerDown={(e) => e.preventDefault()}
+        onClick={() => (formatting.value = !formatting.value)}
+      >
+        <Icon name="format" />
+      </button>
       <textarea
         ref={input}
         rows={1}
         maxLength={4000}
         aria-label={label}
         placeholder={label}
-        onInput={fit}
+        onInput={() => {
+          fit();
+          suggestions.update();
+          if (!editing && input.current!.value.trim()) store.tellTyping(channel.id);
+        }}
+        onPaste={(e) => {
+          const files = [...(e.clipboardData?.files ?? [])];
+          if (!files.length || editing) return;
+          // Text that is copied from office programs comes with a picture of it.
+          if (e.clipboardData!.types.includes('text/plain')) return;
+          e.preventDefault();
+          uploads.add(files);
+        }}
+        onClick={suggestions.update}
+        onKeyUp={(e) => /^(Arrow(Left|Right)|Home|End)$/.test(e.key) && suggestions.update()}
+        onBlur={suggestions.close}
         onKeyDown={(e) => {
+          if (suggestions.onKeyDown(e)) return e.preventDefault();
           if (e.key === 'Escape') onCancel?.();
+          if (formatKey(e)) return e.preventDefault();
           // On-screen keyboards have no Shift+Enter, so there Enter makes a new line.
           const touch = matchMedia('(pointer: coarse)').matches;
           if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && !touch) {
@@ -337,7 +479,12 @@ function Composer({ label, focus, text, onSend, onCancel }: ComposerProps) {
           }
         }}
       />
-      <button class="icon-button" aria-label={text ? 'Save' : 'Send'}>
+      {main && (
+        <button type="button" class="icon-button" aria-label="Schedule" title="Send later" onClick={schedule}>
+          <Icon name="clock" />
+        </button>
+      )}
+      <button class="icon-button" aria-label={editing ? 'Save' : 'Send'} disabled={busy.value}>
         <Icon name="send" />
       </button>
     </form>
@@ -350,17 +497,4 @@ function dayOf(message: Message): string {
     month: 'long',
     day: 'numeric',
   });
-}
-
-/** Splitting on a captured group puts the links at the odd positions. */
-function linkify(body: string): ComponentChildren[] {
-  return body.split(/(https?:\/\/[^\s<>"]*[^\s<>".,:;!?)\]}'])/).map((part, i) =>
-    i % 2 ? (
-      <a key={i} href={part} target="_blank" rel="noopener noreferrer">
-        {part}
-      </a>
-    ) : (
-      part
-    ),
-  );
 }

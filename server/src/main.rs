@@ -1,10 +1,17 @@
 mod auth;
 mod chat;
 mod config;
+mod direct;
 mod error;
 mod events;
+mod files;
 mod guild;
+mod later;
+mod mention;
+mod preview;
+mod profile;
 mod push;
+mod search;
 mod sfu;
 mod ws;
 
@@ -32,6 +39,11 @@ pub struct App {
     pub bus: Bus,
     pub sfu: SfuHandle,
     pub push: push::Push,
+    pub alarm: later::Alarm,
+    pub presence: profile::Presences,
+    pub previews: preview::Previews,
+    /// Largest file that can be attached to a message, in bytes.
+    pub max_upload: u64,
     /// Caps concurrent password hashing, which is deliberately slow and memory hungry.
     pub hashing: Arc<tokio::sync::Semaphore>,
     pub attempts: Arc<auth::Attempts>,
@@ -40,7 +52,7 @@ pub struct App {
 }
 
 const CSP: &str = "default-src 'self'; connect-src 'self' ws: wss:; media-src 'self' blob: mediastream:; \
-                   img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
+                   img-src 'self' data: blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -73,6 +85,9 @@ async fn main() -> anyhow::Result<()> {
     auth::prepare(&db).await?;
     let original = guild::prepare(&db).await?;
     chat::prepare(&db, original).await?;
+    preview::prepare(&db).await?;
+    files::prepare(&db).await?;
+    later::prepare(&db).await?;
 
     let push = push::Push::new(&db).await?;
 
@@ -84,10 +99,17 @@ async fn main() -> anyhow::Result<()> {
         bus,
         sfu,
         push,
+        alarm: later::Alarm::default(),
+        presence: profile::Presences::default(),
+        previews: preview::Previews::new()?,
+        max_upload: config.max_upload,
         hashing: Arc::new(tokio::sync::Semaphore::new(4)),
         attempts: Arc::default(),
         revoked: tokio::sync::broadcast::channel(64).0,
     };
+
+    tokio::spawn(profile::watch(app.clone()));
+    tokio::spawn(later::watch(app.clone()));
 
     let api = Router::new()
         .route("/health", get(|| async { "ok" }))
@@ -96,6 +118,12 @@ async fn main() -> anyhow::Result<()> {
         .route("/logout", post(auth::logout))
         .route("/me", get(auth::me))
         .route("/password", post(auth::change_password))
+        .route(
+            "/me/picture",
+            put(profile::set_picture).delete(profile::remove_picture),
+        )
+        .route("/profiles", get(profile::list))
+        .route("/pictures/{id}", get(profile::picture))
         .route("/guilds", get(guild::list).post(guild::create))
         .route("/guilds/join", post(guild::join))
         .route("/guilds/{id}", patch(guild::update))
@@ -115,8 +143,30 @@ async fn main() -> anyhow::Result<()> {
         )
         .route(
             "/channels/{id}",
-            patch(chat::rename_channel).delete(chat::delete_channel),
+            patch(chat::update_channel).delete(chat::delete_channel),
         )
+        .route("/channels/{id}/read", put(chat::mark_read))
+        .route("/channels/{id}/notifications", put(chat::set_level))
+        .route("/channels/{id}/members", post(direct::add_people))
+        .route("/channels/{id}/members/me", delete(direct::leave))
+        .route(
+            "/channels/{id}/members/{user}",
+            delete(direct::remove_person),
+        )
+        .route("/channels/{id}/pins", get(chat::list_pins))
+        .route("/search", get(search::search))
+        .route("/later", get(later::list))
+        .route(
+            "/messages/{id}/saved",
+            put(later::save).delete(later::unsave),
+        )
+        .route("/channels/{id}/scheduled", post(later::schedule))
+        .route(
+            "/scheduled/{id}",
+            patch(later::reschedule).delete(later::unschedule),
+        )
+        .route("/people", get(direct::list_people))
+        .route("/chats", post(direct::open))
         .route(
             "/channels/{id}/messages",
             get(chat::list_messages).post(chat::post_message),
@@ -126,6 +176,11 @@ async fn main() -> anyhow::Result<()> {
             patch(chat::edit_message).delete(chat::delete_message),
         )
         .route("/messages/{id}/replies", get(chat::list_replies))
+        .route("/messages/{id}/pin", put(chat::pin).delete(chat::unpin))
+        .route("/messages/{id}/previews", delete(chat::remove_previews))
+        .route("/previews/{id}", get(preview::image))
+        .route("/channels/{id}/files", post(files::upload))
+        .route("/files/{id}", get(files::download).delete(files::discard))
         .route(
             "/messages/{id}/reactions/{emoji}",
             put(chat::add_reaction).delete(chat::remove_reaction),
@@ -147,7 +202,11 @@ async fn main() -> anyhow::Result<()> {
     let router = Router::new()
         .nest("/api", api)
         .fallback_service(web)
-        .layer(header_layer(header::CONTENT_SECURITY_POLICY, CSP))
+        // Files have a stricter one.
+        .layer(SetResponseHeaderLayer::if_not_present(
+            header::CONTENT_SECURITY_POLICY,
+            HeaderValue::from_static(CSP),
+        ))
         .layer(header_layer(header::X_CONTENT_TYPE_OPTIONS, "nosniff"))
         .layer(header_layer(header::REFERRER_POLICY, "no-referrer"));
 

@@ -34,13 +34,21 @@ use tracing::{debug, warn};
 use crate::{
     App,
     auth::{self, User},
+    chat::{self, ChannelDoc},
     error::{Error, Result},
     events::Participant,
-    guild,
 };
 
 /// How long a push service keeps trying to reach a device that is off.
 pub const KEEP_MESSAGE: Duration = Duration::from_secs(24 * 60 * 60);
+/// Google sometimes says that a device is gone when it has only just turned notifications on.
+/// So that has to be the answer every time, with these pauses after each.
+const ENDED_AGAIN: [Duration; 4] = [
+    Duration::from_secs(1),
+    Duration::from_secs(5),
+    Duration::from_secs(30),
+    Duration::ZERO,
+];
 /// Later than this, the person who joined may well be gone again.
 const KEEP_VOICE: Duration = Duration::from_secs(10 * 60);
 /// Someone who leaves a voice channel and comes back is not announced again this soon.
@@ -70,6 +78,8 @@ pub struct Notification {
     pub title: String,
     pub body: String,
     pub channel_id: String,
+    /// A notification replaces an earlier one with the same tag.
+    pub tag: String,
     #[serde(skip)]
     pub keep: Duration,
 }
@@ -151,17 +161,16 @@ impl Push {
         &self,
         db: &Database,
         user: &User,
-        guild_id: ObjectId,
-        channel_id: String,
-        channel: &str,
+        channel: &ChannelDoc,
         present: &[Participant],
     ) {
         let own_id = user.id.to_hex();
+        let channel_id = channel._id.to_hex();
         // Joining with a second device is no news.
         if present.iter().any(|p| p.user_id == own_id) || !self.announce(user.id, &channel_id) {
             return;
         }
-        let (guild, mut to) = match guild::audience(db, guild_id).await {
+        let (place, mut to) = match chat::reach(db, channel).await {
             Ok(found) => found,
             Err(e) => return warn!("cannot send notifications: {e}"),
         };
@@ -171,12 +180,13 @@ impl Push {
         names.sort_unstable();
         names.dedup();
         let notification = Notification {
-            title: format!("{} joined {channel} · {guild}", user.name),
+            title: format!("{} joined {}{place}", user.name, channel.name),
             body: if names.is_empty() {
                 "Nobody else is there yet".to_owned()
             } else {
                 shorten(format!("Also there: {}", names.join(", ")))
             },
+            tag: channel_id.clone(),
             channel_id,
             keep: KEEP_VOICE,
         };
@@ -230,14 +240,15 @@ impl Push {
                     if self.is_visible(&device._id) {
                         return;
                     }
-                    match self.deliver(&subscription, payload, notification).await {
-                        Ok(true) => {}
-                        Ok(false) => {
-                            debug!("a device no longer wants notifications");
-                            forget(db, &subscription.endpoint).await;
+                    for pause in ENDED_AGAIN {
+                        match self.deliver(&subscription, payload, notification).await {
+                            Ok(true) => return,
+                            Ok(false) => tokio::time::sleep(pause).await,
+                            Err(e) => return warn!("notification not sent: {e:#}"),
                         }
-                        Err(e) => warn!("notification not sent: {e:#}"),
                     }
+                    debug!("a device no longer wants notifications");
+                    forget(db, &subscription.endpoint).await;
                 }
             })
             .await;
@@ -270,7 +281,7 @@ impl Push {
             .header("TTL", notification.keep.as_secs())
             .header("Urgency", "high")
             // A device that was off gets only the newest notification of each channel.
-            .header("Topic", &notification.channel_id)
+            .header("Topic", &notification.tag)
             .body(body)
             .send()
             .await

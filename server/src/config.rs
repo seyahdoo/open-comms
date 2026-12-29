@@ -13,16 +13,22 @@ pub struct Config {
     pub media_port: u16,
     /// Addresses browsers are told to send media to.
     pub media_addrs: Vec<SocketAddr>,
+    /// Largest file that can be attached to a message, in bytes.
+    pub max_upload: u64,
 }
 
 impl Config {
     pub async fn from_env() -> anyhow::Result<Self> {
         let media_port = var("MEDIA_PORT", "3478").parse().context("MEDIA_PORT")?;
+        let max_upload_mb: u32 = var("MAX_UPLOAD_MB", "50")
+            .parse()
+            .context("MAX_UPLOAD_MB")?;
         Ok(Self {
             bind: var("BIND", "0.0.0.0:8080").parse().context("BIND")?,
             web_dir: var("WEB_DIR", "web/dist"),
             media_port,
             media_addrs: media_addrs(&var("MEDIA_HOST", ""), media_port).await?,
+            max_upload: u64::from(max_upload_mb) * 1024 * 1024,
         })
     }
 }

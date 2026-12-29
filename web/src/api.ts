@@ -19,14 +19,57 @@ export type Role = 'member' | 'admin' | 'owner';
 
 export interface Channel {
   id: string;
-  guild_id: string;
+  /** Null for conversations outside of guilds, which are `direct` or `group`. */
+  guild_id: string | null;
+  /** Empty for conversations that nobody has named. */
   name: string;
-  kind: 'text' | 'voice';
+  kind: 'text' | 'voice' | 'direct' | 'group';
+  /** Whether only its members can see it, out of the people in the guild. */
+  private: boolean;
+  /** Who is in a conversation or a private channel, including us. Empty for other channels. */
+  members: User[];
+  topic: string;
+}
+
+/** What we want to be notified of. With `none`, a channel does not show up as unread either. */
+export type Level = 'all' | 'mentions' | 'none';
+
+/** A channel as the list of channels has it. */
+export interface OwnChannel extends Channel {
+  unread: boolean;
+  /** How many unread messages are meant for us. In conversations that is all of them. */
+  pings: number;
+  level: Level;
+  /** Id of the newest message. */
+  last_message: string | null;
 }
 
 export interface Reaction {
   emoji: string;
   user_ids: string[];
+}
+
+/** Of a page that a message links to. */
+export interface Preview {
+  url: string;
+  site: string;
+  /** Empty when the link leads to a picture. */
+  title: string;
+  description: string;
+  /** Id of the picture. */
+  image: string | null;
+}
+
+export interface Attachment {
+  id: string;
+  name: string;
+  /** Such as `image/png`. */
+  kind: string;
+  /** In bytes. */
+  size: number;
+  /** Of pictures, if the browser that sent them could tell. */
+  width: number | null;
+  height: number | null;
 }
 
 export interface Message {
@@ -42,6 +85,22 @@ export interface Message {
   deleted: boolean;
   reply_count: number;
   reactions: Reaction[];
+  pinned: boolean;
+  previews: Preview[];
+  files: Attachment[];
+  /** Who is mentioned by name. */
+  mentions: User[];
+  everyone: boolean;
+  /** Who wrote the message that this one replies to. */
+  reply_to: string | null;
+}
+
+export interface Page {
+  /** Oldest first. */
+  messages: Message[];
+  /** Whether there are older ones. */
+  has_more: boolean;
+  has_newer: boolean;
 }
 
 export interface Participant {
@@ -50,6 +109,7 @@ export interface Participant {
   name: string;
   muted: boolean;
   sharing: boolean;
+  camera: boolean;
 }
 
 export interface VoiceRoom {
@@ -57,7 +117,7 @@ export interface VoiceRoom {
   participants: Participant[];
 }
 
-export type Source = 'mic' | 'screen' | 'screen_audio';
+export type Source = 'mic' | 'screen' | 'screen_audio' | 'camera';
 
 export interface TrackInfo {
   mid: string;
@@ -66,13 +126,18 @@ export interface TrackInfo {
 }
 
 export type ServerMsg =
-  | { type: 'hello'; session: number; voice: VoiceRoom[] }
+  | { type: 'hello'; session: number; voice: VoiceRoom[]; max_upload: number }
   | { type: 'guild_joined'; guild: Guild; voice: VoiceRoom[] }
+  | { type: 'later_changed'; reminder: string | null }
+  | { type: 'person_changed'; person: Person }
+  | { type: 'typing'; channel_id: string; user_id: string }
   | { type: 'guild_left'; guild_id: string }
   | { type: 'guild_changed'; guild: Guild }
   | { type: 'channel_created'; channel: Channel }
   | { type: 'channel_changed'; channel: Channel }
   | { type: 'channel_deleted'; channel_id: string }
+  | { type: 'channel_read'; channel_id: string; message_id: string }
+  | { type: 'channel_level'; channel_id: string; level: Level }
   | { type: 'message_created'; message: Message; root_reply_count: number | null }
   | { type: 'message_changed'; message: Message; root_reply_count: number | null }
   | {
@@ -88,6 +153,32 @@ export type ServerMsg =
   | { type: 'voice_offer'; epoch: number; sdp: string; tracks: TrackInfo[] }
   | { type: 'voice_error'; message: string };
 
+/** Things for later. Times are in milliseconds. */
+export interface Later {
+  saved: {
+    message: Message;
+    remind_at: number | null;
+    /** The time of the reminder has come. */
+    due: boolean;
+  }[];
+  scheduled: {
+    id: string;
+    channel_id: string;
+    body: string;
+    send_at: number;
+    /** Why it could not be sent. */
+    failed: string | null;
+  }[];
+}
+
+export type Presence = 'online' | 'away' | 'offline';
+
+export interface Person extends User {
+  /** Id of the picture. */
+  picture: string | null;
+  presence: Presence;
+}
+
 export type ClientMsg =
   | {
       type: 'voice_join';
@@ -98,9 +189,10 @@ export type ClientMsg =
       rejoin: boolean;
     }
   | { type: 'voice_answer'; epoch: number; sdp: string }
-  | { type: 'voice_update'; muted: boolean; sharing: boolean }
+  | { type: 'voice_update'; muted: boolean; sharing: boolean; camera: boolean }
   | { type: 'voice_leave' }
-  | { type: 'visible'; visible: boolean };
+  | { type: 'visible'; visible: boolean }
+  | { type: 'typing'; channel_id: string };
 
 export class ApiError extends Error {
   constructor(
@@ -113,11 +205,12 @@ export class ApiError extends Error {
 
 async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
   let response: Response;
+  const raw = body instanceof Blob;
   try {
     response = await fetch(`/api${path}`, {
       method,
-      headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
-      body: body === undefined ? undefined : JSON.stringify(body),
+      headers: body === undefined || raw ? {} : { 'Content-Type': 'application/json' },
+      body: body === undefined || raw ? body : JSON.stringify(body),
     });
   } catch {
     throw new ApiError('Cannot reach the server', 0);
@@ -129,11 +222,47 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
   return response.status === 204 ? (undefined as T) : response.json();
 }
 
+/** `fetch` cannot tell how far an upload is. */
+export function uploadFile(
+  channel: string,
+  file: File,
+  size: { width: number; height: number } | null,
+  signal: AbortSignal,
+  onProgress: (part: number) => void,
+): Promise<Attachment> {
+  const about = new URLSearchParams({ name: file.name });
+  if (size) {
+    about.set('width', String(size.width));
+    about.set('height', String(size.height));
+  }
+  return new Promise((resolve, reject) => {
+    const request = new XMLHttpRequest();
+    request.open('POST', `/api/channels/${channel}/files?${about}`);
+    request.responseType = 'json';
+    request.setRequestHeader('Content-Type', file.type || 'application/octet-stream');
+    request.upload.onprogress = (e) => onProgress(Math.min(0.99, e.loaded / e.total));
+    request.onload = () => {
+      if (request.status === 201) return resolve(request.response);
+      const problem = request.response?.error ?? `The server answered ${request.status}`;
+      reject(new ApiError(`${file.name}: ${problem}`, request.status));
+    };
+    request.onerror = () => reject(new ApiError(`${file.name} could not be uploaded`, 0));
+    request.onabort = () => reject(new ApiError('Cancelled', 0));
+    if (signal.aborted) return request.onabort!(new ProgressEvent('abort'));
+    signal.addEventListener('abort', () => request.abort());
+    request.send(file);
+  });
+}
+
 export const api = {
   me: () => call<User>('GET', '/me'),
   register: (name: string, password: string, invite: string) =>
     call<User>('POST', '/register', { name, password, invite }),
   login: (name: string, password: string) => call<User>('POST', '/login', { name, password }),
+  setPicture: (picture: Blob) => call<void>('PUT', '/me/picture', picture),
+  removePicture: () => call<void>('DELETE', '/me/picture'),
+  /** Ourselves and everyone who we see somewhere. */
+  profiles: () => call<Person[]>('GET', '/profiles'),
   changePassword: (current: string, next: string) =>
     call<void>('POST', '/password', { current, new: next }),
   logout: () => call<void>('POST', '/logout'),
@@ -149,7 +278,10 @@ export const api = {
   updateGuild: (guild: string, change: { name?: string; members_invite?: boolean }) =>
     call<void>('PATCH', `/guilds/${guild}`, change),
   leaveGuild: (guild: string) => call<void>('DELETE', `/guilds/${guild}/members/me`),
-  members: (guild: string) => call<User[]>('GET', `/guilds/${guild}/members`),
+  guildMembers: (guild: string) => call<User[]>('GET', `/guilds/${guild}/members`),
+  /** Everyone who can see a channel. */
+  members: async (channel: Channel) =>
+    channel.guild_id && !channel.private ? api.guildMembers(channel.guild_id) : channel.members,
   setRole: (guild: string, member: string, role: Role) =>
     call<void>('PUT', `/guilds/${guild}/members/${member}/role`, { role }),
   removeMember: (guild: string, member: string) =>
@@ -158,24 +290,54 @@ export const api = {
   cancelInvites: (guild: string) => call<void>('DELETE', `/guilds/${guild}/invites`),
   invite: (guild: string) => call<{ code: string }>('POST', `/guilds/${guild}/invites`),
 
-  /** The channels of all guilds that we are in. */
-  channels: () => call<Channel[]>('GET', '/channels'),
-  createChannel: (guild: string, name: string, kind: Channel['kind']) =>
-    call<Channel>('POST', '/channels', { guild_id: guild, name, kind }),
-  renameChannel: (channel: string, name: string) =>
-    call<void>('PATCH', `/channels/${channel}`, { name }),
+  /** Everyone who is in a guild with us. */
+  people: () => call<User[]>('GET', '/people'),
+  /** Opens the conversation with one person, or starts one with several. */
+  openChat: (people: string[]) => call<Channel>('POST', '/chats', { people }),
+  addPeople: (channel: string, people: string[]) =>
+    call<void>('POST', `/channels/${channel}/members`, { people }),
+  leaveChat: (channel: string) => call<void>('DELETE', `/channels/${channel}/members/me`),
+
+  /** The channels of all guilds that we are in, and our conversations. */
+  channels: () => call<OwnChannel[]>('GET', '/channels'),
+  markRead: (channel: string, message: string) =>
+    call<void>('PUT', `/channels/${channel}/read`, { message_id: message }),
+  setLevel: (channel: string, level: Level) =>
+    call<void>('PUT', `/channels/${channel}/notifications`, { level }),
+  createChannel: (guild: string, name: string, kind: 'text' | 'voice', closed: boolean) =>
+    call<Channel>('POST', '/channels', { guild_id: guild, name, kind, private: closed }),
+  updateChannel: (channel: string, change: { name?: string; topic?: string }) =>
+    call<void>('PATCH', `/channels/${channel}`, change),
+  removePerson: (channel: string, person: string) =>
+    call<void>('DELETE', `/channels/${channel}/members/${person}`),
   deleteChannel: (channel: string) => call<void>('DELETE', `/channels/${channel}`),
 
-  messages: (channel: string, before?: string) =>
-    call<{ messages: Message[]; has_more: boolean }>(
-      'GET',
-      `/channels/${channel}/messages${before ? `?before=${before}` : ''}`,
-    ),
+  /** The newest messages of a channel, or those next to the one with this id. */
+  messages: (channel: string, side?: 'before' | 'after' | 'around', id?: string) =>
+    call<Page>('GET', `/channels/${channel}/messages${side ? `?${side}=${id}` : ''}`),
+  /** The newest messages with all of the words, in what we can see. */
+  search: (search: { text: string; guild?: string; channel?: string; before?: string }) =>
+    call<{ messages: Message[]; has_more: boolean }>('GET', `/search?${new URLSearchParams(search)}`),
+  pins: (channel: string) => call<Message[]>('GET', `/channels/${channel}/pins`),
+  pin: (message: string, on: boolean) =>
+    call<void>(on ? 'PUT' : 'DELETE', `/messages/${message}/pin`),
   replies: (root: string) => call<Message[]>('GET', `/messages/${root}/replies`),
-  post: (channel: string, body: string, parent?: string) =>
-    call<Message>('POST', `/channels/${channel}/messages`, { body, parent_id: parent }),
+  post: (channel: string, body: string, files: string[], parent?: string) =>
+    call<Message>('POST', `/channels/${channel}/messages`, { body, files, parent_id: parent }),
+  later: () => call<Later>('GET', '/later'),
+  save: (id: string, remindAt: Date | null) =>
+    call<void>('PUT', `/messages/${id}/saved`, { remind_at: remindAt?.getTime() }),
+  unsave: (id: string) => call<void>('DELETE', `/messages/${id}/saved`),
+  schedule: (channel: string, body: string, at: Date) =>
+    call<void>('POST', `/channels/${channel}/scheduled`, { body, send_at: at.getTime() }),
+  reschedule: (id: string, at: Date) =>
+    call<void>('PATCH', `/scheduled/${id}`, { send_at: at.getTime() }),
+  unschedule: (id: string) => call<void>('DELETE', `/scheduled/${id}`),
+  /** Deletes a file that was uploaded but not sent. */
+  discardFile: (id: string) => call<void>('DELETE', `/files/${id}`),
   edit: (message: string, body: string) => call<void>('PATCH', `/messages/${message}`, { body }),
   remove: (message: string) => call<void>('DELETE', `/messages/${message}`),
+  removePreviews: (message: string) => call<void>('DELETE', `/messages/${message}/previews`),
   react: (message: string, emoji: string, on: boolean) =>
     call<void>(on ? 'PUT' : 'DELETE', `/messages/${message}/reactions/${encodeURIComponent(emoji)}`),
 };

@@ -1,0 +1,277 @@
+// The formatting of messages: a small part of Markdown, and links.
+
+import type { ComponentChildren } from 'preact';
+import type { Message } from './api';
+import * as store from './store';
+
+type Style = 'strong' | 'em' | 's';
+
+export type Inline =
+  | string
+  | { kind: 'code' | 'link' | 'mention'; text: string }
+  | { kind: Style; children: Inline[] };
+
+type Block =
+  | { kind: 'text'; lines: string[] }
+  | { kind: 'code'; text: string }
+  | { kind: 'quote'; blocks: Block[] }
+  | { kind: 'list'; start: number | null; items: string[] };
+
+/** Marks count only next to a word, so `2 * 3 * 4` and `snake_case_name` stay as they are. */
+const INLINE = new RegExp(
+  [
+    // The letters are those that the server allows in names.
+    /(?<![\p{Alphabetic}\p{N}])@(?<name>[\p{Alphabetic}\p{N}._-]+)/u,
+    /(?<!`)(?<ticks>`{1,3})(?!`)(?<code>.+?)(?<!`)\k<ticks>(?!`)/,
+    /(?<link>https?:\/\/[^\s<>"]*[^\s<>".,:;!?)\]}'*~])/,
+    /\*\*(?=\S)(?<strong>.+?)(?<=\S)\*\*(?!\*)/,
+    /~~(?=\S)(?<s>.+?)(?<=\S)~~/,
+    /(?<![\p{L}\p{N}*])\*(?=[^\s*])(?<star>[^\n]*?[^\s*])\*(?![\p{L}\p{N}*])/u,
+    /(?<![\p{L}\p{N}_])_(?=[^\s_])(?<low>[^\n]*?[^\s_])_(?![\p{L}\p{N}_])/u,
+  ]
+    .map((r) => r.source)
+    .join('|'),
+  'gsu',
+);
+
+/** Nobody needs more, and without a limit a message could be built to stall the app. */
+const MAX_DEPTH = 4;
+
+/** `names` are the people who are mentioned, in lowercase. Others stay plain text. */
+export function parseInline(text: string, names: string[] = [], depth = 0): Inline[] {
+  if (depth === MAX_DEPTH) return [text];
+  const parts: Inline[] = [];
+  let end = 0;
+  for (const match of text.matchAll(INLINE)) {
+    const { name, code, link, strong, s, star, low } = match.groups!;
+    if (name !== undefined) {
+      // Signs at the end belong to the name or to the sentence.
+      let known = name;
+      while (known && !names.includes(known.toLowerCase())) {
+        known = /[._-]$/.test(known) ? known.slice(0, -1) : '';
+      }
+      if (!known) continue;
+      if (match.index > end) parts.push(text.slice(end, match.index));
+      end = match.index + 1 + known.length;
+      parts.push({ kind: 'mention', text: known });
+      continue;
+    }
+    if (match.index > end) parts.push(text.slice(end, match.index));
+    end = match.index + match[0].length;
+    const styled = (kind: Style, inner: string) =>
+      parts.push({ kind, children: parseInline(inner, names, depth + 1) });
+    if (code !== undefined) parts.push({ kind: 'code', text: code });
+    else if (link !== undefined) parts.push({ kind: 'link', text: link });
+    else if (strong !== undefined) styled('strong', strong);
+    else if (s !== undefined) styled('s', s);
+    else styled('em', (star ?? low)!);
+  }
+  if (end < text.length) parts.push(text.slice(end));
+  return parts;
+}
+
+const FENCE = /^```[\w+#.-]*$/;
+const QUOTE = /^> ?/;
+const ITEM = /^\s*(?:[-*•]|(\d{1,9})[.)])\s+(?=\S)/;
+
+function parse(body: string, quoted = false): Block[] {
+  const lines = body.split('\n');
+  const blocks: Block[] = [];
+  for (let i = 0; i < lines.length; ) {
+    const line = lines[i]!;
+    const last = blocks.at(-1);
+    if (FENCE.test(line)) {
+      const end = lines.findIndex((l, n) => n > i && l.trimEnd() === '```');
+      if (end > 0) {
+        blocks.push({ kind: 'code', text: lines.slice(i + 1, end).join('\n') });
+        i = end + 1;
+        continue;
+      }
+    }
+    if (QUOTE.test(line) && !quoted) {
+      let end = i;
+      while (end < lines.length && QUOTE.test(lines[end]!)) end++;
+      const inside = lines.slice(i, end).map((l) => l.replace(QUOTE, ''));
+      blocks.push({ kind: 'quote', blocks: parse(inside.join('\n'), true) });
+      i = end;
+      continue;
+    }
+    i++;
+    const item = ITEM.exec(line);
+    if (item) {
+      const start = item[1] === undefined ? null : Number(item[1]);
+      const text = line.slice(item[0].length);
+      if (last?.kind === 'list' && (last.start === null) === (start === null)) last.items.push(text);
+      else blocks.push({ kind: 'list', start, items: [text] });
+    } else if (last?.kind === 'text') last.lines.push(line);
+    else blocks.push({ kind: 'text', lines: [line] });
+  }
+  return blocks;
+}
+
+/** A message as people see it. */
+export function Formatted({ message }: { message: Message }) {
+  const names = message.mentions.map((m) => m.name.toLowerCase());
+  if (message.everyone) names.push('everyone');
+  return <div class="body">{showBlocks(parse(message.body), names)}</div>;
+}
+
+function showBlocks(blocks: Block[], names: string[]): ComponentChildren {
+  const inline = (text: string) => showInline(parseInline(text, names));
+  return blocks.map((block, i) => {
+    switch (block.kind) {
+      case 'text':
+        return <p key={i}>{inline(block.lines.join('\n'))}</p>;
+      case 'code':
+        return <pre key={i}>{block.text}</pre>;
+      case 'quote':
+        return <blockquote key={i}>{showBlocks(block.blocks, names)}</blockquote>;
+      case 'list': {
+        const items = block.items.map((item, n) => <li key={n}>{inline(item)}</li>);
+        return block.start === null ? (
+          <ul key={i}>{items}</ul>
+        ) : (
+          <ol key={i} start={block.start}>
+            {items}
+          </ol>
+        );
+      }
+    }
+  });
+}
+
+function showInline(parts: Inline[]): ComponentChildren {
+  return parts.map((part, i) => {
+    if (typeof part === 'string') return part;
+    switch (part.kind) {
+      case 'code':
+        return <code key={i}>{part.text}</code>;
+      case 'mention': {
+        const wanted = part.text.toLowerCase();
+        const own = wanted === 'everyone' || wanted === store.me.value?.name.toLowerCase();
+        return (
+          <span key={i} class={`mention ${own ? 'own' : ''}`}>
+            @{part.text}
+          </span>
+        );
+      }
+      case 'link':
+        return (
+          <a key={i} href={part.text} target="_blank" rel="noopener noreferrer">
+            {part.text}
+          </a>
+        );
+      default: {
+        const Tag = part.kind;
+        return <Tag key={i}>{showInline(part.children)}</Tag>;
+      }
+    }
+  });
+}
+
+/** A message without its marks, for places that show only text. */
+export function plain(body: string): string {
+  return parse(body).map(plainBlock).join('\n');
+}
+
+function plainBlock(block: Block): string {
+  switch (block.kind) {
+    case 'text':
+      return plainInline(parseInline(block.lines.join('\n')));
+    case 'code':
+      return block.text;
+    case 'quote':
+      return block.blocks.map(plainBlock).join('\n');
+    case 'list':
+      return block.items
+        .map((item, i) => {
+          const sign = block.start === null ? '•' : `${block.start + i}.`;
+          return `${sign} ${plainInline(parseInline(item))}`;
+        })
+        .join('\n');
+  }
+}
+
+function plainInline(parts: Inline[]): string {
+  return parts
+    .map((part) => {
+      if (typeof part === 'string') return part;
+      return 'text' in part ? part.text : plainInline(part.children);
+    })
+    .join('');
+}
+
+// Writing
+
+type Mark = '**' | '_' | '~~' | '`';
+type Prefix = '> ' | '- ';
+
+const BUTTONS: [string, string, Mark | Prefix][] = [
+  ['Bold', 'B', '**'],
+  ['Italic', 'I', '_'],
+  ['Strikethrough', 'S', '~~'],
+  ['Code', '</>', '`'],
+  ['Quote', '❝', '> '],
+  ['List', '•', '- '],
+];
+
+/** The marks to choose from, for whoever does not know them. */
+export function FormatBar({ input }: { input: { current: HTMLTextAreaElement | null } }) {
+  return (
+    <div class="format-bar" role="toolbar" aria-label="Formatting">
+      {BUTTONS.map(([name, sign, mark]) => (
+        <button
+          key={name}
+          type="button"
+          class={`icon-button ${name.toLowerCase()}`}
+          aria-label={name}
+          title={name}
+          // The input keeps its focus, and with it the keyboard on phones.
+          onPointerDown={(e) => e.preventDefault()}
+          onClick={() => applyMark(input.current!, mark)}
+        >
+          {sign}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/** Ctrl+B and Ctrl+I, or with the Command key. Returns whether it was one of them. */
+export function formatKey(e: KeyboardEvent): boolean {
+  if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey) return false;
+  const mark = { b: '**', i: '_' }[e.key.toLowerCase()] as Mark | undefined;
+  if (!mark) return false;
+  applyMark(e.currentTarget as HTMLTextAreaElement, mark);
+  return true;
+}
+
+function applyMark(input: HTMLTextAreaElement, mark: Mark | Prefix) {
+  input.focus();
+  const { value } = input;
+  let [start, end] = [input.selectionStart, input.selectionEnd];
+  if (mark === '> ' || mark === '- ') {
+    start = value.lastIndexOf('\n', start - 1) + 1;
+    const lines = value.slice(start, end).split('\n');
+    const on = lines.every((line) => line.startsWith(mark));
+    replace(input, start, end, lines.map((l) => (on ? l.slice(mark.length) : mark + l)).join('\n'));
+    return;
+  }
+  // Marks around spaces would not count.
+  while (start < end && /\s/.test(value[start]!)) start++;
+  while (start < end && /\s/.test(value[end - 1]!)) end--;
+  const n = mark.length;
+  if (value.slice(start - n, start) === mark && value.slice(end, end + n) === mark) {
+    replace(input, start - n, end + n, value.slice(start, end));
+    input.setSelectionRange(start - n, end - n);
+    return;
+  }
+  replace(input, start, end, mark + value.slice(start, end) + mark);
+  input.setSelectionRange(start + n, end + n);
+}
+
+/** Old, but the only way that keeps "undo" working. */
+export function replace(input: HTMLTextAreaElement, start: number, end: number, text: string) {
+  input.setSelectionRange(start, end);
+  document.execCommand(text ? 'insertText' : 'delete', false, text);
+}

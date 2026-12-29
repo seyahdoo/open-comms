@@ -6,8 +6,12 @@ import {
   ApiError,
   type Channel,
   type Guild,
+  type Later,
+  type Level,
   type Message,
+  type OwnChannel,
   type Participant,
+  type Person,
   type Role,
   type ServerMsg,
   type User,
@@ -21,12 +25,52 @@ export const me = signal<User | null | undefined>(undefined);
 /** Whether the guilds and channels have been loaded. */
 export const loaded = signal(false);
 export const guilds = signal<Guild[]>([]);
-/** The channels of all guilds. */
+/** The channels of all guilds, and conversations. */
 export const channels = signal<Channel[]>([]);
+/** The newest message of a channel, by the ids of both. */
+const latest = signal<ReadonlyMap<string, string>>(new Map());
 export const selectedId = signal<string | null>(null);
 export const selected = computed(() => channels.value.find((c) => c.id === selectedId.value));
+/** Whether the conversations are open instead of a guild. There may be none yet. */
+export const inDirect = signal(false);
 /** The open guild is the one of the open channel. Every guild has channels. */
-export const guild = computed(() => guilds.value.find((g) => g.id === selected.value?.guild_id));
+export const guild = computed(() =>
+  inDirect.value ? undefined : guilds.value.find((g) => g.id === selected.value?.guild_id),
+);
+/** Conversations outside of guilds, those with the newest messages first. */
+export const conversations = computed(() => {
+  // Both are ids that start with the time.
+  const time = (c: Channel) => latest.value.get(c.id) ?? c.id;
+  return channels.value
+    .filter((c) => c.guild_id === null)
+    .sort((a, b) => (time(a) < time(b) ? 1 : -1));
+});
+
+/** What a channel is called for us. */
+export function titleOf(channel: Channel): string {
+  if (channel.name) return channel.name;
+  const others = channel.members.filter((m) => m.id !== me.value?.id);
+  return others.map((m) => m.name).join(', ') || 'Only you';
+}
+
+/** Where a message was written, for lists with messages from several channels. */
+export function placeOf(channelId: string): string {
+  const channel = channels.value.find((c) => c.id === channelId);
+  if (!channel) return '';
+  const home = guilds.value.find((g) => g.id === channel.guild_id);
+  return home ? `#${channel.name} · ${home.name}` : titleOf(channel);
+}
+
+/** Whether we may change a channel and who is in it. The server checks it again. */
+export function manages(channel: Channel): boolean {
+  if (channel.kind === 'group') return true;
+  const home = guilds.value.find((g) => g.id === channel.guild_id);
+  if (!home) return false;
+  if (roleIn(home, me.value?.id) !== 'member') return true;
+  // Once no admin is left in a private channel, those who are have to do it.
+  return channel.private && channel.members.every((m) => roleIn(home, m.id) === 'member');
+}
+
 export function roleIn(guild: Guild, member: string | undefined): Role {
   if (guild.owner_id === member) return 'owner';
   return guild.admin_ids.includes(member ?? '') ? 'admin' : 'member';
@@ -40,16 +84,72 @@ export const managing = computed(
 /** On phones, whether the list of guilds and channels is showing. */
 export const menuOpen = signal(false);
 export const unread = signal<ReadonlySet<string>>(new Set());
+/** How many unread messages are meant for us, by channel. In conversations that is all of them. */
+export const pings = signal<ReadonlyMap<string, number>>(new Map());
+/** What to be notified of, by channel, where that is not everything. */
+const levels = signal<ReadonlyMap<string, Level>>(new Map());
+
+export const levelOf = (channel: string): Level => levels.value.get(channel) ?? 'all';
+
+export async function setLevel(channel: string, level: Level) {
+  await attempt(() => api.setLevel(channel, level));
+}
+
+/** Whether a message is meant for us in particular. */
+export function isForUs(message: Message): boolean {
+  const own = me.value?.id;
+  return (
+    message.author_id !== own &&
+    (message.everyone || message.reply_to === own || message.mentions.some((m) => m.id === own))
+  );
+}
+
+/** How a channel looks in a list. */
+export function stateOf(channel: Channel): string {
+  if (unread.value.has(channel.id)) return 'unread';
+  return levelOf(channel.id) === 'none' ? 'muted' : '';
+}
+
+function noteNews(message: Message) {
+  const { channel_id: id } = message;
+  if (levelOf(id) === 'none') return;
+  batch(() => {
+    unread.value = new Set(unread.value).add(id);
+    // A channel that we do not know yet is a conversation that someone just started.
+    if (channels.value.find((c) => c.id === id)?.guild_id && !isForUs(message)) return;
+    pings.value = new Map(pings.value).set(id, (pings.value.get(id) ?? 0) + 1);
+  });
+}
+
+function noteRead(id: string) {
+  if (!unread.value.has(id)) return;
+  batch(() => {
+    unread.value = without(unread.value, id);
+    pings.value = new Map([...pings.value].filter(([c]) => c !== id));
+  });
+}
 
 /** Top-level messages of the selected channel, oldest first. */
 export const messages = signal<Message[]>([]);
 export const hasMore = signal(false);
+/** Whether there are newer messages than the loaded ones, after going back to an old one. */
+export const hasNewer = signal(false);
+/** A message to scroll to and point out. */
+export const target = signal<string | null>(null);
 export const loading = signal(false);
 /** Reply trees that have been opened, as flat lists by top-level message id. */
 export const threads = signal<ReadonlyMap<string, Message[]>>(new Map());
 
 export const rooms = signal<ReadonlyMap<string, Participant[]>>(new Map());
 export const speaking = signal<ReadonlySet<number>>(new Set());
+
+export const later = signal<Later>({ saved: [], scheduled: [] });
+/** Everyone we see somewhere, by name. */
+export const people = signal<ReadonlyMap<string, Person>>(new Map());
+/** Names of those who are writing something, by channel. */
+export const typing = signal<ReadonlyMap<string, ReadonlySet<string>>>(new Map());
+/** Largest file that can be sent, in bytes. */
+export const maxUpload = signal(0);
 
 export const toast = signal<string | null>(null);
 let toastTimer: number | undefined;
@@ -127,31 +227,67 @@ function signedOut() {
     loaded.value = false;
     guilds.value = [];
     channels.value = [];
+    latest.value = new Map();
     selectedId.value = null;
+    inDirect.value = false;
     menuOpen.value = false;
     unread.value = new Set();
+    pings.value = new Map();
+    levels.value = new Map();
     messages.value = [];
     threads.value = new Map();
     rooms.value = new Map();
     speaking.value = new Set();
+    later.value = { saved: [], scheduled: [] };
+    people.value = new Map();
+    typing.value = new Map();
   });
 }
 
-/** Where to continue the next time that this guild is opened. */
-const lastChannel = (guild: string) => `channel:${guild}`;
+/** Where to continue the next time that this guild is opened, or the conversations. */
+const lastChannel = (guild: string | null) => `channel:${guild ?? 'direct'}`;
 
-/** Opens a channel, in whichever guild it is. */
-export async function select(id: string, keepMenu = false) {
+function clearMessages() {
+  messages.value = [];
+  hasMore.value = false;
+  hasNewer.value = false;
+  threads.value = new Map();
+}
+
+/**
+ * Opens a channel, in whichever guild it is, or a conversation. It starts at the newest
+ * message, or at the top-level message with the id `at`.
+ */
+export async function select(id: string, keepMenu = false, at?: string) {
   batch(() => {
     if (!keepMenu) menuOpen.value = false;
     selectedId.value = id;
-    messages.value = [];
-    hasMore.value = false;
-    threads.value = new Map();
-    unread.value = without(unread.value, id);
+    if (selected.value) inDirect.value = selected.value.guild_id === null;
+    if (!at) target.value = null;
+    clearMessages();
   });
   localStorage.setItem('channel', id);
-  if (guild.value) localStorage.setItem(lastChannel(guild.value.id), id);
+  if (selected.value) localStorage.setItem(lastChannel(selected.value.guild_id), id);
+  markRead();
+  await loadMessages(at);
+}
+
+/** Opens the channel of a message and points it out there. */
+export async function show(message: Pick<Message, 'id' | 'channel_id' | 'root_id'>) {
+  const root = message.root_id ?? message.id;
+  target.value = message.id;
+  if (message.channel_id === selectedId.value && messages.value.some((m) => m.id === root)) {
+    menuOpen.value = false;
+  } else {
+    await select(message.channel_id, false, root);
+  }
+  if (message.root_id) await openThread(root);
+}
+
+/** Goes from old messages back to the newest ones. */
+export async function showNewest() {
+  target.value = null;
+  clearMessages();
   await loadMessages();
 }
 
@@ -160,6 +296,56 @@ export async function selectGuild(id: string) {
   if (id === guild.value?.id) return;
   const own = channels.value.filter((c) => c.guild_id === id);
   await selectOneOf(own, localStorage.getItem(lastChannel(id)));
+}
+
+/** Opens the conversations, at the one that was open last. */
+export async function selectDirect() {
+  if (inDirect.value) return;
+  if (!conversations.value.length) return showNoConversation();
+  await selectOneOf(conversations.value, localStorage.getItem(lastChannel(null)));
+}
+
+function showNoConversation() {
+  batch(() => {
+    inDirect.value = true;
+    selectedId.value = null;
+    clearMessages();
+  });
+}
+
+/** Opens the conversation with one person, or starts one with several. */
+export async function openChat(people: string[]) {
+  const channel = await api.openChat(people);
+  addChannel(channel);
+  await select(channel.id);
+}
+
+export async function leaveChat(id: string) {
+  if (await attempt(() => api.leaveChat(id))) dropChannels(new Set([id]));
+}
+
+/** What we have read and the server does not know yet: the newest message by channel. */
+const justRead = new Map<string, string>();
+
+/** The open channel is on screen, so there is nothing unread in it. */
+function markRead() {
+  const id = selectedId.value;
+  if (!id || document.hidden || !unread.value.has(id)) return;
+  noteRead(id);
+  void tellRead(id);
+}
+
+/** Tells the server, once for messages that arrive in quick succession. */
+async function tellRead(id: string) {
+  const waiting = justRead.has(id);
+  // More may arrive before the server is told, which we may not see any more.
+  justRead.set(id, latest.value.get(id)!);
+  if (waiting) return;
+  await new Promise((done) => setTimeout(done, 300));
+  const seen = justRead.get(id)!;
+  justRead.delete(id);
+  // If this fails it shows up as unread next time, which is only a nuisance.
+  if (channels.value.some((c) => c.id === id)) await api.markRead(id, seen).catch(() => {});
 }
 
 async function selectOneOf(list: Channel[], preferred: string | null) {
@@ -187,7 +373,26 @@ export async function leaveGuild(id: string) {
 
 async function addGuild(guild: Guild) {
   if (!guilds.value.some((g) => g.id === guild.id)) guilds.value = [...guilds.value, guild];
-  for (const channel of await api.channels()) addChannel(channel);
+  await addNewChannels();
+}
+
+/** Adds the channels that we do not know yet. */
+async function addNewChannels() {
+  const missing = (await api.channels()).filter((c) => !channels.value.some((k) => k.id === c.id));
+  batch(() => {
+    channels.value = [...channels.value, ...missing];
+    noteState(missing);
+  });
+}
+
+function noteState(list: OwnChannel[]) {
+  unread.value = new Set([...unread.value, ...list.filter((c) => c.unread).map((c) => c.id)]);
+  pings.value = new Map([...pings.value, ...list.map((c) => [c.id, c.pings] as const)]);
+  levels.value = new Map([...levels.value, ...list.map((c) => [c.id, c.level] as const)]);
+  latest.value = new Map([
+    ...latest.value,
+    ...list.flatMap((c) => (c.last_message ? [[c.id, c.last_message] as const] : [])),
+  ]);
 }
 
 function dropGuild(id: string) {
@@ -208,22 +413,29 @@ function dropChannels(gone: ReadonlySet<string>) {
     rooms.value = new Map([...rooms.value].filter(([c]) => !gone.has(c)));
   });
   if (!open || !gone.has(open.id)) return;
+  if (open.guild_id === null) {
+    if (conversations.value.length) void selectOneOf(conversations.value, null);
+    else showNoConversation();
+    return;
+  }
   const nearby = channels.value.filter((c) => c.guild_id === open.guild_id);
   void selectOneOf(nearby.length ? nearby : channels.value, null);
 }
 
-async function loadMessages() {
+async function loadMessages(at?: string) {
   const channel = selected.value;
-  if (channel?.kind !== 'text') return;
+  if (!channel || channel.kind === 'voice') return;
   loading.value = true;
   await attempt(async () => {
-    const page = await api.messages(channel.id);
+    const page = await api.messages(channel.id, at ? 'around' : undefined, at);
     if (selectedId.value !== channel.id) return;
     const last = page.messages.at(-1)?.id ?? '';
     batch(() => {
       // Keep what arrived over the socket while the page was loading.
-      messages.value = [...page.messages, ...messages.value.filter((m) => m.id > last)];
+      const since = page.has_newer ? [] : messages.value.filter((m) => m.id > last);
+      messages.value = [...page.messages, ...since];
       hasMore.value = page.has_more;
+      hasNewer.value = page.has_newer;
     });
   });
   if (selectedId.value === channel.id) loading.value = false;
@@ -235,11 +447,27 @@ export async function loadOlder() {
   if (!channel || !first || loading.value) return;
   loading.value = true;
   await attempt(async () => {
-    const page = await api.messages(channel, first.id);
+    const page = await api.messages(channel, 'before', first.id);
     if (selectedId.value !== channel) return;
     batch(() => {
       messages.value = [...page.messages, ...messages.value];
       hasMore.value = page.has_more;
+    });
+  });
+  if (selectedId.value === channel) loading.value = false;
+}
+
+export async function loadNewer() {
+  const channel = selectedId.value;
+  const last = messages.value.at(-1);
+  if (!channel || !last || loading.value) return;
+  loading.value = true;
+  await attempt(async () => {
+    const page = await api.messages(channel, 'after', last.id);
+    if (selectedId.value !== channel) return;
+    batch(() => {
+      messages.value = merge(messages.value, page.messages);
+      hasNewer.value = page.has_newer;
     });
   });
   if (selectedId.value === channel) loading.value = false;
@@ -258,11 +486,17 @@ export function closeThread(root: string) {
   threads.value = next;
 }
 
-export async function post(channel: string, body: string, parent?: Message): Promise<boolean> {
+export async function post(
+  channel: string,
+  body: string,
+  files: string[],
+  parent?: Message,
+): Promise<boolean> {
   return attempt(async () => {
-    const message = await api.post(channel, body, parent?.id);
+    toldTyping.at = 0; // For the others, sending ends the writing.
+    const message = await api.post(channel, body, files, parent?.id);
     const root = message.root_id;
-    if (!root) return addMessage(message);
+    if (!root) return hasNewer.value ? showNewest() : addMessage(message);
     // Show a reply right away, together with the rest of its thread.
     if (threads.value.has(root)) addReply(root, message);
     else await openThread(root);
@@ -277,6 +511,14 @@ export async function remove(message: Message) {
   await attempt(() => api.remove(message.id));
 }
 
+export async function removePreviews(message: Message) {
+  await attempt(() => api.removePreviews(message.id));
+}
+
+export async function togglePin(message: Message) {
+  await attempt(() => api.pin(message.id, !message.pinned));
+}
+
 export async function toggleReaction(message: Message, emoji: string) {
   const mine = message.reactions.some(
     (r) => r.emoji === emoji && r.user_ids.includes(me.value?.id ?? ''),
@@ -287,23 +529,27 @@ export async function toggleReaction(message: Message, emoji: string) {
 export async function createChannel(
   guild: string,
   name: string,
-  kind: Channel['kind'],
+  kind: 'text' | 'voice',
+  closed: boolean,
 ): Promise<boolean> {
   return attempt(async () => {
-    const channel = await api.createChannel(guild, name, kind);
+    const channel = await api.createChannel(guild, name, kind, closed);
     addChannel(channel);
     await select(channel.id);
   });
 }
 
+/** Adds a channel, or shows how it has changed. */
 function addChannel(channel: Channel) {
-  if (!channels.value.some((c) => c.id === channel.id)) {
-    channels.value = [...channels.value, channel];
-  }
+  channels.value = channels.value.some((c) => c.id === channel.id)
+    ? channels.value.map((c) => (c.id === channel.id ? channel : c))
+    : [...channels.value, channel];
 }
 
 function addMessage(message: Message) {
-  if (message.channel_id === selectedId.value) messages.value = merge(messages.value, [message]);
+  // Between old messages and a new one there would be a gap.
+  if (message.channel_id !== selectedId.value || hasNewer.value) return;
+  messages.value = merge(messages.value, [message]);
 }
 
 function addReply(root: string, reply: Message) {
@@ -336,7 +582,64 @@ function patch(list: Message[], id: string, change: Partial<Message>): Message[]
 function reportVisible() {
   send({ type: 'visible', visible: !document.hidden });
 }
-document.addEventListener('visibilitychange', reportVisible);
+document.addEventListener('visibilitychange', () => {
+  reportVisible();
+  markRead();
+});
+
+/** Answers can overtake each other. Only the one to the last question counts. */
+let laterAsked = 0;
+
+export async function loadLater() {
+  const turn = ++laterAsked;
+  await attempt(async () => {
+    const all = await api.later();
+    if (turn === laterAsked) later.value = all;
+  });
+}
+
+export const saveForLater = (id: string, remindAt: Date | null) => attempt(() => api.save(id, remindAt));
+export const unsave = (id: string) => attempt(() => api.unsave(id));
+export const schedule = (channel: string, body: string, at: Date) =>
+  attempt(() => api.schedule(channel, body, at));
+export const reschedule = (id: string, at: Date) => attempt(() => api.reschedule(id, at));
+export const unschedule = (id: string) => attempt(() => api.unschedule(id));
+
+/** Changes that arrive while the list is on its way, which may be older than them. */
+let news: Person[] | null = null;
+
+async function loadPeople() {
+  news = [];
+  const all = await api.profiles();
+  people.value = new Map([...all, ...(news ?? [])].map((p) => [p.name, p]));
+  news = null;
+}
+
+const TYPING_EVERY = 3000;
+let toldTyping = { channel: '', at: 0 };
+
+/** Tells the others that we are writing, for as long as this is called. */
+export function tellTyping(channel: string) {
+  const now = Date.now();
+  if (toldTyping.channel === channel && now - toldTyping.at < TYPING_EVERY) return;
+  if (send({ type: 'typing', channel_id: channel })) toldTyping = { channel, at: now };
+}
+
+const typingTimers = new Map<string, number>();
+
+function setTyping(channel: string, name: string, is: boolean) {
+  const key = `${channel} ${name}`;
+  clearTimeout(typingTimers.get(key));
+  typingTimers.delete(key);
+  // Somewhat longer than the time between two reports.
+  if (is) typingTimers.set(key, window.setTimeout(setTyping, 5000, channel, name, false));
+  const names = typing.value.get(channel);
+  if (is === !!names?.has(name)) return;
+  const next = new Set(names);
+  if (is) next.add(name);
+  else next.delete(name);
+  typing.value = new Map(typing.value).set(channel, next);
+}
 
 function onServerMessage(msg: ServerMsg) {
   switch (msg.type) {
@@ -344,6 +647,7 @@ function onServerMessage(msg: ServerMsg) {
       batch(() => {
         rooms.value = new Map(msg.voice.map((r) => [r.channel_id, r.participants]));
         speaking.value = new Set();
+        maxUpload.value = msg.max_upload;
       });
       reportVisible();
       void resync();
@@ -355,7 +659,22 @@ function onServerMessage(msg: ServerMsg) {
         ...msg.voice.map((r) => [r.channel_id, r.participants] as const),
       ]);
       void attempt(() => addGuild(msg.guild));
+      void attempt(loadPeople);
       break;
+    case 'later_changed':
+      if (msg.reminder) notify(msg.reminder);
+      void loadLater();
+      break;
+    case 'person_changed':
+      news?.push(msg.person);
+      people.value = new Map(people.value).set(msg.person.name, msg.person);
+      break;
+    case 'typing': {
+      if (msg.user_id === me.value?.id) break;
+      const who = [...people.value.values()].find((p) => p.id === msg.user_id);
+      if (who) setTyping(msg.channel_id, who.name, true);
+      break;
+    }
     case 'guild_left':
       dropGuild(msg.guild_id);
       break;
@@ -363,16 +682,23 @@ function onServerMessage(msg: ServerMsg) {
       guilds.value = guilds.value.map((g) => (g.id === msg.guild.id ? msg.guild : g));
       break;
     case 'channel_created':
-      addChannel(msg.channel);
-      break;
     case 'channel_changed':
-      channels.value = channels.value.map((c) => (c.id === msg.channel.id ? msg.channel : c));
+      addChannel(msg.channel);
+      if (msg.channel.members.some((m) => !people.value.has(m.name))) void attempt(loadPeople);
+      break;
+    case 'channel_read':
+      if ((latest.value.get(msg.channel_id) ?? '') <= msg.message_id) noteRead(msg.channel_id);
+      break;
+    case 'channel_level':
+      levels.value = new Map(levels.value).set(msg.channel_id, msg.level);
+      if (msg.level === 'none') noteRead(msg.channel_id);
       break;
     case 'channel_deleted':
       dropChannels(new Set([msg.channel_id]));
       break;
     case 'message_created': {
       const { message } = msg;
+      setTyping(message.channel_id, message.author_name, false);
       if (message.root_id) {
         messages.value = patch(messages.value, message.root_id, {
           reply_count: msg.root_reply_count ?? 0,
@@ -381,8 +707,13 @@ function onServerMessage(msg: ServerMsg) {
       } else {
         addMessage(message);
       }
-      const seen = message.channel_id === selectedId.value || message.author_id === me.value?.id;
-      if (!seen) unread.value = new Set(unread.value).add(message.channel_id);
+      latest.value = new Map(latest.value).set(message.channel_id, message.id);
+      // Somebody wrote to us for the first time.
+      if (!channels.value.some((c) => c.id === message.channel_id)) void attempt(addNewChannels);
+      if (message.author_id !== me.value?.id) {
+        noteNews(message);
+        markRead();
+      }
       break;
     }
     case 'message_changed': {
@@ -428,11 +759,15 @@ function onServerMessage(msg: ServerMsg) {
 
 /** Loads the current state, both at the start and after a lost connection. */
 async function resync() {
+  void attempt(loadPeople);
+  void loadLater();
   const worked = await attempt(async () => {
     const [allGuilds, allChannels] = await Promise.all([api.guilds(), api.channels()]);
     batch(() => {
       guilds.value = allGuilds;
       channels.value = allChannels;
+      unread.value = new Set();
+      noteState(allChannels);
       loaded.value = true;
     });
   });
@@ -441,9 +776,10 @@ async function resync() {
   const call = voice.channelId.value;
   if (call && !channels.value.some((c) => c.id === call)) voice.leave();
   if (selected.value) {
-    await loadMessages();
+    markRead();
+    if (!hasNewer.value) await loadMessages();
     await Promise.all([...threads.value.keys()].map(openThread));
-  } else {
+  } else if (!inDirect.value) {
     await selectOneOf(channels.value, localStorage.getItem('channel'));
   }
 }

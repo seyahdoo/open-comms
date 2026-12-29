@@ -6,7 +6,7 @@
 //! Every guild has one owner, who appoints admins. Both manage its channels, invites and
 //! members. Everything else is open to all members.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use axum::{
     Json,
@@ -23,7 +23,8 @@ use crate::{
     auth::{self, User},
     chat,
     error::{Error, Result},
-    events::{Event, ServerMsg},
+    events::{Event, ServerMsg, To},
+    profile,
 };
 
 #[derive(Serialize, Deserialize)]
@@ -101,10 +102,19 @@ pub struct Guild {
     members_invite: bool,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 pub struct Member {
-    id: String,
-    name: String,
+    pub id: String,
+    pub name: String,
+}
+
+impl From<MemberDoc> for Member {
+    fn from(m: MemberDoc) -> Self {
+        Self {
+            id: m._id.to_hex(),
+            name: m.name,
+        }
+    }
 }
 
 impl From<GuildDoc> for Guild {
@@ -237,6 +247,19 @@ pub async fn open_as_admin(app: &App, user: &User, id: &str) -> Result<ObjectId>
     Ok(open_as(app, user, id, Role::Admin).await?._id)
 }
 
+/// Whether one of these people manages the guild.
+pub async fn has_admin(db: &Database, id: ObjectId, people: &[ObjectId]) -> Result<bool> {
+    let guild = find(db, id).await?;
+    Ok(people.iter().any(|p| guild.role_of(*p) >= Role::Admin))
+}
+
+/// Everyone else in a guild that the user is in.
+pub async fn others(app: &App, user: &User, id: ObjectId) -> Result<Vec<Member>> {
+    let guild = open_as(app, user, &id.to_hex(), Role::Member).await?;
+    let all = members(&app.db, guild._id).await?.into_iter();
+    Ok(all.filter(|m| m._id != user.id).map(Member::from).collect())
+}
+
 /// The name of a guild and the ids of everyone in it, for notifications.
 pub async fn audience(
     db: &Database,
@@ -256,6 +279,36 @@ async fn members(db: &Database, guild: ObjectId) -> mongodb::error::Result<Vec<M
         .projection(doc! { "name": 1 })
         .sort(doc! { "name_key": 1 })
         .await?
+        .try_collect()
+        .await
+}
+
+/// Everyone else who is in a guild with this user. They can write to each other.
+pub async fn acquaintances(db: &Database, user: ObjectId) -> mongodb::error::Result<Vec<Member>> {
+    let guilds = of_user(db, user).await?;
+    people(
+        db,
+        doc! { "guilds": { "$in": guilds }, "_id": { "$ne": user } },
+    )
+    .await
+}
+
+/// The names of these people, by their id.
+pub async fn names(
+    db: &Database,
+    ids: HashSet<ObjectId>,
+) -> mongodb::error::Result<HashMap<String, String>> {
+    let found = people(db, doc! { "_id": { "$in": Vec::from_iter(ids) } }).await?;
+    Ok(found.into_iter().map(|m| (m.id, m.name)).collect())
+}
+
+async fn people(db: &Database, filter: Document) -> mongodb::error::Result<Vec<Member>> {
+    accounts::<MemberDoc>(db)
+        .find(filter)
+        .projection(doc! { "name": 1 })
+        .sort(doc! { "name_key": 1 })
+        .await?
+        .map_ok(Member::from)
         .try_collect()
         .await
 }
@@ -298,7 +351,7 @@ async fn change(app: &App, filter: Document, update: Document) -> Result<Option<
     let message = ServerMsg::GuildChanged {
         guild: guild.clone(),
     };
-    app.bus.send(id, &message);
+    app.bus.send(To::Guild(id), &message);
     Ok(Some(guild))
 }
 
@@ -351,10 +404,7 @@ pub async fn list_members(
     let found = members(&app.db, guild._id)
         .await?
         .into_iter()
-        .map(|m| Member {
-            id: m._id.to_hex(),
-            name: m.name,
-        });
+        .map(Member::from);
     Ok(Json(found.collect()))
 }
 
@@ -443,6 +493,7 @@ async fn drop_member(app: &App, guild: &GuildDoc, member: ObjectId) -> Result<()
         .update_one(doc! { "_id": member }, doc! { "$pull": { "guilds": id } })
         .await?;
     app.bus.publish(Event::Left { user: member, id });
+    chat::drop_from_guild(app, id, member).await?;
     // They are an ordinary member if they ever come back.
     if guild.admins.contains(&member) {
         change(
@@ -538,6 +589,7 @@ async fn add_member(app: &App, user: ObjectId, id: ObjectId) -> Result<Guild> {
         id,
         guild: guild.clone(),
     });
+    profile::show(app, user).await?;
     Ok(guild)
 }
 

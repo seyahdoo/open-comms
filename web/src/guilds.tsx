@@ -3,8 +3,11 @@
 import { signal, useSignal } from '@preact/signals';
 import { useEffect, useRef } from 'preact/hooks';
 import { api, type Guild, type Role, type User } from './api';
-import { Avatar, hueOf } from './app';
+import { DirectButton } from './direct';
 import { Icon } from './icons';
+import { LaterButton } from './later';
+import { PingCount } from './mention';
+import { Avatar, hueOf } from './profile';
 import * as store from './store';
 
 /** Invite links end in `#invite=CODE`. Browsers do not send that part, so it stays out of logs. */
@@ -21,9 +24,13 @@ export function GuildRail() {
   const channels = store.channels.value;
   return (
     <nav class="guilds" aria-label="Guilds">
+      <DirectButton />
+      <LaterButton />
       <ul>
         {store.guilds.value.map((g) => {
-          const unread = channels.some((c) => c.guild_id === g.id && store.unread.value.has(c.id));
+          const own = channels.filter((c) => c.guild_id === g.id);
+          const unread = own.some((c) => store.unread.value.has(c.id));
+          const pings = own.reduce((sum, c) => sum + (store.pings.value.get(c.id) ?? 0), 0);
           return (
             <li key={g.id}>
               <button
@@ -35,6 +42,7 @@ export function GuildRail() {
                 onClick={() => store.selectGuild(g.id)}
               >
                 {initials(g.name)}
+                <PingCount count={pings} />
               </button>
             </li>
           );
@@ -177,7 +185,7 @@ export function GuildHeader({ guild }: { guild: Guild }) {
   }
 
   async function load() {
-    members.value = await api.members(guild.id);
+    members.value = await api.guildMembers(guild.id);
     if (managing) invites.value = (await api.openInvites(guild.id)).count;
   }
 
@@ -196,6 +204,13 @@ export function GuildHeader({ guild }: { guild: Guild }) {
   function setRole(member: User, next: Role) {
     if (next === 'owner' && !confirm(`Make ${member.name} the owner? You become an admin.`)) return;
     void run(() => api.setRole(guild.id, member.id, next));
+  }
+
+  function write(member: User) {
+    void run(async () => {
+      await store.openChat([member.id]);
+      dialog.current?.close();
+    });
   }
 
   function remove(member: User) {
@@ -282,9 +297,14 @@ export function GuildHeader({ guild }: { guild: Guild }) {
                   m.id !== me && (role === 'owner' || (role === 'admin' && theirs === 'member'));
                 return (
                   <li key={m.id}>
-                    <Avatar name={m.name} />
+                    <Avatar name={m.name} presence />
                     <span class="name">{m.name}</span>
                     {theirs !== 'member' && <small>{theirs === 'owner' ? 'Owner' : 'Admin'}</small>}
+                    {m.id !== me && (
+                      <button class="link" aria-label={`Message ${m.name}`} onClick={() => write(m)}>
+                        Message
+                      </button>
+                    )}
                     {canChange && (
                       <button
                         class="link"

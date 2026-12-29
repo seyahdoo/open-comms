@@ -5,12 +5,14 @@ for what it is meant to do.
 
 - **Guilds:** groups with their own channels and members, like Slack workspaces and Discord servers. Only
   members can see what is in a guild.
-- **Text:** messages, replies to replies (folded away inside the message), emoji reactions, all live.
-- **Voice:** relayed by the server, with screen, window and audio sharing.
+- **Direct messages:** between two people or in a group of up to 10, outside of guilds.
+- **Text:** messages, replies to replies (folded away inside the message), emoji reactions, all live. With
+  formatting, files and pictures, and previews of the pages that messages link to.
+- **Voice and video:** relayed by the server, with cameras, and screen, window and audio sharing.
 - **App:** can be installed on phones and computers, with notifications for new messages and, if wanted, for
   people joining a voice channel.
 - **Accounts:** by invite only, with a name and a password. Everyone in a guild can use all of its channels; only
-  the author can edit or delete a message. The owner and admins of a guild manage it.
+  the author can edit a message. The owner and admins of a guild manage it.
 
 ## Run
 
@@ -26,6 +28,61 @@ The owner and admins of a guild can invite others to it, with "Invite" at the bo
 link lets one person in, with a new account or the one they have, and works for 7 days. It starts with
 the address you have the app open at, so make it at an address that the other person can reach.
 
+`docker compose stop` stops it, and `docker compose down` removes the containers. Both keep the data.
+`docker compose down -v` also deletes the data.
+
+### Formatting
+
+| Write | To get |
+| --- | --- |
+| `**bold**`, `*italic*` or `_italic_`, `~~strikethrough~~` | what they say; Ctrl+B and Ctrl+I work too |
+| `` `code` `` | code, in which nothing else counts as formatting |
+| ```` ``` ```` on the lines before and after | several lines of code |
+| `> ` at the start of a line | a quote |
+| `- ` or `1. ` at the start of a line | a list |
+
+The first three links in a message get a preview. The server loads the pages for that, so readers do not
+reveal themselves to other sites, but those sites do see a request from the server. It only asks public
+IPv4 addresses, never machines in its own network. The author can remove the previews of a message.
+
+### Mentions and notifications
+
+Write `@` and choose a name to mention someone, or `@everyone` for all who can see the channel. Mentions and
+replies to you are counted on the channel and its guild. Editing a message notifies nobody.
+
+The bell on top of a channel or conversation chooses what you are notified of there: every message, only
+mentions and replies to you, or nothing. With "Nothing" it does not show up as unread either.
+
+### Files
+
+A message can have up to 10 files, from the button next to the input, by pasting, or by dropping them on the
+page. Pictures, videos and sound show up in the message, everything else can be downloaded. Only people who
+can see the message can get its files, and they are deleted with it.
+
+Files are stored in the database, so whatever backs up the `mongo` volume covers them too. It grows by their
+size, so keep an eye on the free space. One file can have 50 MB, which `MAX_UPLOAD_MB` in `.env` changes. A
+proxy in front of the app may have a limit of its own.
+
+### Later
+
+The menu of a message can save it for later or remind you of it, and the clock next to the input sends a
+message at a time you choose. All of that is behind the bookmark on the left, where the number counts reminders
+whose time has come and messages that could not be sent. Reminders also arrive as notifications on devices
+that have them turned on. If the server was off at the time, everything happens as soon as it is back.
+Scheduled messages can only have text, no files.
+
+### Profiles
+
+A click on your name lets you choose a picture. The dot next to people shows whether they are there: green
+means online, half yellow means that they have not had the app on screen for 5 minutes, and an empty one means
+that they do not have it open. While someone writes, the others in the channel see it below the input.
+
+### Search
+
+The magnifying glass on top, or Ctrl+K, finds messages in everything you can see. A message has to contain all
+of the words, in any order; parts of words count too, and so do the names of files. Accents and big letters
+make no difference, so `isik` also finds `IŞIK` and `ışık`.
+
 ### Guilds
 
 The bar on the left lists your guilds, and "+" there creates one or joins one by invite. Click the name of
@@ -35,13 +92,21 @@ the guild above the channels to see its members or leave it, and to manage it.
 | --- | --- | --- | --- |
 | Read, write, talk, share the screen | yes | yes | yes |
 | Invite people | if allowed in the guild's settings | yes | yes |
-| Add, rename and delete channels | | yes | yes |
+| Pin messages | yes | yes | yes |
+| Delete other people's messages | | yes | yes |
+| Add, change and delete channels | | yes | yes |
 | Rename the guild, cancel open invites | | yes | yes |
 | Remove people | | only members | yes |
 | Appoint admins, hand the guild over | | | yes |
 
 Whoever creates a guild owns it. Removing someone also cancels the invites they made. Deleting a channel
 deletes its messages for good.
+
+A channel can be private, which is chosen when it is added. Then only the people in it can see it or know
+that it exists; that also goes for the owner and admins of the guild. It starts with whoever added it.
+The owner and admins who are in it can add and remove people, and once none of them is in it any more,
+everyone in it can. New people can read what was written before. When the last person leaves, it is
+deleted.
 
 A new server starts with one guild, "Open Comms", which is also where invites from the command line lead.
 On a server from before there were guilds, it holds all channels and everybody who had an account.
@@ -52,8 +117,13 @@ server can choose someone else in the guild:
 docker compose exec app open-comms make-owner NAME
 ```
 
-`docker compose stop` stops it, and `docker compose down` removes the containers. Both keep the data.
-`docker compose down -v` also deletes the data.
+### Direct messages
+
+The button on top of the list of guilds opens them. People can write to everyone who is in a guild with
+them. A direct conversation can still be read, but not continued, when its two people are no longer in a
+guild together. Everyone in a group chat can name it and add people, who can then read everything
+written before. Only the people in a conversation can see it, in the app; whoever runs the server can
+read the database.
 
 ### As an app, with notifications
 
@@ -64,8 +134,8 @@ Both need HTTPS with a proper certificate (or localhost). The buttons are at the
 - **iPhone, iPad:** open the Share menu and choose "Add to Home Screen". Notifications only work in the
   app on the Home Screen, so turn them on there.
 
-A device with notifications on gets one for every message by someone else in your guilds, unless it has
-the app on screen. They go through the push service of the browser's maker (Google, Apple, Mozilla or
+A device with notifications on gets one for every message by someone else in your guilds and
+conversations, unless it has the app on screen. They go through the push service of the browser's maker (Google, Apple, Mozilla or
 Microsoft), which sees when something is sent and to which device, but not what: the text is encrypted.
 The server must be able to reach these services over HTTPS.
 
@@ -84,7 +154,7 @@ docker compose exec app open-comms reset-password NAME
 
 ### From a phone or another computer
 
-Browsers only allow the microphone and screen sharing over HTTPS (or on localhost). To try it on your
+Browsers only allow the microphone, the camera and screen sharing over HTTPS (or on localhost). To try it on your
 own network:
 
 ```
@@ -161,14 +231,23 @@ docker compose -p open-comms-test down -v
 | `server/src/auth.rs` | Accounts and login sessions |
 | `server/src/guild.rs` | Guilds and who is in them |
 | `server/src/chat.rs` | Channels, messages, replies, reactions |
+| `server/src/direct.rs` | Direct messages and group chats, which are channels without a guild |
+| `server/src/mention.rs` | Finds who a message mentions |
+| `server/src/preview.rs` | Previews of the pages that messages link to |
+| `server/src/files.rs` | Files in messages |
+| `server/src/search.rs` | Finds messages |
+| `server/src/profile.rs` | Profile pictures, and who is online |
+| `server/src/later.rs` | Saved messages, reminders and scheduled messages |
 | `server/src/push.rs` | Notifications for devices that do not have the app on screen |
 | `server/src/ws.rs` | The WebSocket that carries live updates and voice signalling |
-| `server/src/sfu.rs` | The voice and screen-share relay |
+| `server/src/sfu.rs` | The relay for voice, video and shared screens |
 | `web/src/store.ts` | Client state and actions |
 | `web/src/guilds.tsx` | The list of guilds, their settings and invites |
+| `web/src/channel.tsx` | The settings, members and pinned messages of a channel |
+| `web/src/direct.tsx` | Direct messages and group chats |
 | `web/src/device.ts` | Installing the app, and turning on notifications |
 | `web/public/sw.js` | Shows the notifications, also while the app is closed |
-| `web/src/voice.ts` | The client's side of voice |
+| `web/src/voice.ts` | The client's side of voice and video |
 | `web/src/sound.ts` | Plays the call, on the loudspeaker or the earpiece |
 | `e2e/` | Browser tests |
 
@@ -178,15 +257,19 @@ conflicting offers to untangle. All media uses a single UDP port.
 
 ## Known limits
 
+- Everyone in a call receives every camera, at up to 0.7 Mbit/s each. With 4 cameras on in a call of 4, the
+  server sends up to 8.4 Mbit/s, with 8 in a call of 8 about 39. Home connections often have less upload.
 - Phone browsers cannot share their screen; they can watch. Which kinds of sound can be shared depends
   on the browser and system.
 - Notifications stop when a login ends, which is after 30 days, until the person signs in again.
 - Earpiece or loudspeaker can be chosen during a call on iPhones with iOS 26 or later, and in Chrome on
   Android. The screen stays on at the ear, because web apps cannot turn it off.
+- Searching goes through the messages one by one. Among 300,000 of them, common words were found at once and
+  rare ones took 2 seconds. Millions would need a search index.
+- Files are passed on as they are. Photos can contain the place where they were taken.
 - Voice can still cut out on phones while the app is in the background.
 - There is no TURN server, so voice fails on networks that block UDP.
 - After 10 wrong passwords a name is locked for 15 minutes. Someone could use that to keep another
   person from signing in, though not to sign them out.
 - Guilds cannot be deleted. When the last member leaves a guild, its messages stay in the database, but
   nobody can open it any more.
-- The owner and admins cannot delete other people's messages, except with the whole channel.

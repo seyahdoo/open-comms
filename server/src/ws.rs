@@ -72,12 +72,14 @@ async fn run(app: App, user: User, socket: WebSocket) {
     };
     let hello = ServerMsg::Hello {
         session,
-        voice: app.sfu.rooms(&guilds),
+        voice: app.sfu.rooms(user.id, &guilds),
+        max_upload: app.max_upload,
     };
     if sink.send(Message::Text(encode(&hello))).await.is_err() {
         return;
     }
 
+    app.presence.set(user.id, session, false);
     let mut ping = tokio::time::interval(PING_EVERY);
     let mut last_heard = Instant::now();
     loop {
@@ -96,7 +98,7 @@ async fn run(app: App, user: User, socket: WebSocket) {
             }
             Some(message) = direct.recv() => Message::Text(encode(&message)),
             event = events.recv() => match event {
-                Ok(Event::Message(guild, text)) if guilds.contains(&guild) => Message::Text(text),
+                Ok(Event::Message(to, text)) if to.includes(user.id, &guilds) => Message::Text(text),
                 Ok(Event::Joined { user: who, id, guild }) if who == user.id => {
                     // Asking again is right even when joining and leaving overtake each other.
                     let Ok(now) = guild::of_user(&app.db, user.id).await else { break };
@@ -104,7 +106,7 @@ async fn run(app: App, user: User, socket: WebSocket) {
                     if !guilds.contains(&id) {
                         continue;
                     }
-                    let voice = app.sfu.rooms(&[id]);
+                    let voice = app.sfu.rooms(user.id, &[id]);
                     Message::Text(encode(&ServerMsg::GuildJoined { guild, voice }))
                 }
                 Ok(Event::Left { user: who, id }) if who == user.id => {
@@ -139,6 +141,7 @@ async fn run(app: App, user: User, socket: WebSocket) {
         }
     }
     app.push.set_visible(user.session(), session, false);
+    app.presence.close(user.id, session);
     app.sfu.send(Command::Leave { session });
     debug!(session, "disconnected");
 }
@@ -165,20 +168,20 @@ async fn handle(
             muted,
             rejoin,
         } => {
-            let Ok(Some((guild_id, channel))) = chat::voice_channel(app, user, &channel_id).await
-            else {
+            let Ok(channel) = chat::voice_channel(app, user, &channel_id).await else {
                 let message = "That voice channel does not exist".to_owned();
                 let _ = direct.send(ServerMsg::VoiceError { message });
                 return;
             };
+            let (guild_id, to) = (channel.guild_id, channel.audience());
             if !rejoin {
                 // Taken before joining, so it holds only the others.
                 let present = app.sfu.participants(&channel_id);
-                let (app, user, id) = (app.clone(), user.clone(), channel_id.clone());
+                let (app, user) = (app.clone(), user.clone());
                 // In the background, so that slow push services do not hold up the call.
                 tokio::spawn(async move {
                     app.push
-                        .voice_joined(&app.db, &user, guild_id, id, &channel, &present)
+                        .voice_joined(&app.db, &user, &channel, &present)
                         .await;
                 });
             }
@@ -186,9 +189,10 @@ async fn handle(
                 session,
                 user: user.clone(),
                 guild_id,
+                to,
                 channel_id,
                 sdp,
-                mids,
+                mids: Box::new(mids),
                 muted,
                 out: direct.clone(),
             }
@@ -198,14 +202,25 @@ async fn handle(
             epoch,
             sdp,
         },
-        ClientMsg::VoiceUpdate { muted, sharing } => Command::Update {
+        ClientMsg::VoiceUpdate {
+            muted,
+            sharing,
+            camera,
+        } => Command::Update {
             session,
             muted,
             sharing,
+            camera,
         },
         ClientMsg::VoiceLeave => Command::Leave { session },
         ClientMsg::Visible { visible } => {
             app.push.set_visible(user.session(), session, visible);
+            app.presence.set(user.id, session, visible);
+            return;
+        }
+        ClientMsg::Typing { channel_id } => {
+            // What cannot be shown is not worth an answer.
+            let _ = chat::show_typing(app, user, channel_id).await;
             return;
         }
     });

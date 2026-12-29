@@ -1,13 +1,16 @@
 //! Messages exchanged over the WebSocket.
 
+use std::sync::Arc;
+
 use axum::extract::ws::Utf8Bytes;
 use bson::oid::ObjectId;
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
 
 use crate::{
-    chat::{Channel, Message, Reaction},
+    chat::{Channel, Level, Message, Reaction},
     guild::Guild,
+    profile::Person,
 };
 
 #[derive(Serialize)]
@@ -17,6 +20,8 @@ pub enum ServerMsg {
     Hello {
         session: u64,
         voice: Vec<VoiceRoom>,
+        /// Largest file that can be sent, in bytes.
+        max_upload: u64,
     },
     /// This user is now in a guild. Carries who is in its voice channels.
     GuildJoined {
@@ -32,11 +37,36 @@ pub enum ServerMsg {
     ChannelCreated {
         channel: Channel,
     },
+    /// The channel may be new to this user, who has then just been added to it.
     ChannelChanged {
         channel: Channel,
     },
+    /// The channel is gone, or this user is no longer in it.
     ChannelDeleted {
         channel_id: String,
+    },
+    /// This user has seen everything up to this message, perhaps on another device.
+    ChannelRead {
+        channel_id: String,
+        message_id: String,
+    },
+    /// This user chose what to be notified of, perhaps on another device.
+    ChannelLevel {
+        channel_id: String,
+        level: Level,
+    },
+    /// The user saved something for later or dealt with it. `reminder` is to be shown now.
+    LaterChanged {
+        reminder: Option<String>,
+    },
+    /// Someone changed their picture, came or went, or is new to this user.
+    PersonChanged {
+        person: Person,
+    },
+    /// Sent again every few seconds, for as long as someone is writing.
+    Typing {
+        channel_id: String,
+        user_id: String,
     },
     /// `root_reply_count` is set when the message is a reply.
     MessageCreated {
@@ -94,8 +124,14 @@ pub enum ClientMsg {
     VoiceUpdate {
         muted: bool,
         sharing: bool,
+        #[serde(default)]
+        camera: bool,
     },
     VoiceLeave,
+    /// The user is writing something in this channel.
+    Typing {
+        channel_id: String,
+    },
     /// Whether the app is on screen. If so, this device needs no notifications.
     Visible {
         visible: bool,
@@ -108,6 +144,8 @@ pub struct PublishMids {
     pub mic: String,
     pub screen: String,
     pub screen_audio: String,
+    /// Missing in apps from before there was video, which are still open somewhere.
+    pub camera: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -116,6 +154,13 @@ pub enum Source {
     Mic,
     Screen,
     ScreenAudio,
+    Camera,
+}
+
+impl Source {
+    pub fn is_video(self) -> bool {
+        matches!(self, Source::Screen | Source::Camera)
+    }
 }
 
 #[derive(Clone, Serialize)]
@@ -138,12 +183,34 @@ pub struct Participant {
     pub name: String,
     pub muted: bool,
     pub sharing: bool,
+    pub camera: bool,
+}
+
+/// Who a message is for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum To {
+    /// Everyone in a guild.
+    Guild(ObjectId),
+    People(Arc<[ObjectId]>),
+}
+
+impl To {
+    pub fn person(id: ObjectId) -> Self {
+        Self::People([id].into())
+    }
+
+    pub fn includes(&self, user: ObjectId, guilds: &[ObjectId]) -> bool {
+        match self {
+            Self::Guild(id) => guilds.contains(id),
+            Self::People(people) => people.contains(&user),
+        }
+    }
 }
 
 #[derive(Clone)]
 pub enum Event {
-    /// An encoded message for everyone in a guild.
-    Message(ObjectId, Utf8Bytes),
+    /// An encoded message.
+    Message(To, Utf8Bytes),
     Joined {
         user: ObjectId,
         id: ObjectId,
@@ -164,8 +231,8 @@ impl Bus {
         Self(broadcast::channel(1024).0)
     }
 
-    pub fn send(&self, guild: ObjectId, msg: &ServerMsg) {
-        self.publish(Event::Message(guild, encode(msg)));
+    pub fn send(&self, to: To, msg: &ServerMsg) {
+        self.publish(Event::Message(to, encode(msg)));
     }
 
     pub fn publish(&self, event: Event) {

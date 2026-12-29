@@ -1,10 +1,16 @@
 import { useSignal } from '@preact/signals';
 import { Fragment } from 'preact';
 import { useEffect, useRef } from 'preact/hooks';
-import { api, type Channel, type Participant } from './api';
+import { api, type Participant } from './api';
+import { ChannelIcon, ChannelSettings, PinnedMessages, Topic } from './channel';
 import * as device from './device';
+import { Conversations, NewChat, NoConversation } from './direct';
 import { codeIn, GuildHeader, GuildRail, Invite, invitedWith, NoGuild } from './guilds';
 import { Icon } from './icons';
+import { TimeDialog } from './later';
+import { NotificationChoice, PingCount } from './mention';
+import { Avatar, PictureChoice } from './profile';
+import { SearchButton } from './search';
 import { connected } from './socket';
 import * as sound from './sound';
 import * as store from './store';
@@ -139,14 +145,25 @@ function Main() {
           >
             <Icon name="menu" />
           </button>
-          {channel && <Icon name={channel.kind === 'text' ? 'hash' : 'speaker'} />}
-          <h1>{channel?.name}</h1>
-          {channel && store.managing.value && <ChannelSettings key={channel.id} channel={channel} />}
+          {channel && <ChannelIcon channel={channel} />}
+          <h1>{channel && store.titleOf(channel)}</h1>
           {!connected.value && <span class="offline">Reconnecting…</span>}
+          {store.loaded.value && <SearchButton />}
+          {channel && (
+            <Fragment key={channel.id}>
+              {channel.kind !== 'voice' && <NotificationChoice channel={channel} />}
+              {channel.kind !== 'voice' && <PinnedMessages channel={channel} />}
+              <ChannelSettings channel={channel} />
+            </Fragment>
+          )}
         </header>
-        {store.loaded.value && !store.guilds.value.length && <NoGuild />}
-        {channel?.kind === 'text' && <TextChannel key={channel.id} channel={channel} />}
+        {channel && <Topic key={channel.id} channel={channel} />}
+        {store.loaded.value && !channel && store.inDirect.value && <NoConversation />}
+        {store.loaded.value && !channel && !store.guilds.value.length && !store.inDirect.value && (
+          <NoGuild />
+        )}
         {channel?.kind === 'voice' && <VoiceChannel key={channel.id} channel={channel} />}
+        {channel && channel.kind !== 'voice' && <TextChannel key={channel.id} channel={channel} />}
       </main>
     </div>
   );
@@ -154,19 +171,23 @@ function Main() {
 
 function Sidebar() {
   const guild = store.guild.value;
+  const direct = store.inDirect.value;
   return (
     <div class="sidebar">
       <GuildRail />
+      <TimeDialog />
       <nav class="guild-side" aria-label="Channels">
         <div class="brand">
           {guild ? (
             <GuildHeader key={guild.id} guild={guild} />
           ) : (
-            <span class="name">Open Comms</span>
+            <span class="name">{direct ? 'Direct messages' : 'Open Comms'}</span>
           )}
+          {direct && <NewChat />}
           <DeviceButtons />
         </div>
         <div class="channels">
+          {direct && <Conversations />}
           {guild && (
             <Fragment key={guild.id}>
               <ChannelList guild={guild.id} kind="text" title="Text" />
@@ -237,7 +258,10 @@ function DeviceButtons() {
       <dialog ref={settings} aria-label="Notifications">
         <form method="dialog">
           <h1>Notifications</h1>
-          <p>This device gets one for every new message while the app is not on screen.</p>
+          <p>
+            This device gets one for every new message while the app is not on screen. The bell on top
+            of a channel changes that for the channel, on all your devices.
+          </p>
           <label class="choice">
             <input
               type="checkbox"
@@ -297,47 +321,51 @@ function Account() {
       <button
         class="account-button"
         aria-label={`Account: ${name}`}
-        title="Change password"
+        title="Picture and password"
         onClick={() => dialog.current?.showModal()}
       >
         <Avatar name={name} />
         <span class="name">{name}</span>
       </button>
       <dialog ref={dialog} aria-label="Account">
-        <form onSubmit={submit}>
-          <h1>Change password</h1>
-          <label>
-            Current password
-            <input name="current" type="password" autocomplete="current-password" required />
-          </label>
-          <label>
-            New password
-            <input name="new" type="password" autocomplete="new-password" minLength={8} required />
-            <small>At least 8 characters</small>
-          </label>
-          {error.value && (
-            <p class="error" role="alert">
-              {error.value}
-            </p>
-          )}
-          <button class="primary">Change password</button>
-          <button type="button" class="link" onClick={() => dialog.current?.close()}>
-            Cancel
+        <div class="forms">
+          <PictureChoice />
+          <form onSubmit={submit}>
+            <h2>Change password</h2>
+            <label>
+              Current password
+              <input name="current" type="password" autocomplete="current-password" required />
+            </label>
+            <label>
+              New password
+              <input name="new" type="password" autocomplete="new-password" minLength={8} required />
+              <small>At least 8 characters</small>
+            </label>
+            {error.value && (
+              <p class="error" role="alert">
+                {error.value}
+              </p>
+            )}
+            <button class="primary">Change password</button>
+          </form>
+          <button class="link" onClick={() => dialog.current?.close()}>
+            Close
           </button>
-        </form>
+        </div>
       </dialog>
     </>
   );
 }
 
-function ChannelList(props: { guild: string; kind: Channel['kind']; title: string }) {
+function ChannelList(props: { guild: string; kind: 'text' | 'voice'; title: string }) {
   const { guild, kind, title } = props;
   const adding = useSignal(false);
 
   async function add(e: SubmitEvent) {
     e.preventDefault();
-    const form = e.currentTarget as HTMLFormElement;
-    if (await store.createChannel(guild, String(new FormData(form).get('name')), kind)) {
+    const data = new FormData(e.currentTarget as HTMLFormElement);
+    const closed = data.get('private') !== null;
+    if (await store.createChannel(guild, String(data.get('name')), kind, closed)) {
       adding.value = false;
     }
   }
@@ -369,6 +397,10 @@ function ChannelList(props: { guild: string; kind: Channel['kind']; title: strin
             onKeyDown={(e) => e.key === 'Escape' && (adding.value = false)}
           />
           <button class="primary">Add</button>
+          <label class="choice" title="Only the people you add can see it">
+            <input type="checkbox" name="private" />
+            Private
+          </label>
         </form>
       )}
       <ul>
@@ -377,91 +409,20 @@ function ChannelList(props: { guild: string; kind: Channel['kind']; title: strin
           .map((c) => (
             <li key={c.id}>
               <button
-                class={`channel ${store.unread.value.has(c.id) ? 'unread' : ''}`}
+                class={`channel ${store.stateOf(c)}`}
                 aria-current={c.id === store.selectedId.value ? 'page' : undefined}
                 onClick={() => store.select(c.id)}
               >
-                <Icon name={kind === 'text' ? 'hash' : 'speaker'} />
+                <ChannelIcon channel={c} />
                 <span class="name">{c.name}</span>
+                {c.private && kind === 'voice' && <Icon name="lock" />}
+                <PingCount count={store.pings.value.get(c.id) ?? 0} />
               </button>
               {kind === 'voice' && <Occupants people={store.rooms.value.get(c.id) ?? []} />}
             </li>
           ))}
       </ul>
     </section>
-  );
-}
-
-/** Renaming and deleting a channel, for the owner and admins. */
-function ChannelSettings({ channel }: { channel: Channel }) {
-  const dialog = useRef<HTMLDialogElement>(null);
-  const error = useSignal('');
-
-  async function run(action: () => Promise<void>) {
-    error.value = '';
-    try {
-      await action();
-      dialog.current?.close();
-    } catch (e) {
-      error.value = (e as Error).message;
-    }
-  }
-
-  function rename(e: SubmitEvent) {
-    e.preventDefault();
-    const name = String(new FormData(e.currentTarget as HTMLFormElement).get('name'));
-    void run(() => api.renameChannel(channel.id, name));
-  }
-
-  function remove() {
-    const what = channel.kind === 'text' ? ' and all its messages' : '';
-    if (confirm(`Delete ${channel.name}${what}? This cannot be undone.`)) {
-      void run(() => api.deleteChannel(channel.id));
-    }
-  }
-
-  return (
-    <>
-      <button
-        class="icon-button"
-        aria-label="Channel settings"
-        title="Channel settings"
-        onClick={() => {
-          error.value = '';
-          dialog.current?.showModal();
-        }}
-      >
-        <Icon name="edit" />
-      </button>
-      <dialog ref={dialog} aria-label="Channel settings">
-        <form onSubmit={rename}>
-          <h1>Channel settings</h1>
-          <label>
-            Name
-            <input
-              name="name"
-              autocomplete="off"
-              maxLength={40}
-              key={channel.name}
-              defaultValue={channel.name}
-              required
-            />
-          </label>
-          {error.value && (
-            <p class="error" role="alert">
-              {error.value}
-            </p>
-          )}
-          <button class="primary">Rename</button>
-          <button type="button" class="link" onClick={() => dialog.current?.close()}>
-            Close
-          </button>
-          <button type="button" class="link error" onClick={remove}>
-            Delete channel
-          </button>
-        </form>
-      </dialog>
-    </>
   );
 }
 
@@ -473,6 +434,7 @@ function Occupants({ people }: { people: Participant[] }) {
         <li key={p.session}>
           <Avatar name={p.name} speaking={store.speaking.value.has(p.session)} />
           <span class="name">{p.name}</span>
+          {p.camera && <Icon name="camera" />}
           {p.sharing && <Icon name="screen" />}
           {p.muted && <Icon name="micOff" />}
         </li>
@@ -508,6 +470,7 @@ function VoiceBar() {
 
 export function VoiceButtons() {
   const sharing = voice.ownScreen.value !== null;
+  const camera = voice.ownCamera.value !== null;
   const muted = voice.muted.value || voice.listenOnly.value;
   return (
     <div class="voice-buttons">
@@ -521,20 +484,25 @@ export function VoiceButtons() {
         <Icon name={muted ? 'micOff' : 'mic'} />
       </button>
       <button
-        class={`icon-button ${sharing ? 'on' : ''}`}
-        aria-label={sharing ? 'Stop sharing' : 'Share screen'}
-        title={
-          voice.canShare
-            ? sharing
-              ? 'Stop sharing'
-              : 'Share screen'
-            : 'This browser cannot share the screen'
-        }
-        disabled={!voice.canShare}
-        onClick={sharing ? voice.stopShare : voice.startShare}
+        class={`icon-button ${camera ? 'on' : ''}`}
+        aria-label={camera ? 'Turn camera off' : 'Turn camera on'}
+        title={camera ? 'Turn camera off' : 'Turn camera on'}
+        disabled={!navigator.mediaDevices || voice.cameraBusy.value}
+        onClick={camera ? voice.stopCamera : voice.startCamera}
       >
-        <Icon name="screen" />
+        <Icon name={camera ? 'camera' : 'cameraOff'} />
       </button>
+      {/* Phones cannot. Leaving it out makes room for the others. */}
+      {voice.canShare && (
+        <button
+          class={`icon-button ${sharing ? 'on' : ''}`}
+          aria-label={sharing ? 'Stop sharing' : 'Share screen'}
+          title={sharing ? 'Stop sharing' : 'Share screen'}
+          onClick={sharing ? voice.stopShare : voice.startShare}
+        >
+          <Icon name="screen" />
+        </button>
+      )}
       <SoundOutput />
       <button class="icon-button danger" aria-label="Leave voice" title="Leave voice" onClick={voice.leave}>
         <Icon name="leave" />
@@ -580,24 +548,5 @@ function SoundOutput() {
         </form>
       </dialog>
     </>
-  );
-}
-
-/** A stable color per name. */
-export function hueOf(name: string): number {
-  let hue = 0;
-  for (const c of name) hue = (hue * 31 + c.codePointAt(0)!) % 360;
-  return hue;
-}
-
-export function Avatar({ name, speaking }: { name: string; speaking?: boolean }) {
-  return (
-    <span
-      class={`avatar ${speaking ? 'speaking' : ''}`}
-      style={{ '--hue': String(hueOf(name)) }}
-      aria-hidden="true"
-    >
-      {[...name][0]?.toUpperCase()}
-    </span>
   );
 }

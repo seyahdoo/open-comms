@@ -27,7 +27,7 @@ use sha2::{Digest, Sha256};
 use crate::{
     App,
     error::{Error, Result, is_duplicate},
-    guild,
+    guild, mention,
     push::Subscription,
 };
 
@@ -493,6 +493,9 @@ fn valid_name(name: &str) -> Result<&str> {
     let name = name.trim();
     if !(2..=24).contains(&name.chars().count()) {
         return Err(Error::Invalid("Use a name of 2 to 24 characters"));
+    }
+    if name.to_lowercase() == mention::EVERYONE {
+        return Err(Error::Invalid("That name means everyone in a channel"));
     }
     if !name
         .chars()
