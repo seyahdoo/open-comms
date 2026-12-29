@@ -54,7 +54,8 @@ async fn main() -> anyhow::Result<()> {
             ("reset-password", Some(name)) => {
                 auth::reset_password(&config::database().await?, &name).await
             }
-            _ => anyhow::bail!("usage: open-comms [reset-password NAME]"),
+            ("invite", None) => auth::print_invite(&config::database().await?).await,
+            _ => anyhow::bail!("usage: open-comms [invite | reset-password NAME]"),
         };
     }
 
@@ -79,6 +80,7 @@ async fn main() -> anyhow::Result<()> {
     let api = Router::new()
         .route("/health", get(|| async { "ok" }))
         .route("/register", post(auth::register))
+        .route("/invites", post(auth::create_invite))
         .route("/login", post(auth::login))
         .route("/logout", post(auth::logout))
         .route("/me", get(auth::me))

@@ -5,7 +5,7 @@ for what it is meant to do.
 
 - **Text:** messages, replies to replies (folded away inside the message), emoji reactions, all live.
 - **Voice:** relayed by the server, with screen, window and audio sharing.
-- **Accounts:** a name and a password. Everyone who is signed in can use every channel; only the
+- **Accounts:** by invite only, with a name and a password. Everyone who is signed in can use every channel; only the
   author can edit or delete a message.
 
 ## Run
@@ -15,7 +15,12 @@ You need Docker.
 1. Copy `.env.example` to `.env` and set `MEDIA_HOST` to this machine's network address, such as
    `192.168.1.10`. Voice needs it; everything else works without.
 2. `docker compose up --build -d`
-3. Open http://localhost:8080 and create an account.
+3. `docker compose exec app open-comms invite` prints an invite code for the first account.
+4. Open http://localhost:8080, choose "I have an invite" and enter the code.
+
+Everyone with an account can invite others with "Invite" at the bottom of the channel list. A link
+creates one account and works for 7 days. It starts with the address you have the app open at, so make
+it at an address that the other person can reach.
 
 `docker compose stop` stops it, and `docker compose down` removes the containers. Both keep the data.
 `docker compose down -v` also deletes the data.
@@ -39,15 +44,28 @@ docker compose --profile https up --build -d
 ```
 
 Then open `https://<MEDIA_HOST>:8443` and accept the certificate warning. This makes the app reachable
-for everyone on your network, and anyone who can reach it can create an account.
+for everyone on your network, but only people with an invite can create an account.
 
 If voice works on this machine but not from other devices, look at `docker compose logs app`. "Media
 never connected" with 0 packets means that something blocks UDP on the way here. With more packets,
 the replies get lost: if this machine runs a VPN, set `MEDIA_BIND` in `.env`.
 
-On a real server, use an HTTPS proxy with a proper certificate in front of `localhost:8080`. It must
+### On a real server
+
+Use an HTTPS proxy with a proper certificate in front of `localhost:8080`. It must
 pass on WebSockets, the original `Host` header and `X-Forwarded-Proto`. Set `MEDIA_HOST` to the public
-address and open UDP port 3478 in the firewall; voice does not go through the proxy.
+address and open UDP port 3478 in the firewall; voice does not go through the HTTPS proxy.
+
+With NetBird's reverse proxy, that takes two services, both pointing at the machine that runs the app:
+
+- **HTTP** to port 8080, with "Pass Host Header" on. Without it, live updates and voice are refused.
+  Turn NetBird's own login off if people without a NetBird account should get in.
+- **UDP** for voice, with the same number as listen port, target port and `MEDIA_PORT`. A self-hosted
+  NetBird server already uses UDP 3478 itself, so take another one, such as 3479. Publish it on the
+  proxy's container and open it in that server's firewall.
+
+In `.env`, set `MEDIA_HOST` to the public address of the proxy, and `BIND_IP` and `MEDIA_BIND` to this
+machine's NetBird address, so that the app is only reachable through NetBird.
 
 ## Develop
 

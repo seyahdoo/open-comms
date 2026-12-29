@@ -31,6 +31,7 @@ use crate::{
 
 const COOKIE: &str = "oc_session";
 const SESSION_DAYS: u64 = 30;
+const INVITE_DAYS: u64 = 7;
 const MAX_ATTEMPTS: u32 = 10;
 const ATTEMPT_WINDOW: Duration = Duration::from_secs(15 * 60);
 
@@ -49,6 +50,15 @@ struct SessionDoc {
     _id: String,
     user_id: ObjectId,
     name: String,
+    expires_at: DateTime,
+}
+
+/// Allows creating one account. Like sessions, only the hash of the code is stored.
+#[derive(Serialize, Deserialize)]
+struct InviteDoc {
+    _id: String,
+    /// Missing when it was made on the command line.
+    created_by: Option<ObjectId>,
     expires_at: DateTime,
 }
 
@@ -126,6 +136,19 @@ pub struct Credentials {
     password: String,
 }
 
+#[derive(Deserialize)]
+pub struct Registration {
+    name: String,
+    password: String,
+    #[serde(default)]
+    invite: String,
+}
+
+#[derive(Serialize)]
+pub struct InviteJson {
+    code: String,
+}
+
 pub async fn prepare(db: &Database) -> mongodb::error::Result<()> {
     users(db)
         .create_index(
@@ -135,15 +158,13 @@ pub async fn prepare(db: &Database) -> mongodb::error::Result<()> {
                 .build(),
         )
         .await?;
-    // MongoDB deletes sessions by itself once `expires_at` has passed.
-    sessions(db)
-        .create_index(
-            IndexModel::builder()
-                .keys(doc! { "expires_at": 1 })
-                .options(IndexOptions::builder().expire_after(Duration::ZERO).build())
-                .build(),
-        )
-        .await?;
+    // MongoDB deletes sessions and invites by itself once `expires_at` has passed.
+    let expiry = IndexModel::builder()
+        .keys(doc! { "expires_at": 1 })
+        .options(IndexOptions::builder().expire_after(Duration::ZERO).build())
+        .build();
+    sessions(db).create_index(expiry.clone()).await?;
+    invites(db).create_index(expiry).await?;
     Ok(())
 }
 
@@ -155,11 +176,25 @@ fn sessions(db: &Database) -> mongodb::Collection<SessionDoc> {
     db.collection("sessions")
 }
 
+fn invites(db: &Database) -> mongodb::Collection<InviteDoc> {
+    db.collection("invites")
+}
+
 pub async fn register(
     State(app): State<App>,
     headers: HeaderMap,
-    Json(input): Json<Credentials>,
+    Json(input): Json<Registration>,
 ) -> Result<Response> {
+    let bad_invite = || Error::Forbidden("This invite is not valid. Ask for a new one");
+    // Checked first, so that without an invite nobody learns which names exist or
+    // makes the server hash passwords.
+    let invite = doc! {
+        "_id": digest(input.invite.trim()),
+        "expires_at": { "$gt": DateTime::now() },
+    };
+    if invites(&app.db).find_one(invite.clone()).await?.is_none() {
+        return Err(bad_invite());
+    }
     let name = valid_name(&input.name)?.to_owned();
     check_new_password(&input.password)?;
 
@@ -170,10 +205,18 @@ pub async fn register(
         password: hash_password(&app, input.password).await?,
         created_at: DateTime::now(),
     };
-    match users(&app.db).insert_one(&user).await {
-        Ok(_) => {}
-        Err(e) if is_duplicate(&e) => return Err(Error::Conflict("That name is already taken")),
-        Err(e) => return Err(e.into()),
+    // Taking the invite is atomic, so two people cannot both use it.
+    let Some(invite) = invites(&app.db).find_one_and_delete(invite).await? else {
+        return Err(bad_invite());
+    };
+    if let Err(e) = users(&app.db).insert_one(&user).await {
+        // No account was made, so the invite can be used again.
+        invites(&app.db).insert_one(invite).await?;
+        return Err(if is_duplicate(&e) {
+            Error::Conflict("That name is already taken")
+        } else {
+            e.into()
+        });
     }
     start_session(&app, &headers, StatusCode::CREATED, user._id, user.name).await
 }
@@ -203,6 +246,36 @@ pub async fn login(
     }
     app.attempts.succeeded(&name_key);
     start_session(&app, &headers, StatusCode::OK, user._id, user.name).await
+}
+
+/// Everyone who is signed in can invite, in line with the permissive rules elsewhere.
+pub async fn create_invite(
+    State(app): State<App>,
+    user: User,
+) -> Result<(StatusCode, Json<InviteJson>)> {
+    let code = new_invite(&app.db, Some(user.id))
+        .await
+        .map_err(Error::Internal)?;
+    Ok((StatusCode::CREATED, Json(InviteJson { code })))
+}
+
+/// For the server's administrator, and the only way to the first account: `open-comms invite`.
+pub async fn print_invite(db: &Database) -> anyhow::Result<()> {
+    println!("{}", new_invite(db, None).await?);
+    Ok(())
+}
+
+async fn new_invite(db: &Database, created_by: Option<ObjectId>) -> anyhow::Result<String> {
+    let code = random_hex::<16>()?;
+    let lifetime = Duration::from_secs(INVITE_DAYS * 24 * 60 * 60);
+    invites(db)
+        .insert_one(InviteDoc {
+            _id: digest(&code),
+            created_by,
+            expires_at: DateTime::now().saturating_add_duration(lifetime),
+        })
+        .await?;
+    Ok(code)
 }
 
 #[derive(Deserialize)]

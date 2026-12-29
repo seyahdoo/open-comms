@@ -22,10 +22,27 @@ export function App() {
   );
 }
 
+/** Invite links end in `#invite=CODE`. Browsers do not send that part, so it stays out of logs. */
+const INVITE = '#invite=';
+const invitedWith = () =>
+  location.hash.startsWith(INVITE) ? location.hash.slice(INVITE.length) : '';
+
 function SignIn() {
-  const creating = useSignal(false);
+  const invite = useSignal(invitedWith());
+  const creating = useSignal(invite.value !== '');
   const busy = useSignal(false);
   const error = useSignal('');
+
+  // Opening an invite link in a tab that already shows the app does not reload it.
+  useEffect(() => {
+    const onHashChange = () => {
+      if (!invitedWith()) return;
+      invite.value = invitedWith();
+      creating.value = true;
+    };
+    window.addEventListener('hashchange', onHashChange);
+    return () => window.removeEventListener('hashchange', onHashChange);
+  }, []);
 
   async function submit(e: SubmitEvent) {
     e.preventDefault();
@@ -35,7 +52,14 @@ function SignIn() {
     busy.value = true;
     error.value = '';
     try {
-      store.signedIn(await (creating.value ? api.register : api.login)(name, password));
+      if (creating.value) {
+        // People may paste the whole link instead of the code.
+        const code = String(form.get('invite')).split(INVITE).pop()!;
+        store.signedIn(await api.register(name, password, code));
+        history.replaceState(null, '', location.pathname);
+      } else {
+        store.signedIn(await api.login(name, password));
+      }
     } catch (e) {
       error.value = (e as Error).message;
     }
@@ -47,6 +71,19 @@ function SignIn() {
       <form onSubmit={submit}>
         <img src="/icon.svg" alt="" width="44" height="44" />
         <h1>{creating.value ? 'Create your account' : 'Sign in to Open Comms'}</h1>
+        {creating.value && (
+          <label>
+            Invite
+            <input
+              name="invite"
+              autocomplete="off"
+              value={invite.value}
+              onInput={(e) => (invite.value = e.currentTarget.value)}
+              required
+            />
+            <small>The link or code you were sent</small>
+          </label>
+        )}
         <label>
           Name
           <input name="name" autocomplete="username" autocapitalize="none" required autofocus />
@@ -78,7 +115,7 @@ function SignIn() {
             error.value = '';
           }}
         >
-          {creating.value ? 'I already have an account' : 'Create an account'}
+          {creating.value ? 'I already have an account' : 'I have an invite'}
         </button>
       </form>
     </main>
@@ -131,6 +168,7 @@ function Sidebar() {
       <VoiceBar />
       <div class="account">
         <Account />
+        <Invite />
         <button class="link" onClick={store.signOut}>
           Sign out
         </button>
@@ -192,6 +230,59 @@ function Account() {
           <button type="button" class="link" onClick={() => dialog.current?.close()}>
             Cancel
           </button>
+        </form>
+      </dialog>
+    </>
+  );
+}
+
+function Invite() {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const field = useRef<HTMLInputElement>(null);
+  const link = useSignal('');
+
+  async function create() {
+    await store.attempt(async () => {
+      const { code } = await api.invite();
+      link.value = `${location.origin}/${INVITE}${code}`;
+    });
+  }
+
+  async function copy() {
+    field.current?.select();
+    try {
+      await navigator.clipboard.writeText(link.value);
+      store.notify('Invite link copied');
+    } catch {
+      store.notify('Copy the selected link yourself; the browser did not allow it');
+    }
+  }
+
+  return (
+    <>
+      <button class="link" onClick={() => dialog.current?.showModal()}>
+        Invite
+      </button>
+      <dialog ref={dialog} aria-label="Invite" onClose={() => (link.value = '')}>
+        <form method="dialog">
+          <h1>Invite someone</h1>
+          <p>A link lets one person create an account. It works for 7 days.</p>
+          {link.value ? (
+            <>
+              <label>
+                Invite link
+                <input ref={field} value={link.value} readOnly />
+              </label>
+              <button type="button" class="primary" onClick={copy}>
+                Copy link
+              </button>
+            </>
+          ) : (
+            <button type="button" class="primary" onClick={create}>
+              Create link
+            </button>
+          )}
+          <button class="link">Close</button>
         </form>
       </dialog>
     </>

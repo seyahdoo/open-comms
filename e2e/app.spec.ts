@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { type Browser, type BrowserContext, expect, type Page, test } from '@playwright/test';
 
 const PASSWORD = 'correct horse battery';
@@ -8,6 +9,30 @@ const contexts: BrowserContext[] = [];
 test.afterEach(async () => {
   await Promise.all(contexts.splice(0).map((c) => c.close()));
 });
+
+let inviter: BrowserContext | undefined;
+test.afterAll(() => inviter?.close());
+
+/** The first invite comes from the command line, the others from the account it made. */
+async function newInvite(browser: Browser): Promise<string> {
+  if (!inviter) {
+    const compose = '--env-file .env --env-file e2e/test.env -p open-comms-test';
+    const code = execFileSync(
+      'docker',
+      ['compose', ...compose.split(' '), 'exec', '-T', 'app', 'open-comms', 'invite'],
+      { cwd: '..', encoding: 'utf8' },
+    ).trim();
+    const context = await browser.newContext();
+    const made = await context.request.post('/api/register', {
+      data: { name: `inviter-${unique()}`, password: PASSWORD, invite: code },
+    });
+    expect(made.status()).toBe(201);
+    inviter = context;
+  }
+  const response = await inviter.request.post('/api/invites');
+  expect(response.status()).toBe(201);
+  return (await response.json()).code;
+}
 
 /** Opens the app in a browser profile of its own, signed in as a new user. */
 async function newUser(browser: Browser, prefix: string) {
@@ -49,8 +74,8 @@ async function newUser(browser: Browser, prefix: string) {
   const errors: string[] = [];
   page.on('pageerror', (e) => errors.push(e.message));
   const name = `${prefix}-${unique()}`;
-  await page.goto('/');
-  await page.getByRole('button', { name: 'Create an account' }).click();
+  await page.goto(`/#invite=${await newInvite(browser)}`);
+  await expect(page.getByRole('button', { name: 'Create account' })).toBeVisible();
   // Only from here on: asking "am I signed in?" before is answered with an expected 401.
   page.on('console', (m) => m.type() === 'error' && errors.push(m.text()));
   await page.getByLabel('Name').fill(name);
@@ -124,10 +149,45 @@ test('accounts need the right password', async ({ browser }) => {
 
   const other = await browser.newContext();
   const taken = await other.request.post('/api/register', {
-    data: { name: ada.name.toUpperCase(), password: PASSWORD },
+    data: { name: ada.name.toUpperCase(), password: PASSWORD, invite: await newInvite(browser) },
   });
   expect(taken.status()).toBe(409);
   expect((await other.request.get('/api/channels')).status()).toBe(401);
+});
+
+test('an account needs an invite, which works once', async ({ browser }) => {
+  const ada = await newUser(browser, 'ada');
+  expect(ada.page.url()).not.toContain('invite');
+  await ada.page.getByRole('button', { name: 'Invite', exact: true }).click();
+  await ada.page.getByRole('button', { name: 'Create link' }).click();
+  const link = await ada.page.getByLabel('Invite link').inputValue();
+
+  const context = await browser.newContext();
+  contexts.push(context);
+  const register = (name: string, invite?: string) =>
+    context.request.post('/api/register', { data: { name, password: PASSWORD, invite } });
+  expect((await context.request.post('/api/invites')).status()).toBe(401);
+  expect((await register(`x-${unique()}`)).status()).toBe(403);
+  expect((await register(`x-${unique()}`, 'made-up')).status()).toBe(403);
+
+  // The whole link can be pasted, and a taken name does not use up the invite.
+  const page = await context.newPage();
+  await page.goto('/');
+  await page.getByRole('button', { name: 'I have an invite' }).click();
+  await page.getByLabel('Invite').fill(link);
+  await page.getByLabel('Name').fill(ada.name);
+  await page.getByLabel('Password').fill(PASSWORD);
+  await page.getByRole('button', { name: 'Create account' }).click();
+  await expect(page.getByRole('alert')).toHaveText('That name is already taken');
+  await page.getByLabel('Name').fill(`bob-${unique()}`);
+  await page.getByRole('button', { name: 'Create account' }).click();
+  await expect(page.getByRole('button', { name: 'general' })).toBeVisible();
+  expect((await register(`x-${unique()}`, link.split('#invite=')[1])).status()).toBe(403);
+
+  // Of two people using one invite at the same moment, only one gets in.
+  const code = await newInvite(browser);
+  const both = await Promise.all([1, 2].map(() => register(`race-${unique()}`, code)));
+  expect(both.map((r) => r.status()).sort()).toEqual([201, 403]);
 });
 
 test('messages, nested replies and reactions appear live for others', async ({ browser }) => {
@@ -421,8 +481,7 @@ async function newUserOnPhone(browser: Browser) {
   });
   contexts.push(context);
   const page = await context.newPage();
-  await page.goto('/');
-  await page.getByRole('button', { name: 'Create an account' }).tap();
+  await page.goto(`/#invite=${await newInvite(browser)}`);
   await page.getByLabel('Name').fill(`phone-${unique()}`);
   await page.getByLabel('Password').fill(PASSWORD);
   await page.getByRole('button', { name: 'Create account' }).tap();

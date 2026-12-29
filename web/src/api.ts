@@ -111,7 +111,9 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
 
 export const api = {
   me: () => call<User>('GET', '/me'),
-  register: (name: string, password: string) => call<User>('POST', '/register', { name, password }),
+  register: (name: string, password: string, invite: string) =>
+    call<User>('POST', '/register', { name, password, invite }),
+  invite: () => call<{ code: string }>('POST', '/invites'),
   login: (name: string, password: string) => call<User>('POST', '/login', { name, password }),
   changePassword: (current: string, next: string) =>
     call<void>('POST', '/password', { current, new: next }),
