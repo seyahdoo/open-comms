@@ -63,6 +63,12 @@ Files are stored in the database, so whatever backs up the `mongo` volume covers
 size, so keep an eye on the free space. One file can have 50 MB, which `MAX_UPLOAD_MB` in `.env` changes. A
 proxy in front of the app may have a limit of its own.
 
+### Profiles
+
+A click on your name lets you choose a picture. The dot next to people shows whether they are there: green
+means online, half yellow means that they have not had the app on screen for 5 minutes, and an empty one means
+that they do not have it open. While someone writes, the others in the channel see it below the input.
+
 ### Search
 
 The magnifying glass on top, or Ctrl+K, finds messages in everything you can see. A message has to contain all
@@ -222,6 +228,7 @@ docker compose -p open-comms-test down -v
 | `server/src/preview.rs` | Previews of the pages that messages link to |
 | `server/src/files.rs` | Files in messages |
 | `server/src/search.rs` | Finds messages |
+| `server/src/profile.rs` | Profile pictures, and who is online |
 | `server/src/push.rs` | Notifications for devices that do not have the app on screen |
 | `server/src/ws.rs` | The WebSocket that carries live updates and voice signalling |
 | `server/src/sfu.rs` | The voice and screen-share relay |

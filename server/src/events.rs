@@ -10,6 +10,7 @@ use tokio::sync::broadcast;
 use crate::{
     chat::{Channel, Level, Message, Reaction},
     guild::Guild,
+    profile::Person,
 };
 
 #[derive(Serialize)]
@@ -53,6 +54,15 @@ pub enum ServerMsg {
     ChannelLevel {
         channel_id: String,
         level: Level,
+    },
+    /// Someone changed their picture, came or went, or is new to this user.
+    PersonChanged {
+        person: Person,
+    },
+    /// Sent again every few seconds, for as long as someone is writing.
+    Typing {
+        channel_id: String,
+        user_id: String,
     },
     /// `root_reply_count` is set when the message is a reply.
     MessageCreated {
@@ -112,6 +122,10 @@ pub enum ClientMsg {
         sharing: bool,
     },
     VoiceLeave,
+    /// The user is writing something in this channel.
+    Typing {
+        channel_id: String,
+    },
     /// Whether the app is on screen. If so, this device needs no notifications.
     Visible {
         visible: bool,

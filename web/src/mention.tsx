@@ -3,10 +3,10 @@
 import { useSignal } from '@preact/signals';
 import type { RefObject } from 'preact';
 import { api, type Channel, type Level } from './api';
-import { Avatar } from './app';
 import { replace } from './format';
 import { Icon } from './icons';
 import { Menu } from './menu';
+import { Avatar } from './profile';
 import * as store from './store';
 
 const EVERYONE = 'everyone';

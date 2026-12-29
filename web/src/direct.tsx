@@ -3,9 +3,9 @@
 import { useSignal } from '@preact/signals';
 import { useRef } from 'preact/hooks';
 import { api, type User } from './api';
-import { Avatar } from './app';
 import { Icon } from './icons';
 import { PingCount } from './mention';
+import { Avatar } from './profile';
 import * as store from './store';
 
 /** On top of the list of guilds. */
@@ -41,7 +41,7 @@ export function Conversations() {
               aria-current={c.id === store.selectedId.value ? 'page' : undefined}
               onClick={() => store.select(c.id)}
             >
-              {c.kind === 'group' ? <Icon name="people" /> : <Avatar name={title} />}
+              {c.kind === 'group' ? <Icon name="people" /> : <Avatar name={title} presence />}
               <span class="name">{title}</span>
               <PingCount count={store.pings.value.get(c.id) ?? 0} />
             </button>
@@ -161,7 +161,7 @@ export function PeopleDialog(props: PeopleDialogProps) {
             {shown.map((p) => (
               <label class="choice" key={p.id}>
                 <input type="checkbox" checked={chosen.value.has(p.id)} onChange={() => toggle(p.id)} />
-                <Avatar name={p.name} />
+                <Avatar name={p.name} presence />
                 <span class="name">{p.name}</span>
               </label>
             ))}

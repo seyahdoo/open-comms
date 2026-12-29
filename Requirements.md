@@ -19,6 +19,7 @@
 - Channels have a topic, set by the owner and admins, and pinned messages, which everyone can add.
 - Messages can mention people or everyone in a channel. Everyone chooses for each channel whether to be notified of every message, only of mentions and replies, or of nothing.
 - Messages can have files, which are stored in the database, so that there is one thing to back up. Pictures, videos and sound are shown in place.
+- People have a picture, and see who is online, away or offline, and who is writing something.
 - Messages can be searched by whoever can see them. Accents and Turkish letters do not have to match.
 - Messages are formatted with a small part of Markdown. Links show their own address and get a preview, which the server makes.
 - Direct messages between two people and group chats of up to 10, outside of guilds, for people who have a guild in common.

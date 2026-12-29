@@ -1,7 +1,8 @@
 import { useEffect, useRef } from 'preact/hooks';
 import type { Channel } from './api';
-import { Avatar, VoiceButtons } from './app';
+import { VoiceButtons } from './app';
 import { Icon } from './icons';
+import { Avatar } from './profile';
 import * as sound from './sound';
 import * as store from './store';
 import * as voice from './voice';

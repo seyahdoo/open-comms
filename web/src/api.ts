@@ -127,6 +127,8 @@ export interface TrackInfo {
 export type ServerMsg =
   | { type: 'hello'; session: number; voice: VoiceRoom[]; max_upload: number }
   | { type: 'guild_joined'; guild: Guild; voice: VoiceRoom[] }
+  | { type: 'person_changed'; person: Person }
+  | { type: 'typing'; channel_id: string; user_id: string }
   | { type: 'guild_left'; guild_id: string }
   | { type: 'guild_changed'; guild: Guild }
   | { type: 'channel_created'; channel: Channel }
@@ -149,6 +151,14 @@ export type ServerMsg =
   | { type: 'voice_offer'; epoch: number; sdp: string; tracks: TrackInfo[] }
   | { type: 'voice_error'; message: string };
 
+export type Presence = 'online' | 'away' | 'offline';
+
+export interface Person extends User {
+  /** Id of the picture. */
+  picture: string | null;
+  presence: Presence;
+}
+
 export type ClientMsg =
   | {
       type: 'voice_join';
@@ -161,7 +171,8 @@ export type ClientMsg =
   | { type: 'voice_answer'; epoch: number; sdp: string }
   | { type: 'voice_update'; muted: boolean; sharing: boolean }
   | { type: 'voice_leave' }
-  | { type: 'visible'; visible: boolean };
+  | { type: 'visible'; visible: boolean }
+  | { type: 'typing'; channel_id: string };
 
 export class ApiError extends Error {
   constructor(
@@ -174,11 +185,12 @@ export class ApiError extends Error {
 
 async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
   let response: Response;
+  const raw = body instanceof Blob;
   try {
     response = await fetch(`/api${path}`, {
       method,
-      headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
-      body: body === undefined ? undefined : JSON.stringify(body),
+      headers: body === undefined || raw ? {} : { 'Content-Type': 'application/json' },
+      body: body === undefined || raw ? body : JSON.stringify(body),
     });
   } catch {
     throw new ApiError('Cannot reach the server', 0);
@@ -227,6 +239,10 @@ export const api = {
   register: (name: string, password: string, invite: string) =>
     call<User>('POST', '/register', { name, password, invite }),
   login: (name: string, password: string) => call<User>('POST', '/login', { name, password }),
+  setPicture: (picture: Blob) => call<void>('PUT', '/me/picture', picture),
+  removePicture: () => call<void>('DELETE', '/me/picture'),
+  /** Ourselves and everyone who we see somewhere. */
+  profiles: () => call<Person[]>('GET', '/profiles'),
   changePassword: (current: string, next: string) =>
     call<void>('POST', '/password', { current, new: next }),
   logout: () => call<void>('POST', '/logout'),

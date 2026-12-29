@@ -1,9 +1,9 @@
 // Lists of messages outside of their channel, which lead to where they were written.
 
 import type { Message } from './api';
-import { Avatar } from './app';
 import { plain } from './format';
 import { Icon } from './icons';
+import { Avatar } from './profile';
 import * as store from './store';
 
 interface Props {

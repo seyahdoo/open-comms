@@ -3,10 +3,10 @@
 import { useSignal } from '@preact/signals';
 import { useRef } from 'preact/hooks';
 import { api, type Channel, type Message } from './api';
-import { Avatar } from './app';
 import { PeopleDialog } from './direct';
 import { FoundMessages } from './found';
 import { Icon } from './icons';
+import { Avatar } from './profile';
 import * as store from './store';
 
 export function ChannelIcon({ channel }: { channel: Channel }) {
@@ -152,7 +152,7 @@ export function ChannelSettings({ channel }: { channel: Channel }) {
               <ul class="members">
                 {channel.members.map((m) => (
                   <li key={m.id}>
-                    <Avatar name={m.name} />
+                    <Avatar name={m.name} presence />
                     <span class="name">{m.name}</span>
                     {manages && !group && m.id !== store.me.value?.id && (
                       <button

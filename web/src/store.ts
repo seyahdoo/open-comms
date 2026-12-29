@@ -10,6 +10,7 @@ import {
   type Message,
   type OwnChannel,
   type Participant,
+  type Person,
   type Role,
   type ServerMsg,
   type User,
@@ -141,6 +142,10 @@ export const threads = signal<ReadonlyMap<string, Message[]>>(new Map());
 export const rooms = signal<ReadonlyMap<string, Participant[]>>(new Map());
 export const speaking = signal<ReadonlySet<number>>(new Set());
 
+/** Everyone we see somewhere, by name. */
+export const people = signal<ReadonlyMap<string, Person>>(new Map());
+/** Names of those who are writing something, by channel. */
+export const typing = signal<ReadonlyMap<string, ReadonlySet<string>>>(new Map());
 /** Largest file that can be sent, in bytes. */
 export const maxUpload = signal(0);
 
@@ -231,6 +236,8 @@ function signedOut() {
     threads.value = new Map();
     rooms.value = new Map();
     speaking.value = new Set();
+    people.value = new Map();
+    typing.value = new Map();
   });
 }
 
@@ -483,6 +490,7 @@ export async function post(
   parent?: Message,
 ): Promise<boolean> {
   return attempt(async () => {
+    toldTyping.at = 0; // For the others, sending ends the writing.
     const message = await api.post(channel, body, files, parent?.id);
     const root = message.root_id;
     if (!root) return hasNewer.value ? showNewest() : addMessage(message);
@@ -576,6 +584,42 @@ document.addEventListener('visibilitychange', () => {
   markRead();
 });
 
+/** Changes that arrive while the list is on its way, which may be older than them. */
+let news: Person[] | null = null;
+
+async function loadPeople() {
+  news = [];
+  const all = await api.profiles();
+  people.value = new Map([...all, ...(news ?? [])].map((p) => [p.name, p]));
+  news = null;
+}
+
+const TYPING_EVERY = 3000;
+let toldTyping = { channel: '', at: 0 };
+
+/** Tells the others that we are writing, for as long as this is called. */
+export function tellTyping(channel: string) {
+  const now = Date.now();
+  if (toldTyping.channel === channel && now - toldTyping.at < TYPING_EVERY) return;
+  if (send({ type: 'typing', channel_id: channel })) toldTyping = { channel, at: now };
+}
+
+const typingTimers = new Map<string, number>();
+
+function setTyping(channel: string, name: string, is: boolean) {
+  const key = `${channel} ${name}`;
+  clearTimeout(typingTimers.get(key));
+  typingTimers.delete(key);
+  // Somewhat longer than the time between two reports.
+  if (is) typingTimers.set(key, window.setTimeout(setTyping, 5000, channel, name, false));
+  const names = typing.value.get(channel);
+  if (is === !!names?.has(name)) return;
+  const next = new Set(names);
+  if (is) next.add(name);
+  else next.delete(name);
+  typing.value = new Map(typing.value).set(channel, next);
+}
+
 function onServerMessage(msg: ServerMsg) {
   switch (msg.type) {
     case 'hello':
@@ -594,7 +638,18 @@ function onServerMessage(msg: ServerMsg) {
         ...msg.voice.map((r) => [r.channel_id, r.participants] as const),
       ]);
       void attempt(() => addGuild(msg.guild));
+      void attempt(loadPeople);
       break;
+    case 'person_changed':
+      news?.push(msg.person);
+      people.value = new Map(people.value).set(msg.person.name, msg.person);
+      break;
+    case 'typing': {
+      if (msg.user_id === me.value?.id) break;
+      const who = [...people.value.values()].find((p) => p.id === msg.user_id);
+      if (who) setTyping(msg.channel_id, who.name, true);
+      break;
+    }
     case 'guild_left':
       dropGuild(msg.guild_id);
       break;
@@ -604,6 +659,7 @@ function onServerMessage(msg: ServerMsg) {
     case 'channel_created':
     case 'channel_changed':
       addChannel(msg.channel);
+      if (msg.channel.members.some((m) => !people.value.has(m.name))) void attempt(loadPeople);
       break;
     case 'channel_read':
       if ((latest.value.get(msg.channel_id) ?? '') <= msg.message_id) noteRead(msg.channel_id);
@@ -617,6 +673,7 @@ function onServerMessage(msg: ServerMsg) {
       break;
     case 'message_created': {
       const { message } = msg;
+      setTyping(message.channel_id, message.author_name, false);
       if (message.root_id) {
         messages.value = patch(messages.value, message.root_id, {
           reply_count: msg.root_reply_count ?? 0,
@@ -677,6 +734,7 @@ function onServerMessage(msg: ServerMsg) {
 
 /** Loads the current state, both at the start and after a lost connection. */
 async function resync() {
+  void attempt(loadPeople);
   const worked = await attempt(async () => {
     const [allGuilds, allChannels] = await Promise.all([api.guilds(), api.channels()]);
     batch(() => {

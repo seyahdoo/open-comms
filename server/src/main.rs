@@ -8,6 +8,7 @@ mod files;
 mod guild;
 mod mention;
 mod preview;
+mod profile;
 mod push;
 mod search;
 mod sfu;
@@ -37,6 +38,7 @@ pub struct App {
     pub bus: Bus,
     pub sfu: SfuHandle,
     pub push: push::Push,
+    pub presence: profile::Presences,
     pub previews: preview::Previews,
     /// Largest file that can be attached to a message, in bytes.
     pub max_upload: u64,
@@ -94,12 +96,15 @@ async fn main() -> anyhow::Result<()> {
         bus,
         sfu,
         push,
+        presence: profile::Presences::default(),
         previews: preview::Previews::new()?,
         max_upload: config.max_upload,
         hashing: Arc::new(tokio::sync::Semaphore::new(4)),
         attempts: Arc::default(),
         revoked: tokio::sync::broadcast::channel(64).0,
     };
+
+    tokio::spawn(profile::watch(app.clone()));
 
     let api = Router::new()
         .route("/health", get(|| async { "ok" }))
@@ -108,6 +113,12 @@ async fn main() -> anyhow::Result<()> {
         .route("/logout", post(auth::logout))
         .route("/me", get(auth::me))
         .route("/password", post(auth::change_password))
+        .route(
+            "/me/picture",
+            put(profile::set_picture).delete(profile::remove_picture),
+        )
+        .route("/profiles", get(profile::list))
+        .route("/pictures/{id}", get(profile::picture))
         .route("/guilds", get(guild::list).post(guild::create))
         .route("/guilds/join", post(guild::join))
         .route("/guilds/{id}", patch(guild::update))

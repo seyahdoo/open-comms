@@ -182,7 +182,7 @@ test('accounts need the right password', async ({ browser }) => {
   await expect(ada.page.getByRole('button', { name: 'general' })).toBeVisible();
 
   await ada.page.reload();
-  await expect(ada.page.getByText(ada.name)).toBeVisible();
+  await expect(ada.page.getByRole('button', { name: `Account: ${ada.name}` })).toBeVisible();
 
   const other = await browser.newContext();
   const taken = await other.request.post('/api/register', {
@@ -1269,6 +1269,73 @@ test('messages can be found again, but only by who can see them', async ({ brows
   await dialog.getByRole('button', { name: 'Show older ones' }).click();
   await expect(results).toHaveCount(31);
   await expect(results.last()).toContainText(`many ${id} 0`);
+  expect([...ada.errors, ...bob.errors]).toEqual([]);
+});
+
+test('people see pictures, who is there and who is writing', async ({ browser }) => {
+  const { people, guild } = await newCrew(browser, 'ada', 'bob');
+  const [ada, bob] = people as [Person, Person];
+  const id = unique();
+  await say(ada.page, `hello ${id}`);
+  const face = message(bob.page, `hello ${id}`).locator('.avatar img');
+  await expect(face).toHaveCount(0);
+
+  // A picture shows up everywhere at once, cut to a small square.
+  await ada.page.getByRole('button', { name: `Account: ${ada.name}` }).click();
+  const account = ada.page.getByRole('dialog', { name: 'Account' });
+  const picker = account.getByLabel('Picture', { exact: true });
+  await picker.setInputFiles({ name: 'no.png', mimeType: 'image/png', buffer: Buffer.from('no') });
+  await expect(account.getByRole('alert')).toHaveText('Your browser cannot read that picture');
+  await picker.setInputFiles(await picture(ada.page, 'me.png', 900, 400));
+  await expect(account.getByRole('alert')).toHaveCount(0);
+  await expect(face).toHaveCount(1);
+  await expect.poll(() => face.evaluate((i: HTMLImageElement) => i.naturalWidth)).toBe(256);
+  const first = (await face.getAttribute('src'))!;
+  if (process.env.SHOTS) await ada.page.screenshot({ path: `${process.env.SHOTS}/account.png` });
+  await picker.setInputFiles(await picture(ada.page, 'new.png', 300, 300));
+  await expect(face).not.toHaveAttribute('src', first);
+  expect((await bob.context.request.get(first)).status()).toBe(404);
+  await account.getByRole('button', { name: 'Close' }).click();
+  for (const [data, status] of [[Buffer.from('<svg/>'), 400], [Buffer.alloc(70_000, 0xff), 413]] as const) {
+    expect((await ada.context.request.put('/api/me/picture', { data })).status()).toBe(status);
+  }
+
+  // Writing shows, but not for oneself, and stops when the message is there.
+  const writing = bob.page.getByText(`${ada.name} is typing…`);
+  await ada.page.getByRole('textbox', { name: /^Message #/ }).pressSequentially('wait');
+  await expect(writing).toBeVisible();
+  await expect(ada.page.getByText('is typing…')).toHaveCount(0);
+  if (process.env.SHOTS) await bob.page.screenshot({ path: `${process.env.SHOTS}/typing.png` });
+  await ada.page.getByRole('button', { name: 'Send' }).click();
+  await expect(writing).toHaveCount(0);
+  await ada.page.getByRole('textbox', { name: /^Message #/ }).fill('never mind');
+  await expect(writing).toBeVisible();
+  await expect(writing).toHaveCount(0, { timeout: 8000 });
+
+  // Someone from outside cannot get into it by naming the channel.
+  const eve = await newUser(browser, 'eve');
+  const channels = await (await ada.context.request.get('/api/channels')).json();
+  const channel = channels.find((c: any) => c.guild_id === guild && c.kind === 'text').id;
+  await eve.page.evaluate(async (channel_id) => {
+    const socket = new WebSocket(`ws://${location.host}/api/ws`);
+    await new Promise((resolve) => (socket.onopen = resolve));
+    socket.send(JSON.stringify({ type: 'typing', channel_id }));
+  }, channel);
+  await bob.page.waitForTimeout(500);
+  await expect(bob.page.getByText('is typing…')).toHaveCount(0);
+
+  await openChat(bob.page, ada.name);
+  const chat = bob.page.getByRole('navigation').getByRole('button', { name: ada.name });
+  await expect(chat.getByRole('img', { name: 'Online' })).toBeVisible();
+  if (process.env.SHOTS) await bob.page.screenshot({ path: `${process.env.SHOTS}/online.png` });
+  // Loading the app again is not worth telling.
+  await ada.page.reload();
+  await bob.page.waitForTimeout(2000);
+  await expect(chat.getByRole('img', { name: 'Online' })).toBeVisible();
+  await ada.page.goto('/api/me'); // Any page that is not the app.
+  await expect(chat.getByRole('img', { name: 'Offline' })).toBeVisible({ timeout: 25_000 });
+  await ada.page.goto('/');
+  await expect(chat.getByRole('img', { name: 'Online' })).toBeVisible();
   expect([...ada.errors, ...bob.errors]).toEqual([]);
 });
 

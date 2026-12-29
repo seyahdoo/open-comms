@@ -2,13 +2,13 @@ import { useSignal } from '@preact/signals';
 import type { ComponentChildren } from 'preact';
 import { useEffect, useLayoutEffect, useMemo, useRef } from 'preact/hooks';
 import type { Channel, Message } from './api';
-import { Avatar } from './app';
 import { AttachButton, DropArea, Files, useUploads } from './files';
 import { FormatBar, Formatted, formatKey } from './format';
 import { Icon } from './icons';
 import { useSuggestions } from './mention';
 import { Menu } from './menu';
 import { Previews } from './previews';
+import { Avatar, Typing } from './profile';
 import * as store from './store';
 
 const EMOJI = [...'👍👎😂😍😮😢😡🎉🔥👀🙏👏💯✅❌🚀🤔😎🥳💡☕🐛💜🤝'];
@@ -119,6 +119,7 @@ export function TextChannel({ channel }: { channel: Channel }) {
         label={`Message ${title}`}
         onSend={(body, files) => store.post(channel.id, body, files)}
       />
+      <Typing channel={channel.id} />
     </>
   );
 }
@@ -428,6 +429,7 @@ function Composer({ channel, label, focus, main, editing, onSend, onCancel }: Co
         onInput={() => {
           fit();
           suggestions.update();
+          if (!editing && input.current!.value.trim()) store.tellTyping(channel.id);
         }}
         onPaste={(e) => {
           const files = [...(e.clipboardData?.files ?? [])];

@@ -24,6 +24,7 @@ use crate::{
     chat,
     error::{Error, Result},
     events::{Event, ServerMsg, To},
+    profile,
 };
 
 #[derive(Serialize, Deserialize)]
@@ -588,6 +589,7 @@ async fn add_member(app: &App, user: ObjectId, id: ObjectId) -> Result<Guild> {
         id,
         guild: guild.clone(),
     });
+    profile::show(app, user).await?;
     Ok(guild)
 }
 

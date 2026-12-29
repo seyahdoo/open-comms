@@ -79,6 +79,7 @@ async fn run(app: App, user: User, socket: WebSocket) {
         return;
     }
 
+    app.presence.set(user.id, session, false);
     let mut ping = tokio::time::interval(PING_EVERY);
     let mut last_heard = Instant::now();
     loop {
@@ -140,6 +141,7 @@ async fn run(app: App, user: User, socket: WebSocket) {
         }
     }
     app.push.set_visible(user.session(), session, false);
+    app.presence.close(user.id, session);
     app.sfu.send(Command::Leave { session });
     debug!(session, "disconnected");
 }
@@ -208,6 +210,12 @@ async fn handle(
         ClientMsg::VoiceLeave => Command::Leave { session },
         ClientMsg::Visible { visible } => {
             app.push.set_visible(user.session(), session, visible);
+            app.presence.set(user.id, session, visible);
+            return;
+        }
+        ClientMsg::Typing { channel_id } => {
+            // What cannot be shown is not worth an answer.
+            let _ = chat::show_typing(app, user, channel_id).await;
             return;
         }
     });

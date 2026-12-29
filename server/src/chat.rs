@@ -543,6 +543,21 @@ pub async fn set_level(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// Tells the others in a channel that someone is writing.
+pub async fn show_typing(app: &App, user: &User, channel_id: String) -> Result<()> {
+    let channel = open_channel(app, user, parse_id(&channel_id)?).await?;
+    // The other person does not know of a conversation without messages yet.
+    if channel.kind == ChannelKind::Direct && channel.last_message.is_none() {
+        return Ok(());
+    }
+    let message = ServerMsg::Typing {
+        channel_id,
+        user_id: user.id.to_hex(),
+    };
+    app.bus.send(channel.audience(), &message);
+    Ok(())
+}
+
 #[derive(Deserialize)]
 pub struct Seen {
     /// The newest message that was on screen. There may be newer ones by now.

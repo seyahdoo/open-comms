@@ -8,6 +8,7 @@ import { Conversations, NewChat, NoConversation } from './direct';
 import { codeIn, GuildHeader, GuildRail, Invite, invitedWith, NoGuild } from './guilds';
 import { Icon } from './icons';
 import { NotificationChoice, PingCount } from './mention';
+import { Avatar, PictureChoice } from './profile';
 import { SearchButton } from './search';
 import { connected } from './socket';
 import * as sound from './sound';
@@ -318,34 +319,37 @@ function Account() {
       <button
         class="account-button"
         aria-label={`Account: ${name}`}
-        title="Change password"
+        title="Picture and password"
         onClick={() => dialog.current?.showModal()}
       >
         <Avatar name={name} />
         <span class="name">{name}</span>
       </button>
       <dialog ref={dialog} aria-label="Account">
-        <form onSubmit={submit}>
-          <h1>Change password</h1>
-          <label>
-            Current password
-            <input name="current" type="password" autocomplete="current-password" required />
-          </label>
-          <label>
-            New password
-            <input name="new" type="password" autocomplete="new-password" minLength={8} required />
-            <small>At least 8 characters</small>
-          </label>
-          {error.value && (
-            <p class="error" role="alert">
-              {error.value}
-            </p>
-          )}
-          <button class="primary">Change password</button>
-          <button type="button" class="link" onClick={() => dialog.current?.close()}>
-            Cancel
+        <div class="forms">
+          <PictureChoice />
+          <form onSubmit={submit}>
+            <h2>Change password</h2>
+            <label>
+              Current password
+              <input name="current" type="password" autocomplete="current-password" required />
+            </label>
+            <label>
+              New password
+              <input name="new" type="password" autocomplete="new-password" minLength={8} required />
+              <small>At least 8 characters</small>
+            </label>
+            {error.value && (
+              <p class="error" role="alert">
+                {error.value}
+              </p>
+            )}
+            <button class="primary">Change password</button>
+          </form>
+          <button class="link" onClick={() => dialog.current?.close()}>
+            Close
           </button>
-        </form>
+        </div>
       </dialog>
     </>
   );
@@ -535,24 +539,5 @@ function SoundOutput() {
         </form>
       </dialog>
     </>
-  );
-}
-
-/** A stable color per name. */
-export function hueOf(name: string): number {
-  let hue = 0;
-  for (const c of name) hue = (hue * 31 + c.codePointAt(0)!) % 360;
-  return hue;
-}
-
-export function Avatar({ name, speaking }: { name: string; speaking?: boolean }) {
-  return (
-    <span
-      class={`avatar ${speaking ? 'speaking' : ''}`}
-      style={{ '--hue': String(hueOf(name)) }}
-      aria-hidden="true"
-    >
-      {[...name][0]?.toUpperCase()}
-    </span>
   );
 }
