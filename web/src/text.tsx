@@ -4,6 +4,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef } from 'preact/hooks';
 import type { Channel, Message } from './api';
 import { Avatar } from './app';
 import { Icon } from './icons';
+import { Menu } from './menu';
 import * as store from './store';
 
 const EMOJI = [...'👍👎😂😍😮😢😡🎉🔥👀🙏👏💯✅❌🚀🤔😎🥳💡☕🐛💜🤝'];
@@ -14,6 +15,8 @@ export function TextChannel({ channel }: { channel: Channel }) {
   const list = useRef<HTMLDivElement>(null);
   const atBottom = useRef(true);
   const heightBefore = useRef<number | null>(null);
+  /** Newer messages are being added below old ones, which stay in place. */
+  const readingOn = useRef(false);
   const title = `${channel.kind === 'text' ? '#' : ''}${store.titleOf(channel)}`;
   // A deleted message stays only while there are replies to hold together.
   const messages = store.messages.value.filter((m) => !m.deleted || m.reply_count > 0);
@@ -24,6 +27,9 @@ export function TextChannel({ channel }: { channel: Channel }) {
       // Older messages were added above; keep the ones being read in place.
       el.scrollTop += el.scrollHeight - heightBefore.current;
       heightBefore.current = null;
+    } else if (readingOn.current || store.target.value) {
+      readingOn.current = false;
+      atBottom.current = false;
     } else if (atBottom.current || messages.at(-1)?.author_id === store.me.value?.id) {
       el.scrollTop = el.scrollHeight;
     }
@@ -44,6 +50,16 @@ export function TextChannel({ channel }: { channel: Channel }) {
     const first = store.messages.value[0]?.id;
     await store.loadOlder();
     if (store.messages.value[0]?.id === first) heightBefore.current = null;
+  }
+
+  async function newer() {
+    readingOn.current = true;
+    await store.loadNewer();
+  }
+
+  function newest() {
+    atBottom.current = true;
+    void store.showNewest();
   }
 
   return (
@@ -76,7 +92,17 @@ export function TextChannel({ channel }: { channel: Channel }) {
             </div>
           );
         })}
+        {store.hasNewer.value && (
+          <button class="link older" disabled={store.loading.value} onClick={newer}>
+            Load newer messages
+          </button>
+        )}
       </div>
+      {store.hasNewer.value && (
+        <button class="primary newest" onClick={newest}>
+          Jump to the newest messages
+        </button>
+      )}
       <Composer
         label={`Message ${title}`}
         onSend={(body) => store.post(channel.id, body)}
@@ -143,6 +169,15 @@ function MessageRow({ message, children }: { message: Message; children?: Compon
   const editing = useSignal(false);
   const mine = store.me.value?.id ?? '';
   const sent = new Date(message.created_at);
+  const row = useRef<HTMLElement>(null);
+  const isTarget = store.target.value === message.id;
+
+  useEffect(() => {
+    if (!isTarget) return;
+    row.current?.scrollIntoView({ block: 'center' });
+    const timer = setTimeout(() => (store.target.value = null), 2500);
+    return () => clearTimeout(timer);
+  }, [isTarget]);
 
   function react(emoji: string) {
     picking.value = false;
@@ -151,7 +186,7 @@ function MessageRow({ message, children }: { message: Message; children?: Compon
 
   if (message.deleted) {
     return (
-      <article class="message">
+      <article class="message" ref={row}>
         <span class="avatar gone" aria-hidden="true" />
         <div class="message-main">
           <p class="gone">Message deleted</p>
@@ -162,7 +197,7 @@ function MessageRow({ message, children }: { message: Message; children?: Compon
   }
 
   return (
-    <article class="message">
+    <article class={`message ${isTarget ? 'target' : ''}`} ref={row}>
       <Avatar name={message.author_name} />
       <div class="message-main">
         <div class="message-own">
@@ -172,6 +207,12 @@ function MessageRow({ message, children }: { message: Message; children?: Compon
               {sent.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
             </time>
             {message.edited && <small>edited</small>}
+            {message.pinned && (
+              <small class="pinned">
+                <Icon name="pin" />
+                pinned
+              </small>
+            )}
           </div>
           {editing.value ? (
             <Composer
@@ -206,26 +247,27 @@ function MessageRow({ message, children }: { message: Message; children?: Compon
             >
               <Icon name="smile" />
             </button>
-            {message.author_id === mine && (
-              <>
-                <button
-                  class="icon-button"
-                  aria-label="Edit"
-                  title="Edit"
-                  onClick={() => (editing.value = !editing.value)}
-                >
+            <Menu label="More" icon="more">
+              {message.author_id === mine && (
+                <button onClick={() => (editing.value = !editing.value)}>
                   <Icon name="edit" />
+                  Edit
                 </button>
+              )}
+              <button onClick={() => store.togglePin(message)}>
+                <Icon name="pin" />
+                {message.pinned ? 'Unpin' : 'Pin'}
+              </button>
+              {message.author_id === mine && (
                 <button
-                  class="icon-button"
-                  aria-label="Delete"
-                  title="Delete"
+                  class="error"
                   onClick={() => confirm('Delete this message?') && store.remove(message)}
                 >
                   <Icon name="trash" />
+                  Delete
                 </button>
-              </>
-            )}
+              )}
+            </Menu>
           </div>
         </div>
         {picking.value && (

@@ -21,6 +21,7 @@ use crate::{
     error::{Error, Result, is_duplicate},
     events::{ServerMsg, To},
     guild::{self, Member},
+    sfu::Command,
 };
 
 const MAX_PEOPLE: usize = 10;
@@ -38,9 +39,8 @@ pub struct People {
 }
 
 impl People {
-    /// Checks that the user can write to all of them.
-    async fn check(self, app: &App, user: &User) -> Result<Vec<ObjectId>> {
-        let known = guild::acquaintances(&app.db, user.id).await?;
+    /// Checks that all of them are among the people that the user can choose from.
+    fn check(self, known: &[Member]) -> Result<Vec<ObjectId>> {
         let mut ids = Vec::new();
         for id in self.people {
             if !known.iter().any(|m| m.id == id) {
@@ -65,7 +65,7 @@ pub async fn open(
     user: User,
     Json(input): Json<People>,
 ) -> Result<Json<Channel>> {
-    let mut members = input.check(&app, &user).await?;
+    let mut members = input.check(&guild::acquaintances(&app.db, user.id).await?)?;
     if members.len() >= MAX_PEOPLE {
         return Err(TOO_MANY);
     }
@@ -86,6 +86,8 @@ pub async fn open(
         } else {
             ChannelKind::Group
         },
+        private: false,
+        topic: String::new(),
         members,
         opened_by: vec![user.id],
         last_message: None,
@@ -138,24 +140,24 @@ pub async fn check_can_write(app: &App, channel: &ChannelDoc) -> Result<()> {
     ))
 }
 
-async fn open_group(app: &App, user: &User, id: &str) -> Result<ChannelDoc> {
-    let channel = open_channel(app, user, parse_id(id)?).await?;
-    if channel.kind != ChannelKind::Group {
-        return Err(Error::Invalid("This is not a group chat"));
-    }
-    Ok(channel)
-}
+const FOR_EVERYONE: Error = Error::Invalid("Everyone in the guild can see this channel");
 
+/// Adds people to a group chat or a private channel.
 pub async fn add_people(
     State(app): State<App>,
     user: User,
     Path(id): Path<String>,
     Json(input): Json<People>,
 ) -> Result<StatusCode> {
-    let channel = open_group(&app, &user, &id).await?;
-    let mut new = input.check(&app, &user).await?;
+    let channel = chat::managed_channel(&app, &user, &id).await?;
+    let known = match channel.guild_id {
+        Some(_) if !channel.private => return Err(FOR_EVERYONE),
+        Some(guild) => guild::others(&app, &user, guild).await?,
+        None => guild::acquaintances(&app.db, user.id).await?,
+    };
+    let mut new = input.check(&known)?;
     new.retain(|id| !channel.members.contains(id));
-    if channel.members.len() + new.len() > MAX_PEOPLE {
+    if channel.guild_id.is_none() && channel.members.len() + new.len() > MAX_PEOPLE {
         return Err(TOO_MANY);
     }
     // The filter keeps two people who add others at the same moment within the limit.
@@ -167,30 +169,50 @@ pub async fn add_people(
         .return_document(ReturnDocument::After)
         .await?
         .ok_or(Error::Conflict("Someone else changed the group. Try again"))?;
+    // A call in there goes on, and shows up for the new people too.
+    app.sfu.send(Command::SetAudience {
+        channel_id: id,
+        to: changed.audience(),
+    });
     chat::show_changed(&app, &changed).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// When the last person leaves, the conversation is deleted.
+/// Takes someone else out of a private channel.
+pub async fn remove_person(
+    State(app): State<App>,
+    user: User,
+    Path((id, person)): Path<(String, String)>,
+) -> Result<StatusCode> {
+    let channel = chat::managed_channel(&app, &user, &id).await?;
+    if !channel.private {
+        return Err(Error::Invalid(
+            "People can only be removed from private channels",
+        ));
+    }
+    let person = parse_id(&person)?;
+    if person == user.id || !channel.members.contains(&person) {
+        return Err(Error::NotFound("That person is not in this channel"));
+    }
+    chat::drop_person(&app, channel._id, person).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Leaves a group chat or a private channel. When the last person does, it is deleted.
 pub async fn leave(
     State(app): State<App>,
     user: User,
     Path(id): Path<String>,
 ) -> Result<StatusCode> {
-    let channel = open_group(&app, &user, &id).await?;
-    let left = channels(&app.db)
-        .find_one_and_update(
-            doc! { "_id": channel._id },
-            doc! { "$pull": { "members": user.id } },
-        )
-        .return_document(ReturnDocument::After)
-        .await?;
-    let message = ServerMsg::ChannelDeleted { channel_id: id };
-    app.bus.send(To::person(user.id), &message);
-    match left {
-        Some(left) if left.members.is_empty() => chat::erase(&app.db, left._id).await?,
-        Some(left) => chat::show_changed(&app, &left).await?,
-        None => {}
+    let channel = open_channel(&app, &user, parse_id(&id)?).await?;
+    match channel.kind {
+        ChannelKind::Direct => return Err(Error::Invalid("This is not a group chat")),
+        ChannelKind::Text | ChannelKind::Voice if !channel.private => return Err(FOR_EVERYONE),
+        _ => {}
+    }
+    let left = chat::drop_person(&app, channel._id, user.id).await?;
+    if left.is_some_and(|left| left.members.is_empty()) {
+        chat::erase(&app.db, channel._id).await?;
     }
     Ok(StatusCode::NO_CONTENT)
 }

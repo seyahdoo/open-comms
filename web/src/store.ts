@@ -50,6 +50,16 @@ export function titleOf(channel: Channel): string {
   return others.map((m) => m.name).join(', ') || 'Only you';
 }
 
+/** Whether we may change a channel and who is in it. The server checks it again. */
+export function manages(channel: Channel): boolean {
+  if (channel.kind === 'group') return true;
+  const home = guilds.value.find((g) => g.id === channel.guild_id);
+  if (!home) return false;
+  if (roleIn(home, me.value?.id) !== 'member') return true;
+  // Once no admin is left in a private channel, those who are have to do it.
+  return channel.private && channel.members.every((m) => roleIn(home, m.id) === 'member');
+}
+
 export function roleIn(guild: Guild, member: string | undefined): Role {
   if (guild.owner_id === member) return 'owner';
   return guild.admin_ids.includes(member ?? '') ? 'admin' : 'member';
@@ -67,6 +77,10 @@ export const unread = signal<ReadonlySet<string>>(new Set());
 /** Top-level messages of the selected channel, oldest first. */
 export const messages = signal<Message[]>([]);
 export const hasMore = signal(false);
+/** Whether there are newer messages than the loaded ones, after going back to an old one. */
+export const hasNewer = signal(false);
+/** A message to scroll to and point out. */
+export const target = signal<string | null>(null);
 export const loading = signal(false);
 /** Reply trees that have been opened, as flat lists by top-level message id. */
 export const threads = signal<ReadonlyMap<string, Message[]>>(new Map());
@@ -165,19 +179,47 @@ function signedOut() {
 /** Where to continue the next time that this guild is opened, or the conversations. */
 const lastChannel = (guild: string | null) => `channel:${guild ?? 'direct'}`;
 
-/** Opens a channel, in whichever guild it is, or a conversation. */
-export async function select(id: string, keepMenu = false) {
+function clearMessages() {
+  messages.value = [];
+  hasMore.value = false;
+  hasNewer.value = false;
+  threads.value = new Map();
+}
+
+/**
+ * Opens a channel, in whichever guild it is, or a conversation. It starts at the newest
+ * message, or at the top-level message with the id `at`.
+ */
+export async function select(id: string, keepMenu = false, at?: string) {
   batch(() => {
     if (!keepMenu) menuOpen.value = false;
     selectedId.value = id;
     if (selected.value) inDirect.value = selected.value.guild_id === null;
-    messages.value = [];
-    hasMore.value = false;
-    threads.value = new Map();
+    if (!at) target.value = null;
+    clearMessages();
   });
   localStorage.setItem('channel', id);
   if (selected.value) localStorage.setItem(lastChannel(selected.value.guild_id), id);
   markRead();
+  await loadMessages(at);
+}
+
+/** Opens the channel of a message and points it out there. */
+export async function show(message: Pick<Message, 'id' | 'channel_id' | 'root_id'>) {
+  const root = message.root_id ?? message.id;
+  target.value = message.id;
+  if (message.channel_id === selectedId.value && messages.value.some((m) => m.id === root)) {
+    menuOpen.value = false;
+  } else {
+    await select(message.channel_id, false, root);
+  }
+  if (message.root_id) await openThread(root);
+}
+
+/** Goes from old messages back to the newest ones. */
+export async function showNewest() {
+  target.value = null;
+  clearMessages();
   await loadMessages();
 }
 
@@ -199,9 +241,7 @@ function showNoConversation() {
   batch(() => {
     inDirect.value = true;
     selectedId.value = null;
-    messages.value = [];
-    hasMore.value = false;
-    threads.value = new Map();
+    clearMessages();
   });
 }
 
@@ -234,7 +274,7 @@ async function tellRead(id: string) {
   await new Promise((done) => setTimeout(done, 300));
   justRead.delete(id);
   // If this fails it shows up as unread next time, which is only a nuisance.
-  if (me.value) await api.markRead(id).catch(() => {});
+  if (channels.value.some((c) => c.id === id)) await api.markRead(id).catch(() => {});
 }
 
 async function selectOneOf(list: Channel[], preferred: string | null) {
@@ -309,18 +349,20 @@ function dropChannels(gone: ReadonlySet<string>) {
   void selectOneOf(nearby.length ? nearby : channels.value, null);
 }
 
-async function loadMessages() {
+async function loadMessages(at?: string) {
   const channel = selected.value;
   if (!channel || channel.kind === 'voice') return;
   loading.value = true;
   await attempt(async () => {
-    const page = await api.messages(channel.id);
+    const page = await api.messages(channel.id, at ? 'around' : undefined, at);
     if (selectedId.value !== channel.id) return;
     const last = page.messages.at(-1)?.id ?? '';
     batch(() => {
       // Keep what arrived over the socket while the page was loading.
-      messages.value = [...page.messages, ...messages.value.filter((m) => m.id > last)];
+      const since = page.has_newer ? [] : messages.value.filter((m) => m.id > last);
+      messages.value = [...page.messages, ...since];
       hasMore.value = page.has_more;
+      hasNewer.value = page.has_newer;
     });
   });
   if (selectedId.value === channel.id) loading.value = false;
@@ -332,11 +374,27 @@ export async function loadOlder() {
   if (!channel || !first || loading.value) return;
   loading.value = true;
   await attempt(async () => {
-    const page = await api.messages(channel, first.id);
+    const page = await api.messages(channel, 'before', first.id);
     if (selectedId.value !== channel) return;
     batch(() => {
       messages.value = [...page.messages, ...messages.value];
       hasMore.value = page.has_more;
+    });
+  });
+  if (selectedId.value === channel) loading.value = false;
+}
+
+export async function loadNewer() {
+  const channel = selectedId.value;
+  const last = messages.value.at(-1);
+  if (!channel || !last || loading.value) return;
+  loading.value = true;
+  await attempt(async () => {
+    const page = await api.messages(channel, 'after', last.id);
+    if (selectedId.value !== channel) return;
+    batch(() => {
+      messages.value = merge(messages.value, page.messages);
+      hasNewer.value = page.has_newer;
     });
   });
   if (selectedId.value === channel) loading.value = false;
@@ -359,7 +417,7 @@ export async function post(channel: string, body: string, parent?: Message): Pro
   return attempt(async () => {
     const message = await api.post(channel, body, parent?.id);
     const root = message.root_id;
-    if (!root) return addMessage(message);
+    if (!root) return hasNewer.value ? showNewest() : addMessage(message);
     // Show a reply right away, together with the rest of its thread.
     if (threads.value.has(root)) addReply(root, message);
     else await openThread(root);
@@ -374,6 +432,10 @@ export async function remove(message: Message) {
   await attempt(() => api.remove(message.id));
 }
 
+export async function togglePin(message: Message) {
+  await attempt(() => api.pin(message.id, !message.pinned));
+}
+
 export async function toggleReaction(message: Message, emoji: string) {
   const mine = message.reactions.some(
     (r) => r.emoji === emoji && r.user_ids.includes(me.value?.id ?? ''),
@@ -385,9 +447,10 @@ export async function createChannel(
   guild: string,
   name: string,
   kind: 'text' | 'voice',
+  closed: boolean,
 ): Promise<boolean> {
   return attempt(async () => {
-    const channel = await api.createChannel(guild, name, kind);
+    const channel = await api.createChannel(guild, name, kind, closed);
     addChannel(channel);
     await select(channel.id);
   });
@@ -401,7 +464,9 @@ function addChannel(channel: Channel) {
 }
 
 function addMessage(message: Message) {
-  if (message.channel_id === selectedId.value) messages.value = merge(messages.value, [message]);
+  // Between old messages and a new one there would be a gap.
+  if (message.channel_id !== selectedId.value || hasNewer.value) return;
+  messages.value = merge(messages.value, [message]);
 }
 
 function addReply(root: string, reply: Message) {
@@ -551,7 +616,7 @@ async function resync() {
   if (call && !channels.value.some((c) => c.id === call)) voice.leave();
   if (selected.value) {
     markRead();
-    await loadMessages();
+    if (!hasNewer.value) await loadMessages();
     await Promise.all([...threads.value.keys()].map(openThread));
   } else if (!inDirect.value) {
     await selectOneOf(channels.value, localStorage.getItem('channel'));

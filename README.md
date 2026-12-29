@@ -39,13 +39,20 @@ the guild above the channels to see its members or leave it, and to manage it.
 | --- | --- | --- | --- |
 | Read, write, talk, share the screen | yes | yes | yes |
 | Invite people | if allowed in the guild's settings | yes | yes |
-| Add, rename and delete channels | | yes | yes |
+| Pin messages | yes | yes | yes |
+| Add, change and delete channels | | yes | yes |
 | Rename the guild, cancel open invites | | yes | yes |
 | Remove people | | only members | yes |
 | Appoint admins, hand the guild over | | | yes |
 
 Whoever creates a guild owns it. Removing someone also cancels the invites they made. Deleting a channel
 deletes its messages for good.
+
+A channel can be private, which is chosen when it is added. Then only the people in it can see it or know
+that it exists; that also goes for the owner and admins of the guild. It starts with whoever added it.
+The owner and admins who are in it can add and remove people, and once none of them is in it any more,
+everyone in it can. New people can read what was written before. When the last person leaves, it is
+deleted.
 
 A new server starts with one guild, "Open Comms", which is also where invites from the command line lead.
 On a server from before there were guilds, it holds all channels and everybody who had an account.
@@ -176,6 +183,7 @@ docker compose -p open-comms-test down -v
 | `server/src/sfu.rs` | The voice and screen-share relay |
 | `web/src/store.ts` | Client state and actions |
 | `web/src/guilds.tsx` | The list of guilds, their settings and invites |
+| `web/src/channel.tsx` | The settings, members and pinned messages of a channel |
 | `web/src/direct.tsx` | Direct messages and group chats |
 | `web/src/device.ts` | Installing the app, and turning on notifications |
 | `web/public/sw.js` | Shows the notifications, also while the app is closed |

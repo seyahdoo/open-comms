@@ -2,7 +2,7 @@
 
 import { useSignal } from '@preact/signals';
 import { useRef } from 'preact/hooks';
-import { api, type Channel, type User } from './api';
+import { api, type User } from './api';
 import { Avatar } from './app';
 import { Icon } from './icons';
 import * as store from './store';
@@ -82,6 +82,8 @@ interface PeopleDialogProps {
   title: string;
   /** What the button that confirms the choice says. */
   action: string;
+  /** Only offers people from this guild. */
+  guild?: string | null;
   /** People who are not offered. */
   without?: string[];
   button: (open: () => void) => preact.JSX.Element;
@@ -89,7 +91,8 @@ interface PeopleDialogProps {
 }
 
 /** Lets someone choose people from their guilds. */
-export function PeopleDialog({ title, action, without, button, onChoose }: PeopleDialogProps) {
+export function PeopleDialog(props: PeopleDialogProps) {
+  const { title, action, guild, button, onChoose } = props;
   const dialog = useRef<HTMLDialogElement>(null);
   const people = useSignal<User[] | null>(null);
   const chosen = useSignal<ReadonlySet<string>>(new Set());
@@ -112,7 +115,9 @@ export function PeopleDialog({ title, action, without, button, onChoose }: Peopl
     filter.value = '';
     dialog.current?.showModal();
     void run(async () => {
-      people.value = (await api.people()).filter((p) => !without?.includes(p.id));
+      const without = [store.me.value?.id, ...(props.without ?? [])];
+      const all = await (guild ? api.members(guild) : api.people());
+      people.value = all.filter((p) => !without.includes(p.id));
     });
   }
 
@@ -154,7 +159,13 @@ export function PeopleDialog({ title, action, without, button, onChoose }: Peopl
               </label>
             ))}
             {people.value && !shown.length && (
-              <small>{people.value.length ? 'No match' : 'Nobody else is in your guilds yet'}</small>
+              <small>
+                {people.value.length
+                  ? 'No match'
+                  : props.without
+                    ? 'Everybody is here already'
+                    : 'Nobody else is in your guilds yet'}
+              </small>
             )}
           </div>
           {error.value && (
@@ -169,104 +180,6 @@ export function PeopleDialog({ title, action, without, button, onChoose }: Peopl
             Cancel
           </button>
         </form>
-      </dialog>
-    </>
-  );
-}
-
-/** The people in a group chat, its name, and leaving it. */
-export function GroupSettings({ channel }: { channel: Channel }) {
-  const dialog = useRef<HTMLDialogElement>(null);
-  const error = useSignal('');
-
-  async function rename(e: SubmitEvent) {
-    e.preventDefault();
-    const name = String(new FormData(e.currentTarget as HTMLFormElement).get('name'));
-    error.value = '';
-    try {
-      await api.renameChannel(channel.id, name);
-    } catch (e) {
-      error.value = (e as Error).message;
-    }
-  }
-
-  function leave() {
-    const warning =
-      channel.members.length === 1
-        ? 'You are the only one here. If you leave, all messages are deleted. Leave?'
-        : 'Leave this group chat? You can only come back when someone adds you.';
-    if (!confirm(warning)) return;
-    dialog.current?.close();
-    void store.leaveChat(channel.id);
-  }
-
-  return (
-    <>
-      <button
-        class="icon-button"
-        aria-label="Group settings"
-        title="Group settings"
-        onClick={() => {
-          error.value = '';
-          dialog.current?.showModal();
-        }}
-      >
-        <Icon name="edit" />
-      </button>
-      <dialog ref={dialog} aria-label="Group settings">
-        <div class="forms guild-settings">
-          <form onSubmit={rename}>
-            <h1>Group chat</h1>
-            <label>
-              Name
-              <input
-                name="name"
-                autocomplete="off"
-                maxLength={40}
-                key={channel.name}
-                defaultValue={channel.name}
-                required
-              />
-            </label>
-            <button class="primary">Rename</button>
-          </form>
-          <section>
-            <h2>Members ({channel.members.length})</h2>
-            <ul class="members">
-              {channel.members.map((m) => (
-                <li key={m.id}>
-                  <Avatar name={m.name} />
-                  <span class="name">{m.name}</span>
-                </li>
-              ))}
-            </ul>
-            <PeopleDialog
-              title="Add people"
-              action="Add"
-              without={channel.members.map((m) => m.id)}
-              onChoose={(people) => api.addPeople(channel.id, people)}
-              button={(open) => (
-                <button class="link" onClick={open}>
-                  Add people
-                </button>
-              )}
-            />
-            <small>They can read everything written here so far.</small>
-          </section>
-          {error.value && (
-            <p class="error" role="alert">
-              {error.value}
-            </p>
-          )}
-          <div class="dialog-end">
-            <button class="link error" onClick={leave}>
-              Leave
-            </button>
-            <button class="link" onClick={() => dialog.current?.close()}>
-              Close
-            </button>
-          </div>
-        </div>
       </dialog>
     </>
   );

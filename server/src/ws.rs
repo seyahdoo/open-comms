@@ -72,7 +72,7 @@ async fn run(app: App, user: User, socket: WebSocket) {
     };
     let hello = ServerMsg::Hello {
         session,
-        voice: app.sfu.rooms(&guilds),
+        voice: app.sfu.rooms(user.id, &guilds),
     };
     if sink.send(Message::Text(encode(&hello))).await.is_err() {
         return;
@@ -104,7 +104,7 @@ async fn run(app: App, user: User, socket: WebSocket) {
                     if !guilds.contains(&id) {
                         continue;
                     }
-                    let voice = app.sfu.rooms(&[id]);
+                    let voice = app.sfu.rooms(user.id, &[id]);
                     Message::Text(encode(&ServerMsg::GuildJoined { guild, voice }))
                 }
                 Ok(Event::Left { user: who, id }) if who == user.id => {
@@ -165,20 +165,20 @@ async fn handle(
             muted,
             rejoin,
         } => {
-            let Ok(Some((guild_id, channel))) = chat::voice_channel(app, user, &channel_id).await
-            else {
+            let Ok(channel) = chat::voice_channel(app, user, &channel_id).await else {
                 let message = "That voice channel does not exist".to_owned();
                 let _ = direct.send(ServerMsg::VoiceError { message });
                 return;
             };
+            let (guild_id, to) = (channel.guild_id, channel.audience());
             if !rejoin {
                 // Taken before joining, so it holds only the others.
                 let present = app.sfu.participants(&channel_id);
-                let (app, user, id) = (app.clone(), user.clone(), channel_id.clone());
+                let (app, user) = (app.clone(), user.clone());
                 // In the background, so that slow push services do not hold up the call.
                 tokio::spawn(async move {
                     app.push
-                        .voice_joined(&app.db, &user, guild_id, id, &channel, &present)
+                        .voice_joined(&app.db, &user, &channel, &present)
                         .await;
                 });
             }
@@ -186,6 +186,7 @@ async fn handle(
                 session,
                 user: user.clone(),
                 guild_id,
+                to,
                 channel_id,
                 sdp,
                 mids,

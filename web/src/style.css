@@ -393,6 +393,88 @@ dialog h2 {
   margin-left: -8px;
 }
 
+.topic {
+  flex: none;
+  overflow: hidden;
+  padding: 6px 16px;
+  border-bottom: 1px solid var(--line);
+  color: var(--dim);
+  font-size: 14px;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.topic.open {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+.menu {
+  position: relative;
+}
+
+.menu-list {
+  position: absolute;
+  z-index: 1;
+  top: 100%;
+  right: 0;
+  display: grid;
+  width: max-content;
+  min-width: 170px;
+  margin-top: 4px;
+  padding: 6px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--raised);
+  box-shadow: 0 6px 24px #0003;
+}
+
+.menu-list button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  text-align: left;
+}
+
+.menu-list button:hover {
+  background: var(--hover);
+}
+
+dialog.wide {
+  width: min(560px, calc(100% - 32px));
+}
+
+.found {
+  display: grid;
+  gap: 4px;
+  max-height: 60vh;
+  margin: 0 -8px;
+  overflow-y: auto;
+}
+
+.found-message {
+  display: flex;
+  gap: 10px;
+  width: 100%;
+  padding: 8px;
+  border-radius: 8px;
+  text-align: left;
+}
+
+.found-message:hover {
+  background: var(--hover);
+}
+
+.found-message .body {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 6;
+}
+
 .choices {
   display: grid;
   max-height: 280px;
@@ -429,8 +511,22 @@ dialog h2 {
   font-weight: 600;
 }
 
+.add-channel .choice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 2px 4px;
+}
+
+.add-channel input[name='name'] {
+  flex: 1;
+  width: 0;
+}
+
 .add-channel {
   display: flex;
+  flex-wrap: wrap;
   gap: 6px;
   padding: 4px 0 8px;
 }
@@ -576,13 +672,13 @@ dialog h2 {
 
 .content > header h1 {
   overflow: hidden;
+  margin-right: auto;
   font-size: 16px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .offline {
-  margin-left: auto;
   color: var(--danger);
   font-size: 14px;
 }
@@ -610,6 +706,20 @@ dialog h2 {
 
 .older {
   align-self: center;
+}
+
+.newest {
+  align-self: center;
+  margin: 8px;
+}
+
+.message.target > .message-main > .message-own {
+  background: var(--accent-soft);
+}
+
+.pinned .icon {
+  margin-right: 3px;
+  vertical-align: -3px;
 }
 
 .day {
@@ -681,6 +791,11 @@ p.gone {
 
 .message-own:hover .message-actions,
 .message-own:focus-within .message-actions {
+  opacity: 1;
+}
+
+.message-actions:has(.menu.open) {
+  z-index: 1;
   opacity: 1;
 }
 

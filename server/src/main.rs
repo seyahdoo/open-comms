@@ -116,11 +116,16 @@ async fn main() -> anyhow::Result<()> {
         )
         .route(
             "/channels/{id}",
-            patch(chat::rename_channel).delete(chat::delete_channel),
+            patch(chat::update_channel).delete(chat::delete_channel),
         )
         .route("/channels/{id}/read", put(chat::mark_read))
         .route("/channels/{id}/members", post(direct::add_people))
         .route("/channels/{id}/members/me", delete(direct::leave))
+        .route(
+            "/channels/{id}/members/{user}",
+            delete(direct::remove_person),
+        )
+        .route("/channels/{id}/pins", get(chat::list_pins))
         .route("/people", get(direct::list_people))
         .route("/chats", post(direct::open))
         .route(
@@ -132,6 +137,7 @@ async fn main() -> anyhow::Result<()> {
             patch(chat::edit_message).delete(chat::delete_message),
         )
         .route("/messages/{id}/replies", get(chat::list_replies))
+        .route("/messages/{id}/pin", put(chat::pin).delete(chat::unpin))
         .route(
             "/messages/{id}/reactions/{emoji}",
             put(chat::add_reaction).delete(chat::remove_reaction),

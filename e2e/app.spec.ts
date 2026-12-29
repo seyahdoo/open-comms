@@ -100,7 +100,7 @@ async function newUser(browser: Browser, prefix: string) {
   await page.goto(`/#invite=${await newInvite(browser)}`);
   await expect(page.getByRole('button', { name: 'Create account' })).toBeVisible();
   // Only from here on: asking "am I signed in?" before is answered with an expected 401.
-  page.on('console', (m) => m.type() === 'error' && errors.push(m.text()));
+  page.on('console', (m) => m.type() === 'error' && errors.push(`${m.text()} ${m.location().url}`));
   await page.getByLabel('Name').fill(name);
   await page.getByLabel('Password').fill(PASSWORD);
   await page.getByRole('button', { name: 'Create account' }).click();
@@ -127,6 +127,18 @@ async function reply(page: Page, to: string, text: string) {
   await box.fill(text);
   await box.press('Enter');
   await expect(box).toBeHidden();
+}
+
+async function openMenu(page: Page, text: string) {
+  const own = message(page, text).locator('.message-own').first();
+  await own.hover();
+  await own.getByRole('button', { name: 'More', exact: true }).click();
+}
+
+/** Chooses an action from the menu of a message. */
+async function act(page: Page, text: string, action: string) {
+  await openMenu(page, text);
+  await page.locator('.menu-list').getByRole('button', { name: action, exact: true }).click();
 }
 
 /** Sound energy received so far, per incoming audio track. */
@@ -253,11 +265,6 @@ test('messages, nested replies and reactions appear live for others', async ({ b
 test('authors can edit and delete their messages, others cannot', async ({ browser }) => {
   const [ada, bob] = await Promise.all([newUser(browser, 'ada'), newUser(browser, 'bob')]);
   const id = unique();
-  const act = async (page: Page, text: string, action: string) => {
-    const own = message(page, text).locator('.message-own').first();
-    await own.hover();
-    await own.getByRole('button', { name: action }).click();
-  };
   for (const { page } of [ada, bob]) page.on('dialog', (d) => d.accept());
 
   await say(ada.page, `tpyo ${id}`);
@@ -268,7 +275,10 @@ test('authors can edit and delete their messages, others cannot', async ({ brows
   await box.fill(`typo ${id}`);
   await box.press('Enter');
   await expect(message(bob.page, `typo ${id}`)).toContainText('edited');
-  await expect(message(bob.page, `typo ${id}`).getByRole('button', { name: 'Edit' })).toHaveCount(0);
+  await openMenu(bob.page, `typo ${id}`);
+  await expect(bob.page.getByRole('button', { name: 'Pin', exact: true })).toBeVisible();
+  await expect(bob.page.getByRole('button', { name: /^(Edit|Delete)$/ })).toHaveCount(0);
+  await bob.page.keyboard.press('Escape');
 
   // With a reply below it, a deleted message leaves a marker. Without one, it is gone.
   await reply(bob.page, `typo ${id}`, `answer ${id}`);
@@ -365,6 +375,7 @@ test('a guild has its own channels, and people join it by invite', async ({ brow
   await ada.page.getByRole('button', { name: 'Close' }).click();
   await bob.page.goto(link);
   await bob.page.getByRole('dialog').getByRole('button', { name: 'Join' }).click();
+  await expect(bob.page.getByRole('dialog')).toBeHidden();
   await expect(bob.page.getByText(`opening ${id}`)).toBeVisible();
   expect(bob.page.url()).not.toContain('invite');
   await say(bob.page, `answer ${id}`);
@@ -386,9 +397,11 @@ test('a guild has its own channels, and people join it by invite', async ({ brow
   await say(ada.page, `more ${id}`);
   const entry = bob.page.getByRole('button', { name, exact: true });
   await expect(entry).toHaveClass(/unread/);
+  const read = bob.page.waitForResponse(/\/read$/);
   await entry.click();
   await expect(entry).not.toHaveClass(/unread/);
   await expect(bob.page.getByText(`more ${id}`)).toBeVisible();
+  await read;
 
   await ada.page.getByRole('button', { name: `Guild: ${name}` }).click();
   const settings = ada.page.getByRole('dialog', { name: 'Guild' });
@@ -586,7 +599,7 @@ test('the owner and admins manage a guild, others cannot', async ({ browser }) =
   await bob.page.getByRole('button', { name: 'Channel settings' }).click();
   const channel = bob.page.getByRole('dialog', { name: 'Channel settings' });
   await channel.getByLabel('Name').fill(`talk-${id}`);
-  await channel.getByRole('button', { name: 'Rename' }).click();
+  await channel.getByRole('button', { name: 'Save' }).click();
   await expect(cem.page.getByRole('heading', { name: `talk-${id}` })).toBeVisible();
 
   // Deleting a channel ends the call in it.
@@ -753,8 +766,9 @@ test('a group chat can be named, joined by others and left', async ({ browser })
   await bob.page.getByRole('button', { name: 'Group settings' }).click();
   const settings = bob.page.getByRole('dialog', { name: 'Group settings' });
   await settings.getByLabel('Name').fill(`Food ${id}`);
-  await settings.getByRole('button', { name: 'Rename' }).click();
+  await settings.getByRole('button', { name: 'Save' }).click();
   await expect(ada.page.getByRole('heading', { name: `Food ${id}` })).toBeVisible();
+  await bob.page.getByRole('button', { name: 'Group settings' }).click();
   await settings.getByRole('button', { name: 'Add people' }).click();
   const add = bob.page.getByRole('dialog', { name: 'Add people' });
   await expect(add.getByLabel(cem.name)).toHaveCount(0);
@@ -775,6 +789,175 @@ test('a group chat can be named, joined by others and left', async ({ browser })
   expect(chat.members.map((m: any) => m.name).sort()).toEqual([ada.name, cem.name, dan.name].sort());
   expect((await bob.context.request.get(`/api/channels/${chat.id}/messages`)).status()).toBe(404);
   expect([...ada.errors, ...bob.errors, ...cem.errors, ...dan.errors]).toEqual([]);
+});
+
+/** Creates a guild with some people in it, and opens it for all of them. */
+async function newCrew(browser: Browser, ...names: string[]) {
+  const people = await Promise.all(names.map((n) => newUser(browser, n)));
+  const name = `Crew ${unique()}`;
+  const guild = await createGuild(people[0]!, name);
+  for (const person of people) {
+    person.page.on('dialog', (d) => d.accept());
+    if (person === people[0]) continue;
+    const invite = await inviteTo(people[0]!.context, guild);
+    await person.context.request.post('/api/guilds/join', { data: { invite } });
+    await person.page.getByRole('button', { name, exact: true }).click();
+    await expect(person.page.getByRole('button', { name: `Guild: ${name}` })).toBeVisible();
+  }
+  return { people, guild, name };
+}
+
+test('only the people in a private channel know of it', async ({ browser }) => {
+  const { people, guild } = await newCrew(browser, 'ada', 'bob', 'eve');
+  const [ada, bob, eve] = people as [Person, Person, Person];
+  const id = unique();
+  const told: string[] = [];
+  eve.page.on('websocket', (ws) => ws.on('framereceived', (f) => told.push(String(f.payload))));
+  await eve.page.reload();
+  await expect(eve.page.getByRole('button', { name: 'general' })).toBeVisible();
+
+  const add = async (kind: 'text' | 'voice', name: string) => {
+    await ada.page.getByRole('button', { name: `Add ${kind} channel` }).click();
+    await ada.page.getByRole('textbox', { name: 'Channel name' }).fill(name);
+    await ada.page.getByLabel('Private').check();
+    if (process.env.SHOTS) await ada.page.screenshot({ path: `${process.env.SHOTS}/add-private.png` });
+    await ada.page.getByRole('button', { name: 'Add', exact: true }).click();
+    await expect(ada.page.getByRole('heading', { name })).toBeVisible();
+  };
+  const invitePerson = async (name: string) => {
+    await ada.page.getByRole('button', { name: 'Channel settings' }).click();
+    const settings = ada.page.getByRole('dialog', { name: 'Channel settings' });
+    await settings.getByRole('button', { name: 'Add people' }).click();
+    const dialog = ada.page.getByRole('dialog', { name: 'Add people' });
+    await dialog.getByLabel(name).check();
+    await dialog.getByRole('button', { name: 'Add', exact: true }).click();
+    await expect(settings.getByRole('listitem')).toHaveCount(2);
+    if (process.env.SHOTS) await ada.page.screenshot({ path: `${process.env.SHOTS}/private.png` });
+    await settings.getByRole('button', { name: 'Close' }).click();
+  };
+  const plans = `plans-${id}`;
+  await add('text', plans);
+  await say(ada.page, `party ${id}`);
+  await invitePerson(bob.name);
+  await bob.page.getByRole('button', { name: plans }).click();
+  await expect(bob.page.getByText(`party ${id}`)).toBeVisible();
+
+  // Someone who is added while a call is going on sees who is in it.
+  const den = `den-${id}`;
+  await add('voice', den);
+  await joinVoice(ada.page, den);
+  await invitePerson(bob.name);
+  await expect(bob.page.locator('.occupants li')).toHaveText([new RegExp(ada.name)]);
+  await joinVoice(bob.page, den);
+  await expect(ada.page.locator('.people li')).toHaveCount(2);
+  await expectNewSound(ada.page, 1);
+
+  const all = await (await ada.context.request.get('/api/channels')).json();
+  const [text, voice] = [plans, den].map((name) => all.find((c: any) => c.name === name).id);
+  const { messages } = await (await ada.context.request.get(`/api/channels/${text}/messages`)).json();
+  const { request } = eve.context;
+  const [adaId, bobId, eveId] = [await idOf(ada), await idOf(bob), await idOf(eve)];
+  for (const attempt of [
+    request.get(`/api/channels/${text}/messages`),
+    request.get(`/api/channels/${text}/pins`),
+    request.post(`/api/channels/${text}/messages`, { data: { body: 'x' } }),
+    request.get(`/api/messages/${messages[0].id}/replies`),
+    request.put(`/api/messages/${messages[0].id}/pin`),
+    request.patch(`/api/channels/${text}`, { data: { topic: 'x' } }),
+    request.delete(`/api/channels/${text}`),
+    request.post(`/api/channels/${text}/members`, { data: { people: [bobId] } }),
+    request.delete(`/api/channels/${text}/members/${bobId}`),
+    request.delete(`/api/channels/${text}/members/me`),
+  ]) {
+    expect((await attempt).status()).toBe(404);
+  }
+  expect(await (await request.get('/api/channels')).text()).not.toContain(id);
+  // Bob is in it, but does not manage it.
+  const asBob = bob.context.request;
+  expect((await asBob.delete(`/api/channels/${text}/members/${adaId}`)).status()).toBe(403);
+  const eveToo = { data: { people: [eveId] } };
+  expect((await asBob.post(`/api/channels/${text}/members`, eveToo)).status()).toBe(403);
+  expect((await asBob.patch(`/api/channels/${text}`, { data: { topic: 'x' } })).status()).toBe(403);
+  // An admin who is not in it does not see it either, and does not learn of it from the name.
+  const role = { data: { role: 'admin' } };
+  await ada.context.request.put(`/api/guilds/${guild}/members/${eveId}/role`, role);
+  expect((await request.get(`/api/channels/${text}/messages`)).status()).toBe(404);
+  expect((await request.delete(`/api/channels/${text}`)).status()).toBe(404);
+  const same = { data: { guild_id: guild, name: plans, kind: 'text' } };
+  const twin = await request.post('/api/channels', same);
+  expect(twin.status()).toBe(201);
+  await request.delete(`/api/channels/${(await twin.json()).id}`);
+
+  // Whoever is taken out loses it at once, together with the call.
+  await ada.page.getByRole('button', { name: 'Channel settings' }).click();
+  await ada.page.getByRole('button', { name: `Remove ${bob.name}` }).click();
+  await ada.page.getByRole('button', { name: 'Close' }).click();
+  await expect(bob.page.getByRole('button', { name: den })).toHaveCount(0);
+  await expect(bob.page.locator('.voice-status')).toHaveCount(0);
+  await expect(ada.page.locator('.people li')).toHaveCount(1);
+  expect((await ada.context.request.delete(`/api/guilds/${guild}/members/${bobId}`)).status()).toBe(204);
+  expect((await asBob.get(`/api/channels/${text}/messages`)).status()).toBe(404);
+  const invite = await inviteTo(ada.context, guild);
+  await asBob.post('/api/guilds/join', { data: { invite } });
+  expect((await asBob.get(`/api/channels/${text}/messages`)).status()).toBe(404);
+
+  const heard = told.filter((t) => !t.includes(`"name":"${plans}","kind":"text","private":false`));
+  expect(heard.join()).toContain('hello');
+  for (const secret of [text, voice, `party ${id}`, den]) expect(heard.join()).not.toContain(secret);
+  expect([...ada.errors, ...bob.errors, ...eve.errors]).toEqual([]);
+});
+
+test('topics and pinned messages are there for everyone, and lead back in time', async ({ browser }) => {
+  const { people } = await newCrew(browser, 'ada', 'bob');
+  const [ada, bob] = people as [Person, Person];
+  const id = unique();
+  await ada.page.getByRole('button', { name: 'Channel settings' }).click();
+  const settings = ada.page.getByRole('dialog', { name: 'Channel settings' });
+  await settings.getByLabel('Topic').fill(`All about ${id}`);
+  await settings.getByRole('button', { name: 'Save' }).click();
+  await expect(bob.page.getByRole('button', { name: `Topic: All about ${id}` })).toBeVisible();
+
+  await say(ada.page, `rules ${id}`);
+  await reply(bob.page, `rules ${id}`, `detail ${id}`);
+  const channel = (await (await ada.context.request.get('/api/channels')).json()).find(
+    (c: any) => c.topic === `All about ${id}`,
+  ).id;
+  await act(bob.page, `rules ${id}`, 'Pin');
+  await expect(message(ada.page, `rules ${id}`)).toContainText('pinned');
+  await act(bob.page, `detail ${id}`, 'Pin');
+  for (let i = 1; i <= 130; i++) {
+    await ada.context.request.post(`/api/channels/${channel}/messages`, { data: { body: `line ${i}` } });
+  }
+  await bob.page.reload();
+  await expect(bob.page.getByText('line 130', { exact: true })).toBeInViewport();
+
+  // From the list to the message, which is a reply far back in time.
+  await bob.page.getByRole('button', { name: 'Pinned messages' }).click();
+  const pins = bob.page.getByRole('dialog', { name: 'Pinned messages' });
+  await expect(pins.getByRole('listitem')).toHaveCount(2);
+  if (process.env.SHOTS) await bob.page.screenshot({ path: `${process.env.SHOTS}/pins.png` });
+  await pins.getByRole('button', { name: `detail ${id}` }).click();
+  await expect(message(bob.page, `detail ${id}`)).toBeInViewport();
+  await expect(bob.page.getByText('line 25', { exact: true })).toBeAttached();
+  await expect(bob.page.getByText('line 26', { exact: true })).toHaveCount(0);
+  if (process.env.SHOTS) await bob.page.screenshot({ path: `${process.env.SHOTS}/jumped.png` });
+
+  // New messages wait at the end, and reading on works as well.
+  await say(ada.page, `meanwhile ${id}`);
+  await bob.page.getByRole('button', { name: 'Load newer messages' }).click();
+  await expect(bob.page.getByText('line 75', { exact: true })).toBeAttached();
+  await expect(bob.page.getByText(`meanwhile ${id}`)).toHaveCount(0);
+  await bob.page.getByRole('button', { name: 'Jump to the newest messages' }).click();
+  await expect(bob.page.getByText(`meanwhile ${id}`)).toBeInViewport();
+  await expect(bob.page.getByRole('button', { name: 'Load newer messages' })).toHaveCount(0);
+
+  // Deleted messages are not pinned any more.
+  await ada.page.getByRole('button', { name: 'Pinned messages' }).click();
+  await ada.page.getByRole('button', { name: `rules ${id}` }).last().click();
+  await act(ada.page, `rules ${id}`, 'Delete');
+  const left = await (await bob.context.request.get(`/api/channels/${channel}/pins`)).json();
+  expect(left.map((m: any) => m.body)).toEqual([`detail ${id}`]);
+  expect([...ada.errors, ...bob.errors]).toEqual([]);
 });
 
 test('markup in messages is shown as text', async ({ browser }) => {

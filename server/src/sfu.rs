@@ -46,14 +46,16 @@ const SPEAKING_HOLD: Duration = Duration::from_millis(500);
 type Session = u64;
 type Sources = Vec<(Mid, Source)>;
 type Out = mpsc::UnboundedSender<ServerMsg>;
-/// Who is in which voice channel, with the guild of the channel.
-type Rooms = Arc<RwLock<HashMap<String, (ObjectId, Vec<Participant>)>>>;
+/// Who is in which voice channel, and who can see that.
+type Rooms = Arc<RwLock<HashMap<String, (To, Vec<Participant>)>>>;
 
 pub enum Command {
     Join {
         session: Session,
         user: User,
-        guild_id: ObjectId,
+        guild_id: Option<ObjectId>,
+        /// Everyone who can see the channel.
+        to: To,
         channel_id: String,
         sdp: String,
         mids: PublishMids,
@@ -78,6 +80,11 @@ pub enum Command {
         session: Session,
         guild_id: ObjectId,
     },
+    /// Other people can see a private channel now. Those who no longer can leave the call.
+    SetAudience {
+        channel_id: String,
+        to: To,
+    },
     /// Ends the call in a voice channel.
     Close {
         channel_id: String,
@@ -97,12 +104,12 @@ impl SfuHandle {
         }
     }
 
-    /// Who is in which voice channel of these guilds right now.
-    pub fn rooms(&self, guilds: &[ObjectId]) -> Vec<VoiceRoom> {
+    /// Who is in which voice channel right now, as far as this user can see it.
+    pub fn rooms(&self, user: ObjectId, guilds: &[ObjectId]) -> Vec<VoiceRoom> {
         let rooms = self.rooms.read().expect("rooms lock");
         rooms
             .iter()
-            .filter(|(_, (guild, _))| guilds.contains(guild))
+            .filter(|(_, (to, _))| to.includes(user, guilds))
             .map(|(channel_id, (_, participants))| VoiceRoom {
                 channel_id: channel_id.clone(),
                 participants: participants.clone(),
@@ -158,7 +165,8 @@ enum Side {
 
 struct Peer {
     user: User,
-    guild_id: ObjectId,
+    guild_id: Option<ObjectId>,
+    to: To,
     channel_id: String,
     muted: bool,
     sharing: bool,
@@ -344,7 +352,7 @@ impl Sfu {
                     session,
                     speaking: false,
                 };
-                self.bus.send(To::Guild(peer.guild_id), &message);
+                self.bus.send(peer.to.clone(), &message);
             }
         }
         for session in lost {
@@ -399,7 +407,7 @@ impl Sfu {
                             session: from,
                             speaking: true,
                         };
-                        self.bus.send(To::Guild(peer.guild_id), &message);
+                        self.bus.send(peer.to.clone(), &message);
                     }
                 }
             }
@@ -475,6 +483,7 @@ impl Sfu {
                 session,
                 user,
                 guild_id,
+                to,
                 channel_id,
                 sdp,
                 mids,
@@ -489,6 +498,7 @@ impl Sfu {
                         let peer = Peer {
                             user,
                             guild_id,
+                            to: to.clone(),
                             channel_id: channel_id.clone(),
                             muted,
                             sharing: false,
@@ -503,7 +513,7 @@ impl Sfu {
                         };
                         self.peers.insert(session, peer);
                         info!(session, name, "joined voice");
-                        self.room_changed(guild_id, &channel_id);
+                        self.room_changed(to, &channel_id);
                     }
                     Err(e) => {
                         warn!(session, name, "cannot join voice: {e:#}");
@@ -527,10 +537,30 @@ impl Sfu {
                 };
                 peer.muted = muted;
                 peer.sharing = sharing;
-                let (guild_id, channel_id) = (peer.guild_id, peer.channel_id.clone());
-                self.room_changed(guild_id, &channel_id);
+                let (to, channel_id) = (peer.to.clone(), peer.channel_id.clone());
+                self.room_changed(to, &channel_id);
             }
             Command::Leave { session } => self.leave(session),
+            Command::SetAudience { channel_id, to } => {
+                let mut out = Vec::new();
+                let mut occupied = false;
+                for (&session, peer) in &mut self.peers {
+                    if peer.channel_id != channel_id {
+                        continue;
+                    }
+                    occupied = true;
+                    peer.to = to.clone();
+                    if !to.includes(peer.user.id, peer.guild_id.as_slice()) {
+                        out.push(session);
+                    }
+                }
+                for session in out {
+                    self.leave(session);
+                }
+                if occupied {
+                    self.room_changed(to, &channel_id);
+                }
+            }
             Command::Close { channel_id } => {
                 let peers = self.peers.iter();
                 let present: Vec<Session> = peers
@@ -543,7 +573,7 @@ impl Sfu {
             }
             Command::LeaveGuild { session, guild_id } => {
                 let peer = self.peers.get(&session);
-                if peer.is_some_and(|peer| peer.guild_id == guild_id) {
+                if peer.is_some_and(|peer| peer.guild_id == Some(guild_id)) {
                     self.leave(session);
                 }
             }
@@ -621,7 +651,7 @@ impl Sfu {
                     );
                 }
             }
-            self.room_changed(peer.guild_id, &peer.channel_id);
+            self.room_changed(peer.to, &peer.channel_id);
         }
     }
 
@@ -635,7 +665,7 @@ impl Sfu {
     }
 
     /// Publishes who is in a channel and updates what everyone there receives.
-    fn room_changed(&mut self, guild_id: ObjectId, channel_id: &str) {
+    fn room_changed(&mut self, to: To, channel_id: &str) {
         let mut members: Vec<Session> = self
             .peers
             .iter()
@@ -661,14 +691,14 @@ impl Sfu {
             if participants.is_empty() {
                 rooms.remove(channel_id);
             } else {
-                rooms.insert(channel_id.to_owned(), (guild_id, participants.clone()));
+                rooms.insert(channel_id.to_owned(), (to.clone(), participants.clone()));
             }
         }
         let message = ServerMsg::VoiceState(VoiceRoom {
             channel_id: channel_id.to_owned(),
             participants,
         });
-        self.bus.send(To::Guild(guild_id), &message);
+        self.bus.send(to, &message);
         for session in members {
             self.sync(session);
         }

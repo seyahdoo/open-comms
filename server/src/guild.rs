@@ -246,6 +246,19 @@ pub async fn open_as_admin(app: &App, user: &User, id: &str) -> Result<ObjectId>
     Ok(open_as(app, user, id, Role::Admin).await?._id)
 }
 
+/// Whether one of these people manages the guild.
+pub async fn has_admin(db: &Database, id: ObjectId, people: &[ObjectId]) -> Result<bool> {
+    let guild = find(db, id).await?;
+    Ok(people.iter().any(|p| guild.role_of(*p) >= Role::Admin))
+}
+
+/// Everyone else in a guild that the user is in.
+pub async fn others(app: &App, user: &User, id: ObjectId) -> Result<Vec<Member>> {
+    let guild = open_as(app, user, &id.to_hex(), Role::Member).await?;
+    let all = members(&app.db, guild._id).await?.into_iter();
+    Ok(all.filter(|m| m._id != user.id).map(Member::from).collect())
+}
+
 /// The name of a guild and the ids of everyone in it, for notifications.
 pub async fn audience(
     db: &Database,
@@ -479,6 +492,7 @@ async fn drop_member(app: &App, guild: &GuildDoc, member: ObjectId) -> Result<()
         .update_one(doc! { "_id": member }, doc! { "$pull": { "guilds": id } })
         .await?;
     app.bus.publish(Event::Left { user: member, id });
+    chat::drop_from_guild(app, id, member).await?;
     // They are an ordinary member if they ever come back.
     if guild.admins.contains(&member) {
         change(

@@ -36,6 +36,8 @@ use crate::{
 const PAGE: usize = 50;
 const MAX_REPLIES: i64 = 1000;
 const MAX_BODY: usize = 4000;
+const MAX_TOPIC: usize = 250;
+const MAX_PINS: u64 = 100;
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -58,9 +60,15 @@ pub struct ChannelDoc {
     /// Unique per guild and kind.
     pub name_key: String,
     pub kind: ChannelKind,
-    /// Who is in a conversation.
+    /// Whether only `members` can see this channel, out of the people in its guild.
+    #[serde(default)]
+    pub private: bool,
+    /// Who is in a conversation or a private channel.
     #[serde(default)]
     pub members: Vec<ObjectId>,
+    /// What the channel is about.
+    #[serde(default)]
+    pub topic: String,
     /// Who has a direct conversation in their list while there are no messages in it.
     #[serde(default)]
     pub opened_by: Vec<ObjectId>,
@@ -74,8 +82,8 @@ impl ChannelDoc {
     /// Everyone who can see the channel.
     pub fn audience(&self) -> To {
         match self.guild_id {
-            Some(guild) => To::Guild(guild),
-            None => To::People(self.members.as_slice().into()),
+            Some(guild) if !self.private => To::Guild(guild),
+            _ => To::People(self.members.as_slice().into()),
         }
     }
 }
@@ -111,6 +119,9 @@ struct MessageDoc {
     reply_count: i64,
     /// Emoji to the ids of the users who reacted with it.
     reactions: Document,
+    /// Since when it has been pinned to its channel.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pinned_at: Option<DateTime>,
 }
 
 #[derive(Clone, Serialize)]
@@ -119,8 +130,10 @@ pub struct Channel {
     guild_id: Option<String>,
     name: String,
     kind: ChannelKind,
-    /// Only for conversations.
+    private: bool,
+    /// Only for conversations and private channels.
     members: Vec<Member>,
+    topic: String,
 }
 
 /// A channel as one person sees it.
@@ -147,6 +160,7 @@ pub struct Message {
     deleted: bool,
     reply_count: i64,
     reactions: Vec<Reaction>,
+    pinned: bool,
 }
 
 #[derive(Clone, Serialize)]
@@ -174,6 +188,8 @@ impl Channel {
                     Some(Member { id, name })
                 })
                 .collect(),
+            private: doc.private,
+            topic: doc.topic.clone(),
         }
     }
 }
@@ -193,6 +209,7 @@ impl From<MessageDoc> for Message {
             deleted: m.deleted,
             reply_count: m.reply_count,
             reactions: reactions(&m.reactions),
+            pinned: m.pinned_at.is_some(),
         }
     }
 }
@@ -263,6 +280,7 @@ pub async fn prepare(db: &Database, original: ObjectId) -> mongodb::error::Resul
     for keys in [
         doc! { "channel_id": 1, "root_id": 1, "_id": -1 },
         doc! { "root_id": 1, "_id": 1 },
+        doc! { "channel_id": 1, "pinned_at": 1 },
     ] {
         messages(db)
             .create_index(IndexModel::builder().keys(keys).build())
@@ -294,7 +312,9 @@ fn new_channel(guild_id: ObjectId, name: &str, kind: ChannelKind) -> ChannelDoc 
         name: name.to_owned(),
         name_key: name.to_lowercase(),
         kind,
+        private: false,
         members: Vec::new(),
+        topic: String::new(),
         opened_by: Vec::new(),
         last_message: None,
         created_at: DateTime::now(),
@@ -308,11 +328,12 @@ pub async fn open_channel(app: &App, user: &User, id: ObjectId) -> Result<Channe
         .find_one(doc! { "_id": id })
         .await?
         .ok_or_else(missing)?;
-    let allowed = match channel.guild_id {
+    let in_guild = match channel.guild_id {
         Some(guild) => guild::is_member(&app.db, user.id, guild).await?,
-        None => channel.members.contains(&user.id),
+        None => true,
     };
-    if !allowed {
+    let guild_only = channel.guild_id.is_some() && !channel.private;
+    if !in_guild || !(guild_only || channel.members.contains(&user.id)) {
         return Err(missing());
     }
     Ok(channel)
@@ -331,20 +352,38 @@ async fn channel_of(app: &App, user: &User, message: ObjectId) -> Result<Channel
     }
 }
 
-/// The guild and the name of a voice channel, if the user can use one with this id.
-pub async fn voice_channel(app: &App, user: &User, id: &str) -> Result<Option<(ObjectId, String)>> {
+/// Finds a voice channel, provided the user can see it.
+pub async fn voice_channel(app: &App, user: &User, id: &str) -> Result<ChannelDoc> {
     let channel = open_channel(app, user, parse_id(id)?).await?;
-    let guild = channel
-        .guild_id
-        .filter(|_| channel.kind == ChannelKind::Voice);
-    Ok(guild.map(|guild| (guild, channel.name)))
+    if channel.kind != ChannelKind::Voice {
+        return Err(Error::Invalid("This is not a voice channel"));
+    }
+    Ok(channel)
+}
+
+/// Where something in a channel happened, for the title of a notification, and who can see it.
+pub async fn reach(
+    db: &Database,
+    channel: &ChannelDoc,
+) -> mongodb::error::Result<(String, HashSet<ObjectId>)> {
+    let Some(guild) = channel.guild_id else {
+        return direct::audience(db, channel).await;
+    };
+    let (guild, mut people) = guild::audience(db, guild).await?;
+    if channel.private {
+        people.retain(|id| channel.members.contains(id));
+    }
+    Ok((format!(" · {guild}"), people))
 }
 
 /// The channels of all guilds that the user is in, and their conversations.
 pub async fn list_channels(State(app): State<App>, user: User) -> Result<Json<Vec<OwnChannel>>> {
     let guilds = guild::of_user(&app.db, user.id).await?;
     let mut all: Vec<ChannelDoc> = channels(&app.db)
-        .find(doc! { "$or": [{ "guild_id": { "$in": guilds } }, { "members": user.id }] })
+        .find(doc! { "$or": [
+            { "guild_id": { "$in": guilds }, "private": { "$ne": true } },
+            { "members": user.id },
+        ] })
         .sort(doc! { "_id": 1 })
         .await?
         .try_collect()
@@ -412,6 +451,9 @@ pub struct NewChannel {
     guild_id: String,
     name: String,
     kind: ChannelKind,
+    /// Whether only the people who are added to it can see it. Starts with whoever makes it.
+    #[serde(default)]
+    private: bool,
 }
 
 pub async fn create_channel(
@@ -423,7 +465,12 @@ pub async fn create_channel(
     if !matches!(input.kind, ChannelKind::Text | ChannelKind::Voice) {
         return Err(Error::Invalid("Guilds have text and voice channels"));
     }
-    let channel = new_channel(guild_id, valid_name(&input.name)?, input.kind);
+    let mut channel = new_channel(guild_id, valid_name(&input.name)?, input.kind);
+    if input.private {
+        channel.private = true;
+        channel.members = vec![user.id];
+        channel.name_key = private_key(channel._id);
+    }
     let added = channels(&app.db).insert_one(&channel).await;
     added.map_err(name_taken)?;
     let to = channel.audience();
@@ -433,6 +480,11 @@ pub async fn create_channel(
     };
     app.bus.send(to, &message);
     Ok((StatusCode::CREATED, Json(channel)))
+}
+
+/// Private channels may have the same name as others. An error would give away that they exist.
+fn private_key(id: ObjectId) -> String {
+    format!("private {}", id.to_hex())
 }
 
 fn valid_name(name: &str) -> Result<&str> {
@@ -452,9 +504,12 @@ fn name_taken(e: mongodb::error::Error) -> Error {
 }
 
 /// Finds a channel, provided the user may manage it.
-async fn managed_channel(app: &App, user: &User, id: &str) -> Result<ChannelDoc> {
+pub async fn managed_channel(app: &App, user: &User, id: &str) -> Result<ChannelDoc> {
     let channel = open_channel(app, user, parse_id(id)?).await?;
     match (channel.guild_id, channel.kind) {
+        // Once no admin is left in a private channel, those who are have to do it.
+        (Some(guild), _)
+            if channel.private && !guild::has_admin(&app.db, guild, &channel.members).await? => {}
         (Some(guild), _) => {
             guild::open_as_admin(app, user, &guild.to_hex()).await?;
         }
@@ -466,29 +521,47 @@ async fn managed_channel(app: &App, user: &User, id: &str) -> Result<ChannelDoc>
 }
 
 #[derive(Deserialize)]
-pub struct Rename {
-    name: String,
+pub struct ChannelSettings {
+    name: Option<String>,
+    topic: Option<String>,
 }
 
-pub async fn rename_channel(
+pub async fn update_channel(
     State(app): State<App>,
     user: User,
     Path(id): Path<String>,
-    Json(input): Json<Rename>,
+    Json(input): Json<ChannelSettings>,
 ) -> Result<StatusCode> {
-    let mut channel = managed_channel(&app, &user, &id).await?;
-    let name = valid_name(&input.name)?;
-    let mut change = doc! { "name": name };
-    // Conversations may have the same name as others.
-    if channel.guild_id.is_some() {
-        change.insert("name_key", name.to_lowercase());
+    let channel = managed_channel(&app, &user, &id).await?;
+    let mut change = Document::new();
+    if let Some(name) = &input.name {
+        let name = valid_name(name)?;
+        change.insert("name", name);
+        // Conversations and private channels may have the same name as others.
+        if channel.guild_id.is_some() && !channel.private {
+            change.insert("name_key", name.to_lowercase());
+        }
     }
-    channels(&app.db)
-        .update_one(doc! { "_id": channel._id }, doc! { "$set": change })
+    if let Some(topic) = &input.topic {
+        let topic = topic.trim();
+        if topic.chars().count() > MAX_TOPIC || topic.chars().any(char::is_control) {
+            return Err(Error::Invalid(
+                "A topic is one line of up to 250 characters",
+            ));
+        }
+        change.insert("topic", topic);
+    }
+    if change.is_empty() {
+        return Err(Error::Invalid("There is nothing to change"));
+    }
+    let changed = channels(&app.db)
+        .find_one_and_update(doc! { "_id": channel._id }, doc! { "$set": change })
+        .return_document(ReturnDocument::After)
         .await
         .map_err(name_taken)?;
-    channel.name = name.to_owned();
-    show_changed(&app, &channel).await?;
+    if let Some(channel) = changed {
+        show_changed(&app, &channel).await?;
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -498,6 +571,45 @@ pub async fn show_changed(app: &App, channel: &ChannelDoc) -> Result<()> {
         channel: Channel::load(&app.db, channel).await?,
     };
     app.bus.send(channel.audience(), &message);
+    Ok(())
+}
+
+/// Takes someone out of a conversation or a private channel, and out of a call in it.
+pub async fn drop_person(
+    app: &App,
+    channel: ObjectId,
+    person: ObjectId,
+) -> Result<Option<ChannelDoc>> {
+    let left = channels(&app.db)
+        .find_one_and_update(
+            doc! { "_id": channel },
+            doc! { "$pull": { "members": person } },
+        )
+        .return_document(ReturnDocument::After)
+        .await?;
+    let channel_id = channel.to_hex();
+    if let Some(left) = &left {
+        show_changed(app, left).await?;
+        app.sfu.send(Command::SetAudience {
+            channel_id: channel_id.clone(),
+            to: left.audience(),
+        });
+    }
+    let message = ServerMsg::ChannelDeleted { channel_id };
+    app.bus.send(To::person(person), &message);
+    Ok(left)
+}
+
+/// Takes someone who is no longer in a guild out of its private channels.
+pub async fn drop_from_guild(app: &App, guild: ObjectId, person: ObjectId) -> Result<()> {
+    let own: Vec<ChannelDoc> = channels(&app.db)
+        .find(doc! { "guild_id": guild, "private": true, "members": person })
+        .await?
+        .try_collect()
+        .await?;
+    for channel in own {
+        drop_person(app, channel._id, person).await?;
+    }
     Ok(())
 }
 
@@ -511,10 +623,12 @@ pub async fn delete_channel(
     if channel.guild_id.is_none() {
         return Err(Error::Invalid("Conversations cannot be deleted"));
     }
-    let in_guild = doc! { "guild_id": channel.guild_id };
-    // The app shows a guild through its channels, so there has to be one.
-    if channels(&app.db).count_documents(in_guild).await? <= 1 {
-        return Err(Error::Invalid("A guild needs at least one channel"));
+    let public = doc! { "guild_id": channel.guild_id, "private": { "$ne": true } };
+    // The app shows a guild through its channels, so there has to be one that everyone sees.
+    if !channel.private && channels(&app.db).count_documents(public).await? <= 1 {
+        return Err(Error::Invalid(
+            "A guild needs at least one channel that is not private",
+        ));
     }
     erase(&app.db, channel._id).await?;
     let channel_id = channel._id.to_hex();
@@ -534,47 +648,151 @@ pub async fn erase(db: &Database, id: ObjectId) -> mongodb::error::Result<()> {
     Ok(())
 }
 
+/// Which top-level messages to load. Without anything, the newest.
 #[derive(Deserialize)]
-pub struct Before {
+pub struct Around {
+    /// Older ones than this.
     before: Option<String>,
+    /// Newer ones than this.
+    after: Option<String>,
+    /// This one with some before and after it.
+    around: Option<String>,
 }
 
 #[derive(Serialize)]
 pub struct Page {
     /// Oldest first.
     messages: Vec<Message>,
+    /// Whether there are older ones.
     has_more: bool,
+    has_newer: bool,
 }
 
 pub async fn list_messages(
     State(app): State<App>,
     user: User,
     Path(channel): Path<String>,
-    Query(page): Query<Before>,
+    Query(page): Query<Around>,
 ) -> Result<Json<Page>> {
-    let channel = open_channel(&app, &user, parse_id(&channel)?).await?;
+    let channel = open_channel(&app, &user, parse_id(&channel)?).await?._id;
+    let db = &app.db;
+    let (mut older, has_more, newer, has_newer);
+    if let Some(around) = page.around {
+        let around = parse_id(&around)?;
+        (older, has_more) = page_of(db, channel, "$lte", Some(around), -1, PAGE / 2).await?;
+        (newer, has_newer) = page_of(db, channel, "$gt", Some(around), 1, PAGE / 2).await?;
+    } else if let Some(after) = page.after {
+        (older, has_more) = (Vec::new(), true);
+        (newer, has_newer) = page_of(db, channel, "$gt", Some(parse_id(&after)?), 1, PAGE).await?;
+    } else {
+        let before = page.before.as_deref().map(parse_id).transpose()?;
+        (older, has_more) = page_of(db, channel, "$lt", before, -1, PAGE).await?;
+        (newer, has_newer) = (Vec::new(), false);
+    }
+    older.reverse();
+    Ok(Json(Page {
+        messages: older.into_iter().chain(newer).map(Message::from).collect(),
+        has_more,
+        has_newer,
+    }))
+}
+
+/// Top-level messages on one side of `from`, those next to it first, and whether there are
+/// more than `limit`.
+async fn page_of(
+    db: &Database,
+    channel: ObjectId,
+    side: &str,
+    from: Option<ObjectId>,
+    order: i32,
+    limit: usize,
+) -> Result<(Vec<MessageDoc>, bool)> {
     let mut filter = doc! {
-        "channel_id": channel._id,
+        "channel_id": channel,
         "root_id": null,
         // Deleted messages are only shown to hold the replies below them.
         "$nor": [{ "deleted": true, "reply_count": 0 }],
     };
-    if let Some(before) = page.before {
-        filter.insert("_id", doc! { "$lt": parse_id(&before)? });
+    if let Some(from) = from {
+        let mut range = Document::new();
+        range.insert(side, from);
+        filter.insert("_id", range);
     }
-    let mut found: Vec<MessageDoc> = messages(&app.db)
+    let mut found: Vec<MessageDoc> = messages(db)
         .find(filter)
-        .sort(doc! { "_id": -1 })
-        .limit(PAGE as i64 + 1)
+        .sort(doc! { "_id": order })
+        .limit(limit as i64 + 1)
         .await?
         .try_collect()
         .await?;
-    let has_more = found.len() > PAGE;
-    found.truncate(PAGE);
-    Ok(Json(Page {
-        messages: found.into_iter().rev().map(Message::from).collect(),
-        has_more,
-    }))
+    let more = found.len() > limit;
+    found.truncate(limit);
+    Ok((found, more))
+}
+
+/// The pinned messages of a channel, the last one that was pinned first.
+pub async fn list_pins(
+    State(app): State<App>,
+    user: User,
+    Path(channel): Path<String>,
+) -> Result<Json<Vec<Message>>> {
+    let channel = open_channel(&app, &user, parse_id(&channel)?).await?;
+    let found: Vec<MessageDoc> = messages(&app.db)
+        .find(pinned_in(&channel))
+        .sort(doc! { "pinned_at": -1 })
+        .await?
+        .try_collect()
+        .await?;
+    Ok(Json(found.into_iter().map(Message::from).collect()))
+}
+
+fn pinned_in(channel: &ChannelDoc) -> Document {
+    doc! { "channel_id": channel._id, "pinned_at": { "$gt": DateTime::MIN } }
+}
+
+pub async fn pin(State(app): State<App>, user: User, Path(id): Path<String>) -> Result<StatusCode> {
+    let id = parse_id(&id)?;
+    let channel = channel_of(&app, &user, id).await?;
+    let pinned = messages(&app.db)
+        .count_documents(pinned_in(&channel))
+        .await?;
+    if pinned >= MAX_PINS {
+        return Err(Error::Invalid(
+            "A channel can have up to 100 pinned messages. Unpin one first",
+        ));
+    }
+    let set = doc! { "$set": { "pinned_at": DateTime::now() } };
+    set_pinned(&app, &channel, id, set).await
+}
+
+pub async fn unpin(
+    State(app): State<App>,
+    user: User,
+    Path(id): Path<String>,
+) -> Result<StatusCode> {
+    let id = parse_id(&id)?;
+    let channel = channel_of(&app, &user, id).await?;
+    let unset = doc! { "$unset": { "pinned_at": "" } };
+    set_pinned(&app, &channel, id, unset).await
+}
+
+async fn set_pinned(
+    app: &App,
+    channel: &ChannelDoc,
+    id: ObjectId,
+    update: Document,
+) -> Result<StatusCode> {
+    let message = messages(&app.db)
+        .find_one_and_update(doc! { "_id": id, "deleted": { "$ne": true } }, update)
+        .return_document(ReturnDocument::After)
+        .await?
+        .ok_or(Error::NotFound("That message does not exist"))?;
+    let event = ServerMsg::MessageChanged {
+        message: message.into(),
+        root_reply_count: None,
+    };
+    app.bus.send(channel.audience(), &event);
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// All replies below a top-level message, at every depth, oldest first.
@@ -630,6 +848,7 @@ pub async fn post_message(
         deleted: false,
         reply_count: 0,
         reactions: Document::new(),
+        pinned_at: None,
     };
 
     let mut root_reply_count = None;
@@ -693,16 +912,13 @@ async fn notify(
     body: String,
     is_reply: bool,
 ) {
-    let found = match channel.guild_id {
-        Some(guild) => guild::audience(&app.db, guild)
-            .await
-            .map(|(guild, to)| (format!(" in #{} · {guild}", channel.name), to)),
-        None => direct::audience(&app.db, &channel).await,
-    };
-    let (place, mut to) = match found {
+    let (mut place, mut to) = match reach(&app.db, &channel).await {
         Ok(found) => found,
         Err(e) => return tracing::warn!("cannot send notifications: {e}"),
     };
+    if channel.guild_id.is_some() {
+        place = format!(" in #{}{place}", channel.name);
+    }
     to.remove(&author_id);
     let action = if is_reply { " replied" } else { "" };
     let notification = Notification {
@@ -754,7 +970,10 @@ pub async fn delete_message(
     user: User,
     Path(id): Path<String>,
 ) -> Result<StatusCode> {
-    let change = doc! { "$set": { "body": "", "reactions": {}, "deleted": true } };
+    let change = doc! {
+        "$set": { "body": "", "reactions": {}, "deleted": true },
+        "$unset": { "pinned_at": "" },
+    };
     let (channel, message) = change_own(&app, &user, &id, change).await?;
     let root_reply_count = match message.root_id {
         None => None,

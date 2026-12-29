@@ -24,8 +24,11 @@ export interface Channel {
   /** Empty for conversations that nobody has named. */
   name: string;
   kind: 'text' | 'voice' | 'direct' | 'group';
-  /** Who is in a conversation, including us. */
+  /** Whether only its members can see it, out of the people in the guild. */
+  private: boolean;
+  /** Who is in a conversation or a private channel, including us. Empty for other channels. */
   members: User[];
+  topic: string;
 }
 
 /** A channel as the list of channels has it. */
@@ -53,6 +56,15 @@ export interface Message {
   deleted: boolean;
   reply_count: number;
   reactions: Reaction[];
+  pinned: boolean;
+}
+
+export interface Page {
+  /** Oldest first. */
+  messages: Message[];
+  /** Whether there are older ones. */
+  has_more: boolean;
+  has_newer: boolean;
 }
 
 export interface Participant {
@@ -181,17 +193,20 @@ export const api = {
   /** The channels of all guilds that we are in, and our conversations. */
   channels: () => call<OwnChannel[]>('GET', '/channels'),
   markRead: (channel: string) => call<void>('PUT', `/channels/${channel}/read`),
-  createChannel: (guild: string, name: string, kind: 'text' | 'voice') =>
-    call<Channel>('POST', '/channels', { guild_id: guild, name, kind }),
-  renameChannel: (channel: string, name: string) =>
-    call<void>('PATCH', `/channels/${channel}`, { name }),
+  createChannel: (guild: string, name: string, kind: 'text' | 'voice', closed: boolean) =>
+    call<Channel>('POST', '/channels', { guild_id: guild, name, kind, private: closed }),
+  updateChannel: (channel: string, change: { name?: string; topic?: string }) =>
+    call<void>('PATCH', `/channels/${channel}`, change),
+  removePerson: (channel: string, person: string) =>
+    call<void>('DELETE', `/channels/${channel}/members/${person}`),
   deleteChannel: (channel: string) => call<void>('DELETE', `/channels/${channel}`),
 
-  messages: (channel: string, before?: string) =>
-    call<{ messages: Message[]; has_more: boolean }>(
-      'GET',
-      `/channels/${channel}/messages${before ? `?before=${before}` : ''}`,
-    ),
+  /** The newest messages of a channel, or those next to the one with this id. */
+  messages: (channel: string, side?: 'before' | 'after' | 'around', id?: string) =>
+    call<Page>('GET', `/channels/${channel}/messages${side ? `?${side}=${id}` : ''}`),
+  pins: (channel: string) => call<Message[]>('GET', `/channels/${channel}/pins`),
+  pin: (message: string, on: boolean) =>
+    call<void>(on ? 'PUT' : 'DELETE', `/messages/${message}/pin`),
   replies: (root: string) => call<Message[]>('GET', `/messages/${root}/replies`),
   post: (channel: string, body: string, parent?: string) =>
     call<Message>('POST', `/channels/${channel}/messages`, { body, parent_id: parent }),

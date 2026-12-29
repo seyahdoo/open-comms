@@ -1,9 +1,10 @@
 import { useSignal } from '@preact/signals';
 import { Fragment } from 'preact';
 import { useEffect, useRef } from 'preact/hooks';
-import { api, type Channel, type Participant } from './api';
+import { api, type Participant } from './api';
+import { ChannelIcon, ChannelSettings, PinnedMessages, Topic } from './channel';
 import * as device from './device';
-import { Conversations, GroupSettings, NewChat, NoConversation } from './direct';
+import { Conversations, NewChat, NoConversation } from './direct';
 import { codeIn, GuildHeader, GuildRail, Invite, invitedWith, NoGuild } from './guilds';
 import { Icon } from './icons';
 import { connected } from './socket';
@@ -140,14 +141,17 @@ function Main() {
           >
             <Icon name="menu" />
           </button>
-          {channel && <Icon name={ICONS[channel.kind]} />}
+          {channel && <ChannelIcon channel={channel} />}
           <h1>{channel && store.titleOf(channel)}</h1>
-          {channel?.guild_id && store.managing.value && (
-            <ChannelSettings key={channel.id} channel={channel} />
-          )}
-          {channel?.kind === 'group' && <GroupSettings key={channel.id} channel={channel} />}
           {!connected.value && <span class="offline">Reconnecting…</span>}
+          {channel && (
+            <Fragment key={channel.id}>
+              {channel.kind !== 'voice' && <PinnedMessages channel={channel} />}
+              <ChannelSettings channel={channel} />
+            </Fragment>
+          )}
         </header>
+        {channel && <Topic key={channel.id} channel={channel} />}
         {store.loaded.value && !channel && store.inDirect.value && <NoConversation />}
         {store.loaded.value && !channel && !store.guilds.value.length && !store.inDirect.value && (
           <NoGuild />
@@ -158,8 +162,6 @@ function Main() {
     </div>
   );
 }
-
-const ICONS = { text: 'hash', voice: 'speaker', direct: 'person', group: 'people' } as const;
 
 function Sidebar() {
   const guild = store.guild.value;
@@ -348,8 +350,9 @@ function ChannelList(props: { guild: string; kind: 'text' | 'voice'; title: stri
 
   async function add(e: SubmitEvent) {
     e.preventDefault();
-    const form = e.currentTarget as HTMLFormElement;
-    if (await store.createChannel(guild, String(new FormData(form).get('name')), kind)) {
+    const data = new FormData(e.currentTarget as HTMLFormElement);
+    const closed = data.get('private') !== null;
+    if (await store.createChannel(guild, String(data.get('name')), kind, closed)) {
       adding.value = false;
     }
   }
@@ -381,6 +384,10 @@ function ChannelList(props: { guild: string; kind: 'text' | 'voice'; title: stri
             onKeyDown={(e) => e.key === 'Escape' && (adding.value = false)}
           />
           <button class="primary">Add</button>
+          <label class="choice" title="Only the people you add can see it">
+            <input type="checkbox" name="private" />
+            Private
+          </label>
         </form>
       )}
       <ul>
@@ -393,87 +400,15 @@ function ChannelList(props: { guild: string; kind: 'text' | 'voice'; title: stri
                 aria-current={c.id === store.selectedId.value ? 'page' : undefined}
                 onClick={() => store.select(c.id)}
               >
-                <Icon name={kind === 'text' ? 'hash' : 'speaker'} />
+                <ChannelIcon channel={c} />
                 <span class="name">{c.name}</span>
+                {c.private && kind === 'voice' && <Icon name="lock" />}
               </button>
               {kind === 'voice' && <Occupants people={store.rooms.value.get(c.id) ?? []} />}
             </li>
           ))}
       </ul>
     </section>
-  );
-}
-
-/** Renaming and deleting a channel, for the owner and admins. */
-function ChannelSettings({ channel }: { channel: Channel }) {
-  const dialog = useRef<HTMLDialogElement>(null);
-  const error = useSignal('');
-
-  async function run(action: () => Promise<void>) {
-    error.value = '';
-    try {
-      await action();
-      dialog.current?.close();
-    } catch (e) {
-      error.value = (e as Error).message;
-    }
-  }
-
-  function rename(e: SubmitEvent) {
-    e.preventDefault();
-    const name = String(new FormData(e.currentTarget as HTMLFormElement).get('name'));
-    void run(() => api.renameChannel(channel.id, name));
-  }
-
-  function remove() {
-    const what = channel.kind === 'text' ? ' and all its messages' : '';
-    if (confirm(`Delete ${channel.name}${what}? This cannot be undone.`)) {
-      void run(() => api.deleteChannel(channel.id));
-    }
-  }
-
-  return (
-    <>
-      <button
-        class="icon-button"
-        aria-label="Channel settings"
-        title="Channel settings"
-        onClick={() => {
-          error.value = '';
-          dialog.current?.showModal();
-        }}
-      >
-        <Icon name="edit" />
-      </button>
-      <dialog ref={dialog} aria-label="Channel settings">
-        <form onSubmit={rename}>
-          <h1>Channel settings</h1>
-          <label>
-            Name
-            <input
-              name="name"
-              autocomplete="off"
-              maxLength={40}
-              key={channel.name}
-              defaultValue={channel.name}
-              required
-            />
-          </label>
-          {error.value && (
-            <p class="error" role="alert">
-              {error.value}
-            </p>
-          )}
-          <button class="primary">Rename</button>
-          <button type="button" class="link" onClick={() => dialog.current?.close()}>
-            Close
-          </button>
-          <button type="button" class="link error" onClick={remove}>
-            Delete channel
-          </button>
-        </form>
-      </dialog>
-    </>
   );
 }
 

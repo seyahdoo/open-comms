@@ -34,9 +34,9 @@ use tracing::{debug, warn};
 use crate::{
     App,
     auth::{self, User},
+    chat::{self, ChannelDoc},
     error::{Error, Result},
     events::Participant,
-    guild,
 };
 
 /// How long a push service keeps trying to reach a device that is off.
@@ -151,17 +151,16 @@ impl Push {
         &self,
         db: &Database,
         user: &User,
-        guild_id: ObjectId,
-        channel_id: String,
-        channel: &str,
+        channel: &ChannelDoc,
         present: &[Participant],
     ) {
         let own_id = user.id.to_hex();
+        let channel_id = channel._id.to_hex();
         // Joining with a second device is no news.
         if present.iter().any(|p| p.user_id == own_id) || !self.announce(user.id, &channel_id) {
             return;
         }
-        let (guild, mut to) = match guild::audience(db, guild_id).await {
+        let (place, mut to) = match chat::reach(db, channel).await {
             Ok(found) => found,
             Err(e) => return warn!("cannot send notifications: {e}"),
         };
@@ -171,7 +170,7 @@ impl Push {
         names.sort_unstable();
         names.dedup();
         let notification = Notification {
-            title: format!("{} joined {channel} · {guild}", user.name),
+            title: format!("{} joined {}{place}", user.name, channel.name),
             body: if names.is_empty() {
                 "Nobody else is there yet".to_owned()
             } else {
