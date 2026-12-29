@@ -1,12 +1,14 @@
 // The formatting of messages: a small part of Markdown, and links.
 
 import type { ComponentChildren } from 'preact';
+import type { Message } from './api';
+import * as store from './store';
 
 type Style = 'strong' | 'em' | 's';
 
 export type Inline =
   | string
-  | { kind: 'code' | 'link'; text: string }
+  | { kind: 'code' | 'link' | 'mention'; text: string }
   | { kind: Style; children: Inline[] };
 
 type Block =
@@ -18,6 +20,8 @@ type Block =
 /** Marks count only next to a word, so `2 * 3 * 4` and `snake_case_name` stay as they are. */
 const INLINE = new RegExp(
   [
+    // The letters are those that the server allows in names.
+    /(?<![\p{Alphabetic}\p{N}])@(?<name>[\p{Alphabetic}\p{N}._-]+)/u,
     /(?<!`)(?<ticks>`{1,3})(?!`)(?<code>.+?)(?<!`)\k<ticks>(?!`)/,
     /(?<link>https?:\/\/[^\s<>"]*[^\s<>".,:;!?)\]}'*~])/,
     /\*\*(?=\S)(?<strong>.+?)(?<=\S)\*\*(?!\*)/,
@@ -33,16 +37,29 @@ const INLINE = new RegExp(
 /** Nobody needs more, and without a limit a message could be built to stall the app. */
 const MAX_DEPTH = 4;
 
-export function parseInline(text: string, depth = 0): Inline[] {
+/** `names` are the people who are mentioned, in lowercase. Others stay plain text. */
+export function parseInline(text: string, names: string[] = [], depth = 0): Inline[] {
   if (depth === MAX_DEPTH) return [text];
   const parts: Inline[] = [];
   let end = 0;
   for (const match of text.matchAll(INLINE)) {
-    const { code, link, strong, s, star, low } = match.groups!;
+    const { name, code, link, strong, s, star, low } = match.groups!;
+    if (name !== undefined) {
+      // Signs at the end belong to the name or to the sentence.
+      let known = name;
+      while (known && !names.includes(known.toLowerCase())) {
+        known = /[._-]$/.test(known) ? known.slice(0, -1) : '';
+      }
+      if (!known) continue;
+      if (match.index > end) parts.push(text.slice(end, match.index));
+      end = match.index + 1 + known.length;
+      parts.push({ kind: 'mention', text: known });
+      continue;
+    }
     if (match.index > end) parts.push(text.slice(end, match.index));
     end = match.index + match[0].length;
     const styled = (kind: Style, inner: string) =>
-      parts.push({ kind, children: parseInline(inner, depth + 1) });
+      parts.push({ kind, children: parseInline(inner, names, depth + 1) });
     if (code !== undefined) parts.push({ kind: 'code', text: code });
     else if (link !== undefined) parts.push({ kind: 'link', text: link });
     else if (strong !== undefined) styled('strong', strong);
@@ -93,21 +110,24 @@ function parse(body: string, quoted = false): Block[] {
 }
 
 /** A message as people see it. */
-export function Formatted({ body }: { body: string }) {
-  return <div class="body">{showBlocks(parse(body))}</div>;
+export function Formatted({ message }: { message: Message }) {
+  const names = message.mentions.map((m) => m.name.toLowerCase());
+  if (message.everyone) names.push('everyone');
+  return <div class="body">{showBlocks(parse(message.body), names)}</div>;
 }
 
-function showBlocks(blocks: Block[]): ComponentChildren {
+function showBlocks(blocks: Block[], names: string[]): ComponentChildren {
+  const inline = (text: string) => showInline(parseInline(text, names));
   return blocks.map((block, i) => {
     switch (block.kind) {
       case 'text':
-        return <p key={i}>{showInline(parseInline(block.lines.join('\n')))}</p>;
+        return <p key={i}>{inline(block.lines.join('\n'))}</p>;
       case 'code':
         return <pre key={i}>{block.text}</pre>;
       case 'quote':
-        return <blockquote key={i}>{showBlocks(block.blocks)}</blockquote>;
+        return <blockquote key={i}>{showBlocks(block.blocks, names)}</blockquote>;
       case 'list': {
-        const items = block.items.map((item, n) => <li key={n}>{showInline(parseInline(item))}</li>);
+        const items = block.items.map((item, n) => <li key={n}>{inline(item)}</li>);
         return block.start === null ? (
           <ul key={i}>{items}</ul>
         ) : (
@@ -126,6 +146,15 @@ function showInline(parts: Inline[]): ComponentChildren {
     switch (part.kind) {
       case 'code':
         return <code key={i}>{part.text}</code>;
+      case 'mention': {
+        const wanted = part.text.toLowerCase();
+        const own = wanted === 'everyone' || wanted === store.me.value?.name.toLowerCase();
+        return (
+          <span key={i} class={`mention ${own ? 'own' : ''}`}>
+            @{part.text}
+          </span>
+        );
+      }
       case 'link':
         return (
           <a key={i} href={part.text} target="_blank" rel="noopener noreferrer">

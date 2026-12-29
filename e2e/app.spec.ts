@@ -748,7 +748,7 @@ test('two people can write to each other in private', async ({ browser }) => {
     request.post(`/api/channels/${chat.id}/messages`, { data: { body: 'x' } }),
     request.get(`/api/messages/${first}/replies`),
     request.patch(`/api/channels/${chat.id}`, { data: { name: 'x' } }),
-    request.put(`/api/channels/${chat.id}/read`),
+    request.put(`/api/channels/${chat.id}/read`, { data: { message_id: chat.id } }),
     request.post(`/api/channels/${chat.id}/members`, { data: { people: [await idOf(ada)] } }),
   ]) {
     expect((await attempt).status()).toBe(404);
@@ -1025,6 +1025,75 @@ test('messages can be formatted, by hand or with buttons', async ({ browser }) =
   await box.press('Control+z');
   await expect(box).toHaveValue('one _two_');
   expect(errors).toEqual([]);
+});
+
+test('mentions stand out, and every channel can be louder or quieter', async ({ browser }) => {
+  const { people, name: guild } = await newCrew(browser, 'ada', 'bob', 'cem');
+  const [ada, bob, cem] = people as [Person, Person, Person];
+  const id = unique();
+  const crew = ada.page.getByRole('button', { name: guild, exact: true });
+  const general = (who: Person) => who.page.getByRole('button', { name: 'general', exact: true });
+  const box = bob.page.getByRole('textbox', { name: /^Message #/ });
+
+  // Suggestions appear while writing, and can be chosen with the keyboard.
+  await box.pressSequentially(`hey @${ada.name.slice(0, 4)}`);
+  const list = bob.page.getByRole('listbox', { name: 'People to mention' });
+  await expect(list.getByRole('option')).toHaveText([new RegExp(ada.name)]);
+  await box.press('Enter');
+  await expect(list).toHaveCount(0);
+  await expect(box).toHaveValue(`hey @${ada.name} `);
+  await box.pressSequentially('and @');
+  await expect(list.getByRole('option')).toHaveCount(3);
+  if (process.env.SHOTS) await bob.page.screenshot({ path: `${process.env.SHOTS}/suggestions.png` });
+  await box.press('Escape');
+  await expect(list).toHaveCount(0);
+
+  await ada.page.getByRole('button', { name: 'Open Comms', exact: true }).click();
+  await cem.page.getByRole('button', { name: 'Open Comms', exact: true }).click();
+  await box.fill(`hey @${ada.name.toUpperCase()}, mail me@${cem.name} ${id}`);
+  await box.press('Enter');
+  await expect(crew.locator('.pings')).toHaveText('1');
+  const cems = cem.page.getByRole('button', { name: guild, exact: true });
+  await expect(cems).toHaveClass(/unread/);
+  await expect(cems.locator('.pings')).toHaveCount(0);
+  await say(bob.page, `@everyone, lunch ${id}`);
+  await expect(crew.locator('.pings')).toHaveText('2');
+  await expect(cems.locator('.pings')).toHaveText('1');
+  // The count is kept on the server.
+  await ada.page.reload();
+  await expect(crew.locator('.pings')).toHaveText('2');
+  await crew.click();
+  await expect(crew.locator('.pings')).toHaveCount(0);
+  await expect(ada.page.locator('.for-us .mention.own')).toHaveText([
+    `@${ada.name.toUpperCase()}`,
+    '@everyone',
+  ]);
+  if (process.env.SHOTS) await ada.page.screenshot({ path: `${process.env.SHOTS}/mentions.png` });
+
+  // A reply is meant for whom it answers.
+  await say(ada.page, `question ${id}`);
+  await ada.page.getByRole('button', { name: 'Open Comms', exact: true }).click();
+  await reply(bob.page, `question ${id}`, `answer ${id}`);
+  await expect(crew.locator('.pings')).toHaveText('1');
+  await crew.click();
+
+  // Quiet channels do not show up as unread, not even with a mention.
+  await ada.page.getByRole('button', { name: 'Notify me of' }).click();
+  await ada.page.getByRole('button', { name: 'Nothing' }).click();
+  await expect(general(ada)).toHaveClass(/muted/);
+  await ada.page.getByRole('button', { name: 'Open Comms', exact: true }).click();
+  await say(bob.page, `@${ada.name} psst ${id}`);
+  await expect(cems).toHaveClass(/unread/);
+  await expect(crew).not.toHaveClass(/unread/);
+  await ada.page.reload();
+  await expect(ada.page.getByRole('button', { name: 'Guild: Open Comms' })).toBeVisible();
+  await expect(crew).not.toHaveClass(/unread/);
+
+  // Nobody can take the name that means everyone.
+  const invite = await newInvite(browser);
+  const data = { name: 'Everyone', password: PASSWORD, invite };
+  expect((await ada.context.request.post('/api/register', { data })).status()).toBe(400);
+  expect([...ada.errors, ...bob.errors, ...cem.errors]).toEqual([]);
 });
 
 test('links show what is behind them, and authors can remove that', async ({ browser }) => {
@@ -1386,6 +1455,29 @@ test('a device gets notifications while the app is not on screen', async ({ brow
     worker.dispatchEvent(new worker.NotificationEvent('notificationclick', { notification }));
   });
   await expect(page.getByRole('heading', { name })).toBeVisible();
+  expect(await shown()).toEqual([]);
+
+  // A channel can be limited to what is meant for this person, or be silent.
+  await page.goto('/');
+  await expect(page.getByRole('heading', { name })).toBeVisible();
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'hidden', { value: true });
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  const me = (await (await context.request.get('/api/me')).json()).name;
+  const level = (level: string) =>
+    context.request.put(`/api/channels/${id}/notifications`, { data: { level } });
+  expect((await level('mentions')).status()).toBe(204);
+  await post('for nobody');
+  await post(`for @${me}!`);
+  await expect.poll(shown).toEqual([`${bob.name} mentioned you in #${name} · Open Comms: for @${me}!`]);
+  await page.evaluate(async () => {
+    const worker = await navigator.serviceWorker.ready;
+    (await worker.getNotifications()).forEach((n) => n.close());
+  });
+  expect((await level('none')).status()).toBe(204);
+  await post(`again for @${me}`);
+  await page.waitForTimeout(3000);
   expect(await shown()).toEqual([]);
 
   // People joining voice channels are only announced to devices that ask for it.

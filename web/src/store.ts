@@ -6,6 +6,7 @@ import {
   ApiError,
   type Channel,
   type Guild,
+  type Level,
   type Message,
   type OwnChannel,
   type Participant,
@@ -73,6 +74,50 @@ export const managing = computed(
 /** On phones, whether the list of guilds and channels is showing. */
 export const menuOpen = signal(false);
 export const unread = signal<ReadonlySet<string>>(new Set());
+/** How many unread messages are meant for us, by channel. In conversations that is all of them. */
+export const pings = signal<ReadonlyMap<string, number>>(new Map());
+/** What to be notified of, by channel, where that is not everything. */
+const levels = signal<ReadonlyMap<string, Level>>(new Map());
+
+export const levelOf = (channel: string): Level => levels.value.get(channel) ?? 'all';
+
+export async function setLevel(channel: string, level: Level) {
+  await attempt(() => api.setLevel(channel, level));
+}
+
+/** Whether a message is meant for us in particular. */
+export function isForUs(message: Message): boolean {
+  const own = me.value?.id;
+  return (
+    message.author_id !== own &&
+    (message.everyone || message.reply_to === own || message.mentions.some((m) => m.id === own))
+  );
+}
+
+/** How a channel looks in a list. */
+export function stateOf(channel: Channel): string {
+  if (unread.value.has(channel.id)) return 'unread';
+  return levelOf(channel.id) === 'none' ? 'muted' : '';
+}
+
+function noteNews(message: Message) {
+  const { channel_id: id } = message;
+  if (levelOf(id) === 'none') return;
+  batch(() => {
+    unread.value = new Set(unread.value).add(id);
+    // A channel that we do not know yet is a conversation that someone just started.
+    if (channels.value.find((c) => c.id === id)?.guild_id && !isForUs(message)) return;
+    pings.value = new Map(pings.value).set(id, (pings.value.get(id) ?? 0) + 1);
+  });
+}
+
+function noteRead(id: string) {
+  if (!unread.value.has(id)) return;
+  batch(() => {
+    unread.value = without(unread.value, id);
+    pings.value = new Map([...pings.value].filter(([c]) => c !== id));
+  });
+}
 
 /** Top-level messages of the selected channel, oldest first. */
 export const messages = signal<Message[]>([]);
@@ -169,6 +214,8 @@ function signedOut() {
     inDirect.value = false;
     menuOpen.value = false;
     unread.value = new Set();
+    pings.value = new Map();
+    levels.value = new Map();
     messages.value = [];
     threads.value = new Map();
     rooms.value = new Map();
@@ -256,25 +303,28 @@ export async function leaveChat(id: string) {
   if (await attempt(() => api.leaveChat(id))) dropChannels(new Set([id]));
 }
 
-/** Channels that the server does not know yet that we have read. */
-const justRead = new Set<string>();
+/** What we have read and the server does not know yet: the newest message by channel. */
+const justRead = new Map<string, string>();
 
 /** The open channel is on screen, so there is nothing unread in it. */
 function markRead() {
   const id = selectedId.value;
   if (!id || document.hidden || !unread.value.has(id)) return;
-  unread.value = without(unread.value, id);
+  noteRead(id);
   void tellRead(id);
 }
 
 /** Tells the server, once for messages that arrive in quick succession. */
 async function tellRead(id: string) {
-  if (justRead.has(id)) return;
-  justRead.add(id);
+  const waiting = justRead.has(id);
+  // More may arrive before the server is told, which we may not see any more.
+  justRead.set(id, latest.value.get(id)!);
+  if (waiting) return;
   await new Promise((done) => setTimeout(done, 300));
+  const seen = justRead.get(id)!;
   justRead.delete(id);
   // If this fails it shows up as unread next time, which is only a nuisance.
-  if (channels.value.some((c) => c.id === id)) await api.markRead(id).catch(() => {});
+  if (channels.value.some((c) => c.id === id)) await api.markRead(id, seen).catch(() => {});
 }
 
 async function selectOneOf(list: Channel[], preferred: string | null) {
@@ -316,6 +366,8 @@ async function addNewChannels() {
 
 function noteState(list: OwnChannel[]) {
   unread.value = new Set([...unread.value, ...list.filter((c) => c.unread).map((c) => c.id)]);
+  pings.value = new Map([...pings.value, ...list.map((c) => [c.id, c.pings] as const)]);
+  levels.value = new Map([...levels.value, ...list.map((c) => [c.id, c.level] as const)]);
   latest.value = new Map([
     ...latest.value,
     ...list.flatMap((c) => (c.last_message ? [[c.id, c.last_message] as const] : [])),
@@ -537,7 +589,11 @@ function onServerMessage(msg: ServerMsg) {
       addChannel(msg.channel);
       break;
     case 'channel_read':
-      unread.value = without(unread.value, msg.channel_id);
+      if ((latest.value.get(msg.channel_id) ?? '') <= msg.message_id) noteRead(msg.channel_id);
+      break;
+    case 'channel_level':
+      levels.value = new Map(levels.value).set(msg.channel_id, msg.level);
+      if (msg.level === 'none') noteRead(msg.channel_id);
       break;
     case 'channel_deleted':
       dropChannels(new Set([msg.channel_id]));
@@ -556,7 +612,7 @@ function onServerMessage(msg: ServerMsg) {
       // Somebody wrote to us for the first time.
       if (!channels.value.some((c) => c.id === message.channel_id)) void attempt(addNewChannels);
       if (message.author_id !== me.value?.id) {
-        unread.value = new Set(unread.value).add(message.channel_id);
+        noteNews(message);
         markRead();
       }
       break;

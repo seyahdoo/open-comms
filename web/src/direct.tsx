@@ -5,11 +5,16 @@ import { useRef } from 'preact/hooks';
 import { api, type User } from './api';
 import { Avatar } from './app';
 import { Icon } from './icons';
+import { PingCount } from './mention';
 import * as store from './store';
 
 /** On top of the list of guilds. */
 export function DirectButton() {
   const unread = store.conversations.value.some((c) => store.unread.value.has(c.id));
+  const pings = store.conversations.value.reduce(
+    (sum, c) => sum + (store.pings.value.get(c.id) ?? 0),
+    0,
+  );
   return (
     <button
       class={`guild direct ${unread ? 'unread' : ''}`}
@@ -19,6 +24,7 @@ export function DirectButton() {
       onClick={store.selectDirect}
     >
       <Icon name="chat" />
+      <PingCount count={pings} />
     </button>
   );
 }
@@ -31,12 +37,13 @@ export function Conversations() {
         return (
           <li key={c.id}>
             <button
-              class={`channel ${store.unread.value.has(c.id) ? 'unread' : ''}`}
+              class={`channel ${store.stateOf(c)}`}
               aria-current={c.id === store.selectedId.value ? 'page' : undefined}
               onClick={() => store.select(c.id)}
             >
               {c.kind === 'group' ? <Icon name="people" /> : <Avatar name={title} />}
               <span class="name">{title}</span>
+              <PingCount count={store.pings.value.get(c.id) ?? 0} />
             </button>
           </li>
         );
@@ -116,7 +123,7 @@ export function PeopleDialog(props: PeopleDialogProps) {
     dialog.current?.showModal();
     void run(async () => {
       const without = [store.me.value?.id, ...(props.without ?? [])];
-      const all = await (guild ? api.members(guild) : api.people());
+      const all = await (guild ? api.guildMembers(guild) : api.people());
       people.value = all.filter((p) => !without.includes(p.id));
     });
   }

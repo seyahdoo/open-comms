@@ -45,6 +45,14 @@ The first three links in a message get a preview. The server loads the pages for
 reveal themselves to other sites, but those sites do see a request from the server. It only asks public
 IPv4 addresses, never machines in its own network. The author can remove the previews of a message.
 
+### Mentions and notifications
+
+Write `@` and choose a name to mention someone, or `@everyone` for all who can see the channel. Mentions and
+replies to you are counted on the channel and its guild. Editing a message notifies nobody.
+
+The bell on top of a channel or conversation chooses what you are notified of there: every message, only
+mentions and replies to you, or nothing. With "Nothing" it does not show up as unread either.
+
 ### Guilds
 
 The bar on the left lists your guilds, and "+" there creates one or joins one by invite. Click the name of
@@ -194,6 +202,7 @@ docker compose -p open-comms-test down -v
 | `server/src/guild.rs` | Guilds and who is in them |
 | `server/src/chat.rs` | Channels, messages, replies, reactions |
 | `server/src/direct.rs` | Direct messages and group chats, which are channels without a guild |
+| `server/src/mention.rs` | Finds who a message mentions |
 | `server/src/preview.rs` | Previews of the pages that messages link to |
 | `server/src/push.rs` | Notifications for devices that do not have the app on screen |
 | `server/src/ws.rs` | The WebSocket that carries live updates and voice signalling |

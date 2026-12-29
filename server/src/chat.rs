@@ -29,6 +29,7 @@ use crate::{
     error::{Error, Result, is_duplicate},
     events::{ServerMsg, To},
     guild::{self, Member},
+    mention::{self, Mention},
     preview::{self, Preview},
     push::{KEEP_MESSAGE, Notification, shorten},
     sfu::Command,
@@ -97,9 +98,23 @@ struct MarkDoc {
     /// The newest message when this person last looked.
     #[serde(default)]
     read: Option<ObjectId>,
+    #[serde(default)]
+    level: Level,
 }
 
-#[derive(Serialize, Deserialize)]
+/// What someone wants to be notified of in a channel.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Level {
+    #[default]
+    All,
+    /// Only what is meant for them: mentions and replies.
+    Mentions,
+    /// Nothing, and the channel does not show up as unread either.
+    None,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
 struct MessageDoc {
     _id: ObjectId,
     channel_id: ObjectId,
@@ -126,6 +141,15 @@ struct MessageDoc {
     /// Of the links in it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     previews: Vec<Preview>,
+    /// Who is mentioned by name.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    mentions: Vec<Mention>,
+    /// Whether it mentions everyone in the channel.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    everyone: bool,
+    /// Who wrote the message that this one replies to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reply_to: Option<ObjectId>,
 }
 
 #[derive(Clone, Serialize)]
@@ -146,6 +170,9 @@ pub struct OwnChannel {
     #[serde(flatten)]
     channel: Channel,
     unread: bool,
+    /// How many unread messages are meant for them. In conversations that is all of them.
+    pings: usize,
+    level: Level,
     /// Sorts conversations by their newest message.
     last_message: Option<String>,
 }
@@ -166,6 +193,9 @@ pub struct Message {
     reactions: Vec<Reaction>,
     pinned: bool,
     previews: Vec<Preview>,
+    mentions: Vec<Member>,
+    everyone: bool,
+    reply_to: Option<String>,
 }
 
 #[derive(Clone, Serialize)]
@@ -216,6 +246,16 @@ impl From<MessageDoc> for Message {
             reactions: reactions(&m.reactions),
             pinned: m.pinned_at.is_some(),
             previews: m.previews,
+            mentions: m
+                .mentions
+                .into_iter()
+                .map(|m| Member {
+                    id: m.id.to_hex(),
+                    name: m.name,
+                })
+                .collect(),
+            everyone: m.everyone,
+            reply_to: m.reply_to.map(|id| id.to_hex()),
         }
     }
 }
@@ -287,6 +327,7 @@ pub async fn prepare(db: &Database, original: ObjectId) -> mongodb::error::Resul
         doc! { "channel_id": 1, "root_id": 1, "_id": -1 },
         doc! { "root_id": 1, "_id": 1 },
         doc! { "channel_id": 1, "pinned_at": 1 },
+        doc! { "channel_id": 1, "_id": 1 },
     ] {
         messages(db)
             .create_index(IndexModel::builder().keys(keys).build())
@@ -403,33 +444,115 @@ pub async fn list_channels(State(app): State<App>, user: User) -> Result<Json<Ve
         .await?
         .try_collect()
         .await?;
-    let read: HashMap<ObjectId, Option<ObjectId>> =
-        marks.into_iter().map(|m| (m.channel_id, m.read)).collect();
+    let marks: HashMap<ObjectId, MarkDoc> = marks.into_iter().map(|m| (m.channel_id, m)).collect();
+    let level = |c: &ChannelDoc| marks.get(&c._id).map(|m| m.level).unwrap_or_default();
+    // What was written before someone had an account is not news to them. Ids start with
+    // the time, so the id of the account can stand in for a message.
+    let seen = |c: &ChannelDoc| marks.get(&c._id).and_then(|m| m.read).unwrap_or(user.id);
+    let unread =
+        |c: &ChannelDoc| level(c) != Level::None && c.last_message.is_some_and(|m| m > seen(c));
+    let news = all.iter().filter(|c| unread(c)).map(|c| (c, seen(c)));
+    let pings = count_pings(&app.db, user.id, news).await?;
     let people: HashSet<ObjectId> = all.iter().flat_map(|c| c.members.clone()).collect();
     let names = guild::names(&app.db, people).await?;
-    let own = all.iter().map(|c| {
-        // What was written before someone had an account is not news to them. Ids start with
-        // the time, so the id of the account can stand in for a message.
-        let seen = read.get(&c._id).copied().flatten().unwrap_or(user.id);
-        OwnChannel {
-            channel: Channel::new(c, &names),
-            unread: c.last_message.is_some_and(|last| last > seen),
-            last_message: c.last_message.map(|id| id.to_hex()),
-        }
+    let own = all.iter().map(|c| OwnChannel {
+        channel: Channel::new(c, &names),
+        unread: unread(c),
+        pings: pings.get(&c._id).copied().unwrap_or_default(),
+        level: level(c),
+        last_message: c.last_message.map(|id| id.to_hex()),
     });
     Ok(Json(own.collect()))
+}
+
+/// Counts what is meant for this user, by channel, in messages newer than the given ones.
+async fn count_pings(
+    db: &Database,
+    user: ObjectId,
+    since: impl Iterator<Item = (&ChannelDoc, ObjectId)>,
+) -> mongodb::error::Result<HashMap<ObjectId, usize>> {
+    let any: Vec<Document> = since
+        .map(|(channel, seen)| {
+            let mut new = doc! { "channel_id": channel._id, "_id": { "$gt": seen } };
+            if channel.guild_id.is_some() {
+                let own = [
+                    doc! { "mentions.id": user },
+                    doc! { "everyone": true },
+                    doc! { "reply_to": user },
+                ];
+                new.insert("$or", own.to_vec());
+            }
+            new
+        })
+        .collect();
+    let mut count = HashMap::new();
+    if any.is_empty() {
+        return Ok(count);
+    }
+    #[derive(Deserialize)]
+    struct Found {
+        channel_id: ObjectId,
+    }
+    let mut found = db
+        .collection::<Found>("messages")
+        .find(doc! { "$or": any, "author_id": { "$ne": user }, "deleted": { "$ne": true } })
+        .projection(doc! { "channel_id": 1 })
+        .limit(1000)
+        .await?;
+    while let Some(message) = found.try_next().await? {
+        *count.entry(message.channel_id).or_default() += 1;
+    }
+    Ok(count)
+}
+
+#[derive(Deserialize)]
+pub struct NewLevel {
+    level: Level,
+}
+
+/// Chooses what to be notified of in a channel.
+pub async fn set_level(
+    State(app): State<App>,
+    user: User,
+    Path(id): Path<String>,
+    Json(input): Json<NewLevel>,
+) -> Result<StatusCode> {
+    let channel = open_channel(&app, &user, parse_id(&id)?).await?;
+    let level = bson::serialize_to_bson(&input.level).map_err(|e| Error::Internal(e.into()))?;
+    marks(&app.db)
+        .update_one(
+            doc! { "user_id": user.id, "channel_id": channel._id },
+            doc! { "$set": { "level": level } },
+        )
+        .upsert(true)
+        .await?;
+    let message = ServerMsg::ChannelLevel {
+        channel_id: channel._id.to_hex(),
+        level: input.level,
+    };
+    app.bus.send(To::person(user.id), &message);
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+pub struct Seen {
+    /// The newest message that was on screen. There may be newer ones by now.
+    message_id: String,
 }
 
 pub async fn mark_read(
     State(app): State<App>,
     user: User,
     Path(id): Path<String>,
+    Json(input): Json<Seen>,
 ) -> Result<StatusCode> {
+    let seen = parse_id(&input.message_id)?;
     let channel = open_channel(&app, &user, parse_id(&id)?).await?;
     if let Some(last) = channel.last_message {
-        set_read(&app.db, user.id, channel._id, last).await?;
+        set_read(&app.db, user.id, channel._id, seen.min(last)).await?;
         let message = ServerMsg::ChannelRead {
             channel_id: channel._id.to_hex(),
+            message_id: seen.to_hex(),
         };
         app.bus.send(To::person(user.id), &message);
     }
@@ -837,6 +960,7 @@ pub async fn post_message(
     }
     let (to, channel_id) = (channel.audience(), channel._id);
     let body = valid_body(&input.body)?;
+    let (mentions, everyone) = mentions_in(&app.db, &channel, body).await?;
 
     let mut message = MessageDoc {
         _id: ObjectId::new(),
@@ -853,6 +977,9 @@ pub async fn post_message(
         reactions: Document::new(),
         pinned_at: None,
         previews: Vec::new(),
+        mentions,
+        everyone,
+        reply_to: None,
     };
 
     let mut root_reply_count = None;
@@ -870,6 +997,7 @@ pub async fn post_message(
         let root_id = parent.root_id.unwrap_or(parent._id);
         message.root_id = Some(root_id);
         message.parent_id = Some(parent._id);
+        message.reply_to = Some(parent.author_id);
         // Counting first makes the limit exact even when replies arrive together.
         let root = messages(&app.db)
             .find_one_and_update(
@@ -892,14 +1020,7 @@ pub async fn post_message(
 
     add_previews(&app, to.clone(), &message);
     // In the background, so that slow push services do not hold up the sender.
-    tokio::spawn(notify(
-        app.clone(),
-        channel,
-        user.id,
-        message.author_name.clone(),
-        message.body.clone(),
-        message.root_id.is_some(),
-    ));
+    tokio::spawn(notify(app.clone(), channel, message.clone()));
     let message = Message::from(message);
     let event = ServerMsg::MessageCreated {
         message: message.clone(),
@@ -907,6 +1028,24 @@ pub async fn post_message(
     };
     app.bus.send(to, &event);
     Ok((StatusCode::CREATED, Json(message)))
+}
+
+/// Who a message in this channel mentions.
+async fn mentions_in(
+    db: &Database,
+    channel: &ChannelDoc,
+    body: &str,
+) -> Result<(Vec<Mention>, bool)> {
+    if !body.contains('@') {
+        return Ok((Vec::new(), false));
+    }
+    let (_, people) = reach(db, channel).await?;
+    let people = guild::names(db, people).await?.into_iter();
+    let people = people.filter_map(|(id, name)| {
+        let id = ObjectId::parse_str(id).ok()?;
+        Some(Mention { id, name })
+    });
+    Ok(mention::find(body, people.collect()))
 }
 
 /// Adds previews of the links in a message once they are there.
@@ -975,32 +1114,69 @@ pub async fn remove_previews(
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn notify(
-    app: App,
-    channel: ChannelDoc,
-    author_id: ObjectId,
-    author: String,
-    body: String,
-    is_reply: bool,
-) {
-    let (mut place, mut to) = match reach(&app.db, &channel).await {
-        Ok(found) => found,
-        Err(e) => return tracing::warn!("cannot send notifications: {e}"),
-    };
+async fn notify(app: App, channel: ChannelDoc, message: MessageDoc) {
+    if let Err(e) = try_notify(&app, &channel, message).await {
+        tracing::warn!("cannot send notifications: {e}");
+    }
+}
+
+async fn try_notify(
+    app: &App,
+    channel: &ChannelDoc,
+    message: MessageDoc,
+) -> mongodb::error::Result<()> {
+    let (mut place, mut to) = reach(&app.db, channel).await?;
     if channel.guild_id.is_some() {
         place = format!(" in #{}{place}", channel.name);
     }
-    to.remove(&author_id);
-    let action = if is_reply { " replied" } else { "" };
-    let notification = Notification {
-        title: format!("{author}{action}{place}"),
-        body: shorten(body),
-        channel_id: channel._id.to_hex(),
-        keep: KEEP_MESSAGE,
+    to.remove(&message.author_id);
+    let marks: Vec<MarkDoc> = marks(&app.db)
+        .find(doc! { "channel_id": channel._id, "level": { "$in": ["mentions", "none"] } })
+        .await?
+        .try_collect()
+        .await?;
+    let levels: HashMap<ObjectId, Level> = marks.iter().map(|m| (m.user_id, m.level)).collect();
+
+    let (mut mentioned, mut answered, mut others) =
+        (HashSet::new(), HashSet::new(), HashSet::new());
+    for person in to {
+        let level = levels.get(&person).copied().unwrap_or_default();
+        if level == Level::None {
+            continue;
+        }
+        if message.everyone || message.mentions.iter().any(|m| m.id == person) {
+            mentioned.insert(person);
+        } else if message.reply_to == Some(person) {
+            answered.insert(person);
+        } else if level == Level::All {
+            others.insert(person);
+        }
+    }
+    let plain = if message.root_id.is_some() {
+        " replied"
+    } else {
+        ""
     };
-    app.push
-        .send(&app.db, to, Document::new(), &notification)
-        .await;
+    let body = shorten(message.body);
+    for (to, action) in [
+        (mentioned, " mentioned you"),
+        (answered, " replied to you"),
+        (others, plain),
+    ] {
+        if to.is_empty() {
+            continue;
+        }
+        let notification = Notification {
+            title: format!("{}{action}{place}", message.author_name),
+            body: body.clone(),
+            channel_id: channel._id.to_hex(),
+            keep: KEEP_MESSAGE,
+        };
+        app.push
+            .send(&app.db, to, Document::new(), &notification)
+            .await;
+    }
+    Ok(())
 }
 
 fn valid_body(body: &str) -> Result<&str> {
@@ -1026,9 +1202,14 @@ pub async fn edit_message(
     Json(input): Json<Edit>,
 ) -> Result<StatusCode> {
     let body = valid_body(&input.body)?;
-    let mut change = doc! { "$set": { "body": body, "edited": true } };
     let id = parse_id(&id)?;
     let channel = channel_of(&app, &user, id).await?;
+    // Only for how it looks. Nobody is notified of a change.
+    let (mentions, everyone) = mentions_in(&app.db, &channel, body).await?;
+    let mentions = bson::serialize_to_bson(&mentions).map_err(|e| Error::Internal(e.into()))?;
+    let mut change = doc! {
+        "$set": { "body": body, "edited": true, "mentions": mentions, "everyone": everyone },
+    };
     let before = messages(&app.db).find_one(doc! { "_id": id }).await?;
     let new_links = before.is_some_and(|m| preview::links(&m.body) != preview::links(body));
     if new_links {
@@ -1050,7 +1231,7 @@ pub async fn delete_message(
 ) -> Result<StatusCode> {
     let change = doc! {
         "$set": { "body": "", "reactions": {}, "deleted": true },
-        "$unset": { "pinned_at": "", "previews": "" },
+        "$unset": { "pinned_at": "", "previews": "", "mentions": "", "everyone": "" },
     };
     let id = parse_id(&id)?;
     let channel = channel_of(&app, &user, id).await?;

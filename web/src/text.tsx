@@ -5,6 +5,7 @@ import type { Channel, Message } from './api';
 import { Avatar } from './app';
 import { FormatBar, Formatted, formatKey } from './format';
 import { Icon } from './icons';
+import { useSuggestions } from './mention';
 import { Menu } from './menu';
 import { Previews } from './previews';
 import * as store from './store';
@@ -112,6 +113,7 @@ export function TextChannel({ channel }: { channel: Channel }) {
         </button>
       )}
       <Composer
+        channel={channel}
         label={`Message ${title}`}
         onSend={(body) => store.post(channel.id, body)}
       />
@@ -179,6 +181,8 @@ function MessageRow({ message, children }: { message: Message; children?: Compon
   const sent = new Date(message.created_at);
   const row = useRef<HTMLElement>(null);
   const isTarget = store.target.value === message.id;
+  // Messages are only shown inside their channel.
+  const channel = store.selected.value!;
   const deleteQuestion =
     message.author_id === mine
       ? 'Delete this message?'
@@ -209,7 +213,10 @@ function MessageRow({ message, children }: { message: Message; children?: Compon
   }
 
   return (
-    <article class={`message ${isTarget ? 'target' : ''}`} ref={row}>
+    <article
+      class={`message ${isTarget ? 'target' : ''} ${store.isForUs(message) ? 'for-us' : ''}`}
+      ref={row}
+    >
       <Avatar name={message.author_name} />
       <div class="message-main">
         <div class="message-own">
@@ -229,6 +236,7 @@ function MessageRow({ message, children }: { message: Message; children?: Compon
           {editing.value ? (
             <Composer
               focus
+              channel={channel}
               label="Edit message"
               text={message.body}
               onCancel={() => (editing.value = false)}
@@ -239,7 +247,7 @@ function MessageRow({ message, children }: { message: Message; children?: Compon
               }}
             />
           ) : (
-            <Formatted body={message.body} />
+            <Formatted message={message} />
           )}
           {message.previews.length > 0 && <Previews message={message} />}
           <div class="message-actions">
@@ -309,6 +317,7 @@ function MessageRow({ message, children }: { message: Message; children?: Compon
         {replying.value && (
           <Composer
             focus
+            channel={channel}
             label={`Reply to ${message.author_name}`}
             onCancel={() => (replying.value = false)}
             onSend={async (body) => {
@@ -325,6 +334,7 @@ function MessageRow({ message, children }: { message: Message; children?: Compon
 }
 
 interface ComposerProps {
+  channel: Channel;
   label: string;
   focus?: boolean;
   /** What the input starts with. */
@@ -333,8 +343,9 @@ interface ComposerProps {
   onCancel?: () => void;
 }
 
-function Composer({ label, focus, text, onSend, onCancel }: ComposerProps) {
+function Composer({ channel, label, focus, text, onSend, onCancel }: ComposerProps) {
   const input = useRef<HTMLTextAreaElement>(null);
+  const suggestions = useSuggestions(input, channel);
   const busy = useRef(false);
   const formatting = useSignal(false);
 
@@ -364,6 +375,7 @@ function Composer({ label, focus, text, onSend, onCancel }: ComposerProps) {
     busy.current = true;
     el.value = '';
     fit();
+    suggestions.close();
     if (!(await onSend(body)) && !el.value) {
       el.value = body; // Give the text back when sending failed.
       fit();
@@ -379,6 +391,7 @@ function Composer({ label, focus, text, onSend, onCancel }: ComposerProps) {
         void submit();
       }}
     >
+      {suggestions.list}
       {formatting.value && <FormatBar input={input} />}
       <button
         type="button"
@@ -397,8 +410,15 @@ function Composer({ label, focus, text, onSend, onCancel }: ComposerProps) {
         maxLength={4000}
         aria-label={label}
         placeholder={label}
-        onInput={fit}
+        onInput={() => {
+          fit();
+          suggestions.update();
+        }}
+        onClick={suggestions.update}
+        onKeyUp={(e) => /^(Arrow(Left|Right)|Home|End)$/.test(e.key) && suggestions.update()}
+        onBlur={suggestions.close}
         onKeyDown={(e) => {
+          if (suggestions.onKeyDown(e)) return e.preventDefault();
           if (e.key === 'Escape') onCancel?.();
           if (formatKey(e)) return e.preventDefault();
           // On-screen keyboards have no Shift+Enter, so there Enter makes a new line.

@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
 
 use crate::{
-    chat::{Channel, Message, Reaction},
+    chat::{Channel, Level, Message, Reaction},
     guild::Guild,
 };
 
@@ -42,9 +42,15 @@ pub enum ServerMsg {
     ChannelDeleted {
         channel_id: String,
     },
-    /// This user has seen the newest message, perhaps on another device.
+    /// This user has seen everything up to this message, perhaps on another device.
     ChannelRead {
         channel_id: String,
+        message_id: String,
+    },
+    /// This user chose what to be notified of, perhaps on another device.
+    ChannelLevel {
+        channel_id: String,
+        level: Level,
     },
     /// `root_reply_count` is set when the message is a reply.
     MessageCreated {

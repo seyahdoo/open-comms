@@ -430,6 +430,12 @@ dialog h2 {
   box-shadow: 0 6px 24px #0003;
 }
 
+.menu-list p {
+  padding: 4px 10px 6px;
+  color: var(--dim);
+  font-size: 13px;
+}
+
 .menu-list button {
   display: flex;
   align-items: center;
@@ -555,6 +561,35 @@ dialog.wide {
 .channel.unread {
   color: var(--text);
   font-weight: 700;
+}
+
+.channel.muted {
+  opacity: 0.6;
+}
+
+.pings {
+  min-width: 20px;
+  margin-left: auto;
+  padding: 0 6px;
+  border-radius: 99px;
+  background: var(--danger);
+  color: light-dark(#ffffff, #2a0a06);
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 20px;
+  text-align: center;
+}
+
+.guild .pings {
+  position: absolute;
+  top: -8px;
+  right: -8px;
+  border: 2px solid var(--side);
+}
+
+.guild:has(.pings)::after,
+.channel:has(.pings)::after {
+  content: none !important;
 }
 
 .channel.unread::after {
@@ -808,6 +843,23 @@ div.body ol {
   list-style: revert;
 }
 
+.mention {
+  padding: 1px 3px;
+  border-radius: 4px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.mention.own {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+.message.for-us > .message-main > .message-own {
+  box-shadow: inset 3px 0 var(--accent);
+}
+
 .previews {
   display: grid;
   justify-items: start;
@@ -981,6 +1033,45 @@ p.gone {
   border-left-color: transparent;
 }
 
+.suggestions {
+  position: absolute;
+  z-index: 1;
+  bottom: 100%;
+  left: 0;
+  width: min(100%, 340px);
+  margin-bottom: 4px;
+  padding: 6px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--raised);
+  box-shadow: 0 6px 24px #0003;
+}
+
+.suggestions button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 6px 8px;
+  border-radius: 6px;
+  text-align: left;
+}
+
+.suggestions button:hover,
+.suggestions [aria-selected='true'] {
+  background: var(--accent-soft);
+}
+
+.suggestions .avatar {
+  width: 24px;
+  height: 24px;
+  font-size: 12px;
+}
+
+.suggestions small {
+  color: var(--dim);
+}
+
 .format-bar {
   display: flex;
   width: 100%;
@@ -1004,6 +1095,7 @@ p.gone {
 }
 
 .composer {
+  position: relative;
   display: flex;
   flex-wrap: wrap;
   align-items: end;

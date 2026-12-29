@@ -327,32 +327,36 @@ impl Resolve for PublicOnly {
 /// The addresses in a message that get a preview, without those inside code.
 pub fn links(body: &str) -> Vec<String> {
     let mut found = Vec::new();
-    // Code is between the marks, which is every second part.
-    for text in body.split("```").step_by(2) {
-        for text in text.lines().flat_map(|line| line.split('`').step_by(2)) {
-            let mut rest = text;
-            while let Some(start) = rest
-                .find("https://")
-                .into_iter()
-                .chain(rest.find("http://"))
-                .min()
-            {
-                rest = &rest[start..];
-                let end = rest.find(|c: char| c.is_whitespace() || "<>\"".contains(c));
-                let (link, after) = rest.split_at(end.unwrap_or(rest.len()));
-                rest = after;
-                let link = link.trim_end_matches(|c| ".,:;!?)]}'*~".contains(c));
-                if link.parse::<Url>().is_ok_and(|url| is_public(&url)) {
-                    let link = link.to_owned();
-                    if !found.contains(&link) {
-                        found.push(link);
-                    }
+    for mut rest in outside_code(body) {
+        while let Some(start) = [rest.find("https://"), rest.find("http://")]
+            .into_iter()
+            .flatten()
+            .min()
+        {
+            rest = &rest[start..];
+            let end = rest.find(|c: char| c.is_whitespace() || "<>\"".contains(c));
+            let (link, after) = rest.split_at(end.unwrap_or(rest.len()));
+            rest = after;
+            let link = link.trim_end_matches(|c| ".,:;!?)]}'*~".contains(c));
+            if link.parse::<Url>().is_ok_and(|url| is_public(&url)) {
+                let link = link.to_owned();
+                if !found.contains(&link) {
+                    found.push(link);
                 }
             }
         }
     }
     found.truncate(MAX_LINKS);
     found
+}
+
+/// The parts of a message that are not code.
+pub fn outside_code(body: &str) -> impl Iterator<Item = &str> {
+    // Code is between the marks, which is every second part.
+    body.split("```")
+        .step_by(2)
+        .flat_map(|text| text.lines())
+        .flat_map(|line| line.split('`').step_by(2))
 }
 
 fn images(db: &Database) -> Collection<ImageDoc> {

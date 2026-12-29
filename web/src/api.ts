@@ -31,9 +31,15 @@ export interface Channel {
   topic: string;
 }
 
+/** What we want to be notified of. With `none`, a channel does not show up as unread either. */
+export type Level = 'all' | 'mentions' | 'none';
+
 /** A channel as the list of channels has it. */
 export interface OwnChannel extends Channel {
   unread: boolean;
+  /** How many unread messages are meant for us. In conversations that is all of them. */
+  pings: number;
+  level: Level;
   /** Id of the newest message. */
   last_message: string | null;
 }
@@ -69,6 +75,11 @@ export interface Message {
   reactions: Reaction[];
   pinned: boolean;
   previews: Preview[];
+  /** Who is mentioned by name. */
+  mentions: User[];
+  everyone: boolean;
+  /** Who wrote the message that this one replies to. */
+  reply_to: string | null;
 }
 
 export interface Page {
@@ -108,7 +119,8 @@ export type ServerMsg =
   | { type: 'channel_created'; channel: Channel }
   | { type: 'channel_changed'; channel: Channel }
   | { type: 'channel_deleted'; channel_id: string }
-  | { type: 'channel_read'; channel_id: string }
+  | { type: 'channel_read'; channel_id: string; message_id: string }
+  | { type: 'channel_level'; channel_id: string; level: Level }
   | { type: 'message_created'; message: Message; root_reply_count: number | null }
   | { type: 'message_changed'; message: Message; root_reply_count: number | null }
   | {
@@ -185,7 +197,10 @@ export const api = {
   updateGuild: (guild: string, change: { name?: string; members_invite?: boolean }) =>
     call<void>('PATCH', `/guilds/${guild}`, change),
   leaveGuild: (guild: string) => call<void>('DELETE', `/guilds/${guild}/members/me`),
-  members: (guild: string) => call<User[]>('GET', `/guilds/${guild}/members`),
+  guildMembers: (guild: string) => call<User[]>('GET', `/guilds/${guild}/members`),
+  /** Everyone who can see a channel. */
+  members: async (channel: Channel) =>
+    channel.guild_id && !channel.private ? api.guildMembers(channel.guild_id) : channel.members,
   setRole: (guild: string, member: string, role: Role) =>
     call<void>('PUT', `/guilds/${guild}/members/${member}/role`, { role }),
   removeMember: (guild: string, member: string) =>
@@ -204,7 +219,10 @@ export const api = {
 
   /** The channels of all guilds that we are in, and our conversations. */
   channels: () => call<OwnChannel[]>('GET', '/channels'),
-  markRead: (channel: string) => call<void>('PUT', `/channels/${channel}/read`),
+  markRead: (channel: string, message: string) =>
+    call<void>('PUT', `/channels/${channel}/read`, { message_id: message }),
+  setLevel: (channel: string, level: Level) =>
+    call<void>('PUT', `/channels/${channel}/notifications`, { level }),
   createChannel: (guild: string, name: string, kind: 'text' | 'voice', closed: boolean) =>
     call<Channel>('POST', '/channels', { guild_id: guild, name, kind, private: closed }),
   updateChannel: (channel: string, change: { name?: string; topic?: string }) =>

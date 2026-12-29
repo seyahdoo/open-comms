@@ -7,6 +7,7 @@ import * as device from './device';
 import { Conversations, NewChat, NoConversation } from './direct';
 import { codeIn, GuildHeader, GuildRail, Invite, invitedWith, NoGuild } from './guilds';
 import { Icon } from './icons';
+import { NotificationChoice, PingCount } from './mention';
 import { connected } from './socket';
 import * as sound from './sound';
 import * as store from './store';
@@ -146,6 +147,7 @@ function Main() {
           {!connected.value && <span class="offline">Reconnecting…</span>}
           {channel && (
             <Fragment key={channel.id}>
+              {channel.kind !== 'voice' && <NotificationChoice channel={channel} />}
               {channel.kind !== 'voice' && <PinnedMessages channel={channel} />}
               <ChannelSettings channel={channel} />
             </Fragment>
@@ -251,7 +253,10 @@ function DeviceButtons() {
       <dialog ref={settings} aria-label="Notifications">
         <form method="dialog">
           <h1>Notifications</h1>
-          <p>This device gets one for every new message while the app is not on screen.</p>
+          <p>
+            This device gets one for every new message while the app is not on screen. The bell on top
+            of a channel changes that for the channel, on all your devices.
+          </p>
           <label class="choice">
             <input
               type="checkbox"
@@ -396,13 +401,14 @@ function ChannelList(props: { guild: string; kind: 'text' | 'voice'; title: stri
           .map((c) => (
             <li key={c.id}>
               <button
-                class={`channel ${store.unread.value.has(c.id) ? 'unread' : ''}`}
+                class={`channel ${store.stateOf(c)}`}
                 aria-current={c.id === store.selectedId.value ? 'page' : undefined}
                 onClick={() => store.select(c.id)}
               >
                 <ChannelIcon channel={c} />
                 <span class="name">{c.name}</span>
                 {c.private && kind === 'voice' && <Icon name="lock" />}
+                <PingCount count={store.pings.value.get(c.id) ?? 0} />
               </button>
               {kind === 'voice' && <Occupants people={store.rooms.value.get(c.id) ?? []} />}
             </li>

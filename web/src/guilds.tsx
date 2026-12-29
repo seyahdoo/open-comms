@@ -6,6 +6,7 @@ import { api, type Guild, type Role, type User } from './api';
 import { Avatar, hueOf } from './app';
 import { DirectButton } from './direct';
 import { Icon } from './icons';
+import { PingCount } from './mention';
 import * as store from './store';
 
 /** Invite links end in `#invite=CODE`. Browsers do not send that part, so it stays out of logs. */
@@ -25,7 +26,9 @@ export function GuildRail() {
       <DirectButton />
       <ul>
         {store.guilds.value.map((g) => {
-          const unread = channels.some((c) => c.guild_id === g.id && store.unread.value.has(c.id));
+          const own = channels.filter((c) => c.guild_id === g.id);
+          const unread = own.some((c) => store.unread.value.has(c.id));
+          const pings = own.reduce((sum, c) => sum + (store.pings.value.get(c.id) ?? 0), 0);
           return (
             <li key={g.id}>
               <button
@@ -37,6 +40,7 @@ export function GuildRail() {
                 onClick={() => store.selectGuild(g.id)}
               >
                 {initials(g.name)}
+                <PingCount count={pings} />
               </button>
             </li>
           );
@@ -179,7 +183,7 @@ export function GuildHeader({ guild }: { guild: Guild }) {
   }
 
   async function load() {
-    members.value = await api.members(guild.id);
+    members.value = await api.guildMembers(guild.id);
     if (managing) invites.value = (await api.openInvites(guild.id)).count;
   }
 
