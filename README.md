@@ -139,6 +139,7 @@ docker compose -p open-comms-test down -v
 | `web/src/device.ts` | Installing the app, and turning on notifications |
 | `web/public/sw.js` | Shows the notifications, also while the app is closed |
 | `web/src/voice.ts` | The client's side of voice |
+| `web/src/sound.ts` | Plays the call, on the loudspeaker or the earpiece |
 | `e2e/` | Browser tests |
 
 Voice uses two WebRTC connections per person: one to send, which only the browser offers, and one to
@@ -150,6 +151,8 @@ conflicting offers to untangle. All media uses a single UDP port.
 - Phone browsers cannot share their screen; they can watch. Which kinds of sound can be shared depends
   on the browser and system.
 - Notifications stop when a login ends, which is after 30 days, until the person signs in again.
+- Earpiece or loudspeaker can be chosen during a call on iPhones with iOS 26 or later, and in Chrome on
+  Android. The screen stays on at the ear, because web apps cannot turn it off.
 - Voice can still cut out on phones while the app is in the background.
 - There is no TURN server, so voice fails on networks that block UDP.
 - After 10 wrong passwords a name is locked for 15 minutes. Someone could use that to keep another

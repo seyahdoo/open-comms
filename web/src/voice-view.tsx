@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'preact/hooks';
 import type { Channel } from './api';
 import { Avatar, VoiceButtons } from './app';
 import { Icon } from './icons';
+import * as sound from './sound';
 import * as store from './store';
 import * as voice from './voice';
 
@@ -18,8 +19,8 @@ export function VoiceChannel({ channel }: { channel: Channel }) {
 
   return (
     <div class="voice">
-      {voice.soundBlocked.value && (
-        <button class="primary" onClick={voice.enableSound}>
+      {sound.soundBlocked.value && (
+        <button class="primary" onClick={sound.enableSound}>
           Turn on sound
         </button>
       )}
