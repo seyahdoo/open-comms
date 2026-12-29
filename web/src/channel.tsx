@@ -66,7 +66,7 @@ export function PinnedMessages({ channel }: { channel: Channel }) {
   );
 }
 
-/** For everyone in a group chat or a private channel, and for those who manage a channel. */
+/** For everyone in a group chat or a channel that not everyone sees, and for those who manage a channel. */
 export function ChannelSettings({ channel }: { channel: Channel }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const error = useSignal('');
@@ -101,16 +101,11 @@ export function ChannelSettings({ channel }: { channel: Channel }) {
     }
   }
 
-  function removePerson(id: string, name: string) {
-    if (!confirm(`Remove ${name} from ${channel.name}?`)) return;
-    void run(() => api.removePerson(channel.id, id), false);
-  }
-
   function leave() {
     const warning =
       channel.members.length === 1
         ? 'You are the only one here. If you leave, all messages are deleted. Leave?'
-        : `Leave ${group ? 'this group chat' : channel.name}? You can only come back when someone adds you.`;
+        : 'Leave this group chat? You can only come back when someone adds you.';
     if (!confirm(warning)) return;
     dialog.current?.close();
     void store.leaveChat(channel.id);
@@ -147,32 +142,23 @@ export function ChannelSettings({ channel }: { channel: Channel }) {
               <button class="primary">Save</button>
             </form>
           )}
+          <ChannelRules channel={channel} run={(action) => run(action, false)} />
           {closed && (
             <section>
-              <h2>Members ({channel.members.length})</h2>
+              <h2>{group ? 'Members' : 'People who see this'} ({channel.members.length})</h2>
               <ul class="members">
                 {channel.members.map((m) => (
                   <li key={m.id}>
                     <Avatar name={m.name} presence />
                     <span class="name">{m.name}</span>
-                    {manages && !group && m.id !== store.me.value?.id && (
-                      <button
-                        class="link error"
-                        aria-label={`Remove ${m.name}`}
-                        onClick={() => removePerson(m.id, m.name)}
-                      >
-                        Remove
-                      </button>
-                    )}
                   </li>
                 ))}
               </ul>
-              {manages && (
+              {group && (
                 <>
                   <PeopleDialog
                     title="Add people"
                     action="Add"
-                    guild={channel.guild_id}
                     without={channel.members.map((m) => m.id)}
                     onChoose={(people) => api.addPeople(channel.id, people)}
                     button={(open) => (
@@ -188,14 +174,13 @@ export function ChannelSettings({ channel }: { channel: Channel }) {
               )}
             </section>
           )}
-          <ChannelRules channel={channel} run={(action) => run(action, false)} />
           {error.value && (
             <p class="error" role="alert">
               {error.value}
             </p>
           )}
           <div class="dialog-end">
-            {closed && (
+            {group && (
               <button class="link error" onClick={leave}>
                 Leave
               </button>

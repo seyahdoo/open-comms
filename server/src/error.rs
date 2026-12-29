@@ -61,8 +61,12 @@ impl From<mongodb::error::Error> for Error {
     }
 }
 
-/// True when an insert hit a unique index.
+/// True when an insert or a change hit a unique index.
 pub fn is_duplicate(e: &mongodb::error::Error) -> bool {
     use mongodb::error::{ErrorKind, WriteFailure};
-    matches!(&*e.kind, ErrorKind::Write(WriteFailure::WriteError(w)) if w.code == 11000)
+    match &*e.kind {
+        ErrorKind::Write(WriteFailure::WriteError(w)) => w.code == 11000,
+        ErrorKind::Command(c) => c.code == 11000, // From `find_one_and_update`.
+        _ => false,
+    }
 }

@@ -67,9 +67,7 @@ export function manages(channel: Channel): boolean {
   if (channel.kind === 'group') return true;
   const home = guilds.value.find((g) => g.id === channel.guild_id);
   if (!home) return false;
-  if (allows(home, me.value?.id, 'manage_channels')) return true;
-  // Once nobody who may is left in a private channel, those who are have to do it.
-  return channel.private && !channel.members.some((m) => allows(home, m.id, 'manage_channels'));
+  return allows(home, me.value?.id, 'manage_channels');
 }
 
 export function roleIn(guild: Guild, member: string | undefined): Role {
@@ -550,10 +548,9 @@ export async function createChannel(
   guild: string,
   name: string,
   kind: 'text' | 'voice',
-  closed: boolean,
 ): Promise<boolean> {
   return attempt(async () => {
-    const channel = await api.createChannel(guild, name, kind, closed);
+    const channel = await api.createChannel(guild, name, kind);
     addChannel(channel);
     await select(channel.id);
   });

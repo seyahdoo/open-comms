@@ -25,7 +25,9 @@ export type Permission =
   | 'delete_messages'
   | 'manage_channels'
   | 'remove_people'
-  | 'manage_guild';
+  | 'manage_guild'
+  /** Only for single channels. */
+  | 'view';
 
 /** Some of the people in a guild, and what they may do on top of what everyone may. */
 export interface Group {
@@ -44,9 +46,9 @@ export interface Channel {
   /** Empty for conversations that nobody has named. */
   name: string;
   kind: 'text' | 'voice' | 'direct' | 'group';
-  /** Whether only its members can see it, out of the people in the guild. */
+  /** Whether only some of the people in the guild can see it. */
   private: boolean;
-  /** Who is in a conversation or a private channel, including us. Empty for other channels. */
+  /** Who is in a conversation or sees a private channel, including us. Empty for other channels. */
   members: User[];
   topic: string;
   /** Where the channel differs from its guild. At most one for each permission. */
@@ -61,6 +63,11 @@ export interface Rule {
   permission: Permission;
   everyone: boolean;
   group_ids: string[];
+  /**
+   * Whether the owner and admins see the channel without being in one of the groups. Only
+   * counts for `view`, and only while there are groups.
+   */
+  admins: boolean;
 }
 
 /** What we want to be notified of. With `none`, a channel does not show up as unread either. */
@@ -347,14 +354,12 @@ export const api = {
     call<void>('PUT', `/channels/${channel}/read`, { message_id: message }),
   setLevel: (channel: string, level: Level) =>
     call<void>('PUT', `/channels/${channel}/notifications`, { level }),
-  createChannel: (guild: string, name: string, kind: 'text' | 'voice', closed: boolean) =>
-    call<Channel>('POST', '/channels', { guild_id: guild, name, kind, private: closed }),
+  createChannel: (guild: string, name: string, kind: 'text' | 'voice') =>
+    call<Channel>('POST', '/channels', { guild_id: guild, name, kind }),
   updateChannel: (channel: string, change: { name?: string; topic?: string }) =>
     call<void>('PATCH', `/channels/${channel}`, change),
   setRules: (channel: string, rules: Rule[]) =>
     call<void>('PUT', `/channels/${channel}/rules`, rules),
-  removePerson: (channel: string, person: string) =>
-    call<void>('DELETE', `/channels/${channel}/members/${person}`),
   deleteChannel: (channel: string) => call<void>('DELETE', `/channels/${channel}`),
 
   /** The newest messages of a channel, or those next to the one with this id. */

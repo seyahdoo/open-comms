@@ -86,6 +86,7 @@ pub async fn open(
         } else {
             ChannelKind::Group
         },
+        view: None,
         private: false,
         topic: String::new(),
         rules: Vec::new(),
@@ -141,9 +142,9 @@ pub async fn check_can_write(app: &App, channel: &ChannelDoc) -> Result<()> {
     ))
 }
 
-const FOR_EVERYONE: Error = Error::Invalid("Everyone in the guild can see this channel");
+const NO_CHAT: Error = Error::Invalid("Who sees this channel is chosen in its settings");
 
-/// Adds people to a group chat or a private channel.
+/// Adds people to a group chat.
 pub async fn add_people(
     State(app): State<App>,
     user: User,
@@ -151,14 +152,12 @@ pub async fn add_people(
     Json(input): Json<People>,
 ) -> Result<StatusCode> {
     let channel = chat::managed_channel(&app, &user, &id).await?;
-    let known = match channel.guild_id {
-        Some(_) if !channel.private => return Err(FOR_EVERYONE),
-        Some(guild) => guild::others(&app, &user, guild).await?,
-        None => guild::acquaintances(&app.db, user.id).await?,
-    };
-    let mut new = input.check(&known)?;
+    if channel.guild_id.is_some() {
+        return Err(NO_CHAT);
+    }
+    let mut new = input.check(&guild::acquaintances(&app.db, user.id).await?)?;
     new.retain(|id| !channel.members.contains(id));
-    if channel.guild_id.is_none() && channel.members.len() + new.len() > MAX_PEOPLE {
+    if channel.members.len() + new.len() > MAX_PEOPLE {
         return Err(TOO_MANY);
     }
     // The filter keeps two people who add others at the same moment within the limit.
@@ -179,27 +178,7 @@ pub async fn add_people(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// Takes someone else out of a private channel.
-pub async fn remove_person(
-    State(app): State<App>,
-    user: User,
-    Path((id, person)): Path<(String, String)>,
-) -> Result<StatusCode> {
-    let channel = chat::managed_channel(&app, &user, &id).await?;
-    if !channel.private {
-        return Err(Error::Invalid(
-            "People can only be removed from private channels",
-        ));
-    }
-    let person = parse_id(&person)?;
-    if person == user.id || !channel.members.contains(&person) {
-        return Err(Error::NotFound("That person is not in this channel"));
-    }
-    chat::drop_person(&app, channel._id, person).await?;
-    Ok(StatusCode::NO_CONTENT)
-}
-
-/// Leaves a group chat or a private channel. When the last person does, it is deleted.
+/// Leaves a group chat. When the last person does, it is deleted.
 pub async fn leave(
     State(app): State<App>,
     user: User,
@@ -208,8 +187,8 @@ pub async fn leave(
     let channel = open_channel(&app, &user, parse_id(&id)?).await?;
     match channel.kind {
         ChannelKind::Direct => return Err(Error::Invalid("This is not a group chat")),
-        ChannelKind::Text | ChannelKind::Voice if !channel.private => return Err(FOR_EVERYONE),
-        _ => {}
+        ChannelKind::Text | ChannelKind::Voice => return Err(NO_CHAT),
+        ChannelKind::Group => {}
     }
     let left = chat::drop_person(&app, channel._id, user.id).await?;
     if left.is_some_and(|left| left.members.is_empty()) {

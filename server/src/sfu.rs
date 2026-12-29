@@ -86,7 +86,7 @@ pub enum Command {
         channel_id: String,
         allowed: HashSet<ObjectId>,
     },
-    /// Other people can see a private channel now. Those who no longer can leave the call.
+    /// Other people can see a channel now. Those who no longer can leave the call.
     SetAudience {
         channel_id: String,
         to: To,

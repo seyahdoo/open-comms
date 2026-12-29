@@ -89,8 +89,6 @@ interface PeopleDialogProps {
   title: string;
   /** What the button that confirms the choice says. */
   action: string;
-  /** Only offers people from this guild. */
-  guild?: string | null;
   /** People who are not offered. */
   without?: string[];
   button: (open: () => void) => preact.JSX.Element;
@@ -99,7 +97,7 @@ interface PeopleDialogProps {
 
 /** Lets someone choose people from their guilds. */
 export function PeopleDialog(props: PeopleDialogProps) {
-  const { title, action, guild, button, onChoose } = props;
+  const { title, action, button, onChoose } = props;
   const dialog = useRef<HTMLDialogElement>(null);
   const people = useSignal<User[] | null>(null);
   const chosen = useSignal<ReadonlySet<string>>(new Set());
@@ -123,7 +121,7 @@ export function PeopleDialog(props: PeopleDialogProps) {
     dialog.current?.showModal();
     void run(async () => {
       const without = [store.me.value?.id, ...(props.without ?? [])];
-      const all = await (guild ? api.guildMembers(guild) : api.people());
+      const all = await api.people();
       people.value = all.filter((p) => !without.includes(p.id));
     });
   }

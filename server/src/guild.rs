@@ -53,6 +53,8 @@ pub enum Permission {
     RemovePeople,
     /// Rename the guild and cancel open invites.
     ManageGuild,
+    /// See a channel. Only channels can limit this.
+    View,
 }
 
 type Permissions = BTreeSet<Permission>;
@@ -73,6 +75,7 @@ impl Permission {
             Self::DeleteMessages => "You can only delete your own messages",
             Self::ManageChannels => "You are not allowed to manage the channels of this guild",
             Self::RemovePeople => "You are not allowed to remove people from this guild",
+            Self::View => "You are not allowed to see this channel",
             Self::ManageGuild => "You are not allowed to change this guild",
         })
     }
@@ -86,6 +89,39 @@ pub struct Rule {
     pub everyone: bool,
     /// May be empty, and then only the owner and admins are left.
     pub groups: Vec<ObjectId>,
+    /// Whether the owner and admins may in any case. Only a channel can be hidden from them,
+    /// and then only as long as there is a group that sees it.
+    #[serde(default = "yes")]
+    pub admins: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+/// A guild with everyone in it, to find out who sees a channel.
+pub struct Crowd {
+    guild: GuildDoc,
+    people: Vec<ObjectId>,
+}
+
+impl Crowd {
+    pub async fn load(db: &Database, id: ObjectId) -> Result<Self> {
+        let people = members(db, id).await?;
+        Ok(Self {
+            guild: find(db, id).await?,
+            people: people.into_iter().map(|m| m._id).collect(),
+        })
+    }
+
+    pub fn everyone(&self) -> &[ObjectId] {
+        &self.people
+    }
+
+    pub fn who_may(&self, rule: &Rule) -> Vec<ObjectId> {
+        let people = self.people.iter().copied();
+        people.filter(|id| self.guild.fits(rule, *id)).collect()
+    }
 }
 
 /// Some of the people in a guild, and what they may do on top of what everyone may.
@@ -180,7 +216,12 @@ impl GuildDoc {
         let Some(rule) = rules.iter().find(|r| r.permission == what) else {
             return self.allows(member, what);
         };
-        self.role_of(member) >= Role::Admin
+        self.fits(rule, member)
+    }
+
+    fn fits(&self, rule: &Rule, member: ObjectId) -> bool {
+        let for_admins = rule.admins || rule.groups.is_empty();
+        (for_admins && self.role_of(member) >= Role::Admin)
             || rule.everyone
             || self
                 .groups
@@ -430,11 +471,32 @@ pub async fn end_forbidden_calls(app: &App, id: ObjectId) -> Result<()> {
     Ok(())
 }
 
-/// Everyone else in a guild that the user is in.
-pub async fn others(app: &App, user: &User, id: ObjectId) -> Result<Vec<Member>> {
-    let guild = open_as(app, user, &id.to_hex(), Role::Member).await?;
-    let all = members(&app.db, guild._id).await?.into_iter();
-    Ok(all.filter(|m| m._id != user.id).map(Member::from).collect())
+/// Adds a group for people who were in a private channel, from when there were such channels.
+/// Everyone in the guild sees the names of groups, so this one gives nothing away.
+pub async fn add_private_group(
+    db: &Database,
+    id: ObjectId,
+    people: &[ObjectId],
+) -> Result<ObjectId> {
+    let guild = find(db, id).await?;
+    let taken = |key: &str| guild.groups.iter().any(|g| g.name_key == key);
+    let number = (1..)
+        .find(|n| !taken(&format!("private {n}")))
+        .unwrap_or_default();
+    let group = GroupDoc {
+        _id: ObjectId::new(),
+        name: format!("Private {number}"),
+        name_key: format!("private {number}"),
+        permissions: Permissions::new(),
+        members: people.to_vec(),
+    };
+    guilds(db)
+        .update_one(
+            doc! { "_id": id },
+            doc! { "$push": { "groups": to_bson(&group)? } },
+        )
+        .await?;
+    Ok(group._id)
 }
 
 /// The name of a guild and the ids of everyone in it, for notifications.
@@ -548,7 +610,10 @@ async fn change_permissions(
         return Ok(None);
     };
     end_forbidden_calls(app, guild._id).await?;
-    Ok(Some(show(app, guild)))
+    let id = guild._id;
+    let guild = show(app, guild);
+    chat::update_audiences(app, id).await?;
+    Ok(Some(guild))
 }
 
 pub async fn create(
@@ -585,6 +650,7 @@ pub async fn update(
     }
     if let Some(everyone) = &input.everyone {
         guild.require(user.id, Role::Admin)?;
+        check_guild_wide(everyone)?;
         set.insert("everyone", to_bson(everyone)?);
     }
     if set.is_empty() {
@@ -592,6 +658,15 @@ pub async fn update(
     }
     change_permissions(&app, doc! { "_id": guild._id }, doc! { "$set": set }).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+fn check_guild_wide(permissions: &Permissions) -> Result<()> {
+    if permissions.contains(&Permission::View) {
+        return Err(Error::Invalid(
+            "Who sees a channel is chosen in the channel",
+        ));
+    }
+    Ok(())
 }
 
 fn to_bson(value: &impl Serialize) -> Result<Bson> {
@@ -634,6 +709,7 @@ pub async fn create_group(
 ) -> Result<(StatusCode, Json<GroupId>)> {
     let guild = open_as(&app, &user, &id, Role::Admin).await?;
     let (name, name_key) = group_name(&input.name)?;
+    check_guild_wide(&input.permissions)?;
     if guild.groups.len() >= MAX_GROUPS as usize {
         return Err(Error::Invalid("A guild can have up to 25 groups"));
     }
@@ -692,6 +768,7 @@ pub async fn update_group(
         set.insert("groups.$.name_key", key);
     }
     if let Some(permissions) = &input.permissions {
+        check_guild_wide(permissions)?;
         set.insert("groups.$.permissions", to_bson(permissions)?);
     }
     if set.is_empty() {
@@ -724,7 +801,9 @@ pub async fn add_to_group(
     let member = member_of(&app, &guild, &member).await?;
     let filter = doc! { "_id": guild._id, "groups._id": group };
     let update = doc! { "$addToSet": { "groups.$.members": member } };
-    change(&app, filter, update).await?.ok_or(NO_GROUP)?;
+    change_permissions(&app, filter, update)
+        .await?
+        .ok_or(NO_GROUP)?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -852,7 +931,6 @@ async fn drop_member(app: &App, guild: &GuildDoc, member: ObjectId) -> Result<()
         .update_one(doc! { "_id": member }, doc! { "$pull": { "guilds": id } })
         .await?;
     app.bus.publish(Event::Left { user: member, id });
-    chat::drop_from_guild(app, id, member).await?;
     // They are an ordinary member if they ever come back.
     let mut gone = Document::new();
     if guild.admins.contains(&member) {
@@ -865,6 +943,7 @@ async fn drop_member(app: &App, guild: &GuildDoc, member: ObjectId) -> Result<()
     if !gone.is_empty() {
         change(app, doc! { "_id": id }, doc! { "$pull": gone }).await?;
     }
+    chat::update_audiences(app, id).await?;
     Ok(())
 }
 
@@ -941,6 +1020,7 @@ async fn add_member(app: &App, user: ObjectId, id: ObjectId) -> Result<Guild> {
         .update_one(doc! { "_id": user }, doc! { "$addToSet": { "guilds": id } })
         .await?;
     own_if_first(&app.db, user, id).await?;
+    chat::update_audiences(app, id).await?;
     let guild = Guild::from(find(&app.db, id).await?);
     app.bus.publish(Event::Joined {
         user,
@@ -982,6 +1062,9 @@ pub async fn make_owner(db: &Database, name: &str) -> anyhow::Result<()> {
     guilds(db)
         .update_one(doc! { "_id": guild._id }, update)
         .await?;
+    chat::store_audiences(db, guild._id)
+        .await
+        .map_err(|e| anyhow::anyhow!(e.reason()))?;
     println!(
         "{} now owns {}. Open apps show it after a reload.",
         person.name, guild.name
@@ -1023,6 +1106,7 @@ mod tests {
                 permission: Permission::Write,
                 everyone,
                 groups,
+                admins: true,
             }];
             [owner, admin, helper, member]
                 .map(|person| guild.allows_in(&rules, person, Permission::Write))
@@ -1031,6 +1115,21 @@ mod tests {
         assert_eq!(in_channel(false, vec![]), [true, true, false, false]);
         assert_eq!(in_channel(false, vec![helpers]), [true, true, true, false]);
         assert_eq!(in_channel(true, vec![]), [true; 4]);
+
+        // A channel can be hidden from the owner and admins, but not from everybody.
+        let mut rule = Rule {
+            permission: Permission::View,
+            everyone: false,
+            groups: vec![helpers],
+            admins: false,
+        };
+        let crowd = Crowd {
+            guild,
+            people: vec![owner, admin, helper, member],
+        };
+        assert_eq!(crowd.who_may(&rule), [helper]);
+        rule.groups.clear();
+        assert_eq!(crowd.who_may(&rule), [owner, admin]);
     }
 
     #[test]
