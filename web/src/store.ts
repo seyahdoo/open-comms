@@ -87,13 +87,18 @@ export function allows(guild: Guild, member: string | undefined, what: Permissio
 }
 
 /**
- * Whether we may do something in the guild of a channel. In conversations outside of guilds,
+ * Whether we may do something in a channel. In conversations outside of guilds,
  * everyone may do the usual things. The server checks it again.
  */
 export function may(channel: Channel, what: Permission): boolean {
   if (channel.guild_id === null) return what !== 'delete_messages';
   const home = guilds.value.find((g) => g.id === channel.guild_id);
-  return !!home && allows(home, me.value?.id, what);
+  if (!home) return false;
+  const own = me.value?.id ?? '';
+  const rule = channel.rules.find((r) => r.permission === what);
+  if (!rule || roleIn(home, own) !== 'member') return allows(home, own, what);
+  const { everyone, group_ids: chosen } = rule;
+  return everyone || home.groups.some((g) => chosen.includes(g.id) && g.member_ids.includes(own));
 }
 
 /** On phones, whether the list of guilds and channels is showing. */
@@ -700,6 +705,7 @@ function onServerMessage(msg: ServerMsg) {
     case 'channel_created':
     case 'channel_changed':
       addChannel(msg.channel);
+      leaveForbiddenCall();
       if (msg.channel.members.some((m) => !people.value.has(m.name))) void attempt(loadPeople);
       break;
     case 'channel_read':
@@ -778,7 +784,7 @@ function leaveForbiddenCall() {
   const channel = channels.value.find((c) => c.id === voice.channelId.value);
   if (!channel || may(channel, 'voice')) return;
   voice.leave();
-  notify('You are no longer allowed to join calls in this guild');
+  notify(`You are no longer allowed to join calls in ${channel.name}`);
 }
 
 /** Loads the current state, both at the start and after a lost connection. */

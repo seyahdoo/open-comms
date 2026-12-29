@@ -1,7 +1,7 @@
 // What people may do in a guild: everyone, and those in its groups.
 
 import { useSignal } from '@preact/signals';
-import { api, type Group, type Guild, type Permission, type User } from './api';
+import { api, type Channel, type Group, type Guild, type Permission, type Rule, type User } from './api';
 import { Avatar } from './profile';
 import * as store from './store';
 
@@ -213,6 +213,125 @@ function PermissionChoices({ chosen, implied = [], onChange }: ChoicesProps) {
           </span>
         </label>
       ))}
+    </div>
+  );
+}
+
+/** What can be chosen for a single channel, as the end of "Who may". */
+const IN_CHANNEL: Record<'text' | 'voice', [Permission, string][]> = {
+  text: [
+    ['write', 'write messages'],
+    ['pin', 'pin messages'],
+    ['mention_everyone', 'mention everyone'],
+    ['delete_messages', 'delete other people’s messages'],
+  ],
+  voice: [['voice', 'join calls']],
+};
+
+/** Where a channel differs from its guild. Only for the owner and admins. */
+export function ChannelRules({ channel, run }: { channel: Channel; run: Props['run'] }) {
+  const guild = store.guilds.value.find((g) => g.id === channel.guild_id);
+  if (!guild || (channel.kind !== 'text' && channel.kind !== 'voice')) return null;
+  if (store.roleIn(guild, store.me.value?.id) === 'member') return null;
+
+  function change(permission: Permission, rule: Rule | null) {
+    const rules = channel.rules.filter((r) => r.permission !== permission);
+    if (rule) rules.push(rule);
+    return run(() => api.setRules(channel.id, known(guild!, rules)));
+  }
+
+  return (
+    <section class="groups">
+      <h2>Permissions</h2>
+      <p>
+        <small>The owner and admins can always do everything.</small>
+      </p>
+      {IN_CHANNEL[channel.kind].map(([permission, label]) => (
+        <RuleChoice
+          key={permission}
+          label={`Who may ${label}`}
+          guild={guild}
+          permission={permission}
+          rule={channel.rules.find((r) => r.permission === permission)}
+          onChange={(rule) => change(permission, rule)}
+        />
+      ))}
+    </section>
+  );
+}
+
+/** Without groups that have been deleted in the meantime. */
+function known(guild: Guild, rules: Rule[]): Rule[] {
+  const exists = (id: string) => guild.groups.some((g) => g.id === id);
+  return rules.map((r) => ({ ...r, group_ids: r.group_ids.filter(exists) }));
+}
+
+interface RuleProps {
+  label: string;
+  guild: Guild;
+  permission: Permission;
+  rule: Rule | undefined;
+  onChange: (rule: Rule | null) => Promise<void>;
+}
+
+function RuleChoice({ label, guild, permission, rule: current, onChange }: RuleProps) {
+  const busy = useSignal(false);
+  /** What was just chosen, until the server has shown the change to everyone. */
+  const wanted = useSignal<Rule | null>(null);
+  const rule = busy.value ? wanted.value : current;
+  const chosen = !rule ? 'guild' : rule.everyone ? 'everyone' : 'groups';
+
+  async function change(next: Rule | null) {
+    wanted.value = next;
+    busy.value = true;
+    await onChange(next);
+    busy.value = false;
+  }
+
+  function toggle(group: string, on: boolean) {
+    const others = rule!.group_ids.filter((id) => id !== group);
+    void change({ ...rule!, group_ids: on ? [...others, group] : others });
+  }
+
+  return (
+    <div class="rule">
+      <label>
+        {label}
+        <select
+          value={chosen}
+          disabled={busy.value}
+          onChange={(e) => {
+            const who = e.currentTarget.value;
+            const next = { permission, everyone: who === 'everyone', group_ids: [] };
+            void change(who === 'guild' ? null : next);
+          }}
+        >
+          <option value="guild">Same as in the guild</option>
+          <option value="everyone">Everyone</option>
+          <option value="groups">Only some groups</option>
+        </select>
+      </label>
+      {chosen === 'groups' && (
+        <div class="permissions" role="group" aria-label={label}>
+          {guild.groups.map((g) => (
+            <label class="choice" key={g.id}>
+              <input
+                type="checkbox"
+                disabled={busy.value}
+                checked={rule!.group_ids.includes(g.id)}
+                onChange={(e) => toggle(g.id, e.currentTarget.checked)}
+              />
+              <span class="name">{g.name}</span>
+            </label>
+          ))}
+          {!guild.groups.some((g) => rule!.group_ids.includes(g.id)) && (
+            <small>
+              For now, only the owner and admins.
+              {!guild.groups.length && ' You can make groups in the guild’s window.'}
+            </small>
+          )}
+        </div>
+      )}
     </div>
   );
 }

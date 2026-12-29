@@ -5,6 +5,7 @@ import { useRef } from 'preact/hooks';
 import { api, type Channel, type Message } from './api';
 import { PeopleDialog } from './direct';
 import { FoundMessages } from './found';
+import { ChannelRules } from './groups';
 import { Icon } from './icons';
 import { Avatar } from './profile';
 import * as store from './store';
@@ -187,6 +188,7 @@ export function ChannelSettings({ channel }: { channel: Channel }) {
               )}
             </section>
           )}
+          <ChannelRules channel={channel} run={(action) => run(action, false)} />
           {error.value && (
             <p class="error" role="alert">
               {error.value}

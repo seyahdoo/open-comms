@@ -1040,7 +1040,7 @@ test('groups give their members more, and everyone can be given less', async ({ 
   await expect(cem.page.locator('.voice-status')).toHaveCount(0);
   await expect(bob.page.locator('.people li')).toHaveText([new RegExp(bob.name)]);
   await expect(cem.page.getByRole('button', { name: 'Join voice' })).toHaveCount(0);
-  await expect(cem.page.getByText('You are not allowed to join calls in this guild.')).toBeVisible();
+  await expect(cem.page.getByText('You are not allowed to join calls here.')).toBeVisible();
   expect((await owner.delete(`${helper}/${bobId}`)).status()).toBe(204);
   await expect(bob.page.locator('.voice-status')).toHaveCount(0);
 
@@ -1051,6 +1051,89 @@ test('groups give their members more, and everyone can be given less', async ({ 
   const back = await (await request.post('/api/guilds/join', { data: { invite } })).json();
   expect(back.groups[0].member_ids).toEqual([]);
   expect(back.everyone).toEqual([]);
+  expect([...ada.errors, ...bob.errors, ...cem.errors]).toEqual([]);
+});
+
+test('a channel can have permissions of its own', async ({ browser }) => {
+  const { people, guild } = await newCrew(browser, 'ada', 'bob', 'cem');
+  const [ada, bob, cem] = people as [Person, Person, Person];
+  const id = unique();
+  const owner = ada.context.request;
+  const groups = `/api/guilds/${guild}/groups`;
+  const group = async (name: string, permissions: string[]) =>
+    (await (await owner.post(groups, { data: { name, permissions } })).json()).id;
+  const press = await group('Press', []);
+  await owner.put(`${groups}/${press}/members/${await idOf(bob)}`);
+  const create = async (kind: string, name: string) =>
+    (await (await owner.post('/api/channels', { data: { guild_id: guild, name, kind } })).json()).id;
+  const [news, stage] = [await create('text', `news-${id}`), await create('voice', `stage-${id}`)];
+  const post = async (who: Person, channel: string, body: string) =>
+    (await who.context.request.post(`/api/channels/${channel}/messages`, { data: { body } })).status();
+  for (const { page } of people) await page.getByRole('button', { name: `news-${id}` }).click();
+
+  // Only the press writes the news. That shows up right away.
+  await ada.page.getByRole('button', { name: 'Channel settings' }).click();
+  const settings = ada.page.getByRole('dialog', { name: 'Channel settings' });
+  await settings.getByRole('combobox', { name: 'Who may write messages' }).selectOption('Only some groups');
+  await expect(settings).toContainText('For now, only the owner and admins.');
+  await expect(bob.page.getByText('You can read here, but not write.')).toBeVisible();
+  expect(await post(bob, news, 'x')).toBe(403);
+  await settings.getByLabel('Press').check();
+  await expect(bob.page.getByRole('textbox', { name: /^Message/ })).toBeVisible();
+  await expect(cem.page.getByText('You can read here, but not write.')).toBeVisible();
+  if (process.env.SHOTS) await ada.page.screenshot({ path: `${process.env.SHOTS}/channel-rules.png` });
+  await say(bob.page, `headline ${id}`);
+  await expect(cem.page.getByText(`headline ${id}`)).toBeVisible();
+  expect(await post(cem, news, 'x')).toBe(403);
+  expect(await post(ada, news, 'from the owner')).toBe(201);
+  await cem.page.getByRole('button', { name: 'general' }).click();
+  await say(cem.page, `elsewhere ${id}`);
+  await expect(message(cem.page, `elsewhere ${id}`)).toBeVisible();
+
+  // Only the owner and admins choose, also not those who manage channels.
+  const all = [{ permission: 'write', everyone: true, group_ids: [] }];
+  const set = (who: Person, channel: string, data: unknown) =>
+    who.context.request.put(`/api/channels/${channel}/rules`, { data });
+  await owner.patch(`${groups}/${press}`, { data: { permissions: ['manage_channels'] } });
+  expect((await bob.context.request.patch(`/api/channels/${news}`, { data: { topic: 'x' } })).status()).toBe(204);
+  expect((await set(bob, news, all)).status()).toBe(403);
+  const bobSettings = bob.page.getByRole('dialog', { name: 'Channel settings' });
+  await bob.page.getByRole('button', { name: 'Channel settings' }).click();
+  await expect(bobSettings.getByRole('button', { name: 'Save' })).toBeVisible();
+  await expect(bobSettings.getByText('Who may write')).toHaveCount(0);
+  await bobSettings.getByRole('button', { name: 'Close' }).click();
+  expect((await set(ada, stage, all)).status()).toBe(400);
+  expect((await set(ada, news, [...all, ...all])).status()).toBe(400);
+  expect((await set(ada, news, [{ ...all[0], group_ids: [news] }])).status()).toBe(404);
+
+  // A channel can also allow what the guild does not.
+  await owner.patch(`/api/guilds/${guild}`, { data: { everyone: [] } });
+  const general = (await (await owner.get('/api/channels')).json()).find(
+    (c: any) => c.guild_id === guild && c.name === 'general',
+  ).id;
+  expect(await post(cem, general, 'x')).toBe(403);
+  expect((await set(ada, general, all)).status()).toBe(204);
+  expect(await post(cem, general, `open ${id}`)).toBe(201);
+
+  // The same for calls. Whoever may no longer be in one leaves it.
+  const voice = (group_ids: string[], everyone = false) => [{ permission: 'voice', everyone, group_ids }];
+  expect((await set(ada, stage, voice([], true))).status()).toBe(204);
+  await joinVoice(cem.page, `stage-${id}`);
+  await joinVoice(bob.page, `stage-${id}`);
+  await expect(bob.page.locator('.people li')).toHaveCount(2);
+  expect((await set(ada, stage, voice([press]))).status()).toBe(204);
+  await expect(cem.page.locator('.voice-status')).toHaveCount(0);
+  await expect(cem.page.getByText('You are not allowed to join calls here.')).toBeVisible();
+  await expect(bob.page.locator('.people li')).toHaveText([new RegExp(bob.name)]);
+
+  // Without the group, nobody is left but the owner and admins.
+  expect((await owner.delete(`${groups}/${press}`)).status()).toBe(204);
+  await expect(bob.page.locator('.voice-status')).toHaveCount(0);
+  expect(await post(bob, news, 'x')).toBe(403);
+  const after = (await (await owner.get('/api/channels')).json()).find((c: any) => c.id === news);
+  expect(after.rules).toEqual([{ permission: 'write', everyone: false, group_ids: [] }]);
+  await settings.getByRole('combobox', { name: 'Who may write messages' }).selectOption('Everyone');
+  await expect.poll(() => post(bob, news, 'back')).toBe(201);
   expect([...ada.errors, ...bob.errors, ...cem.errors]).toEqual([]);
 });
 

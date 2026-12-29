@@ -49,6 +49,18 @@ export interface Channel {
   /** Who is in a conversation or a private channel, including us. Empty for other channels. */
   members: User[];
   topic: string;
+  /** Where the channel differs from its guild. At most one for each permission. */
+  rules: Rule[];
+}
+
+/**
+ * Who may do something in one channel, instead of those who may in the rest of the guild. The
+ * owner and admins always may.
+ */
+export interface Rule {
+  permission: Permission;
+  everyone: boolean;
+  group_ids: string[];
 }
 
 /** What we want to be notified of. With `none`, a channel does not show up as unread either. */
@@ -339,6 +351,8 @@ export const api = {
     call<Channel>('POST', '/channels', { guild_id: guild, name, kind, private: closed }),
   updateChannel: (channel: string, change: { name?: string; topic?: string }) =>
     call<void>('PATCH', `/channels/${channel}`, change),
+  setRules: (channel: string, rules: Rule[]) =>
+    call<void>('PUT', `/channels/${channel}/rules`, rules),
   removePerson: (channel: string, person: string) =>
     call<void>('DELETE', `/channels/${channel}/members/${person}`),
   deleteChannel: (channel: string) => call<void>('DELETE', `/channels/${channel}`),

@@ -156,6 +156,7 @@ async fn main() -> anyhow::Result<()> {
         )
         .route("/channels/{id}/read", put(chat::mark_read))
         .route("/channels/{id}/notifications", put(chat::set_level))
+        .route("/channels/{id}/rules", put(chat::set_rules))
         .route("/channels/{id}/members", post(direct::add_people))
         .route("/channels/{id}/members/me", delete(direct::leave))
         .route(
