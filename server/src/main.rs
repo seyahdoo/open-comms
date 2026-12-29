@@ -131,6 +131,15 @@ async fn main() -> anyhow::Result<()> {
         .route("/guilds/{id}/members/me", delete(guild::leave))
         .route("/guilds/{id}/members/{user}", delete(guild::remove_member))
         .route("/guilds/{id}/members/{user}/role", put(guild::set_role))
+        .route("/guilds/{id}/groups", post(guild::create_group))
+        .route(
+            "/guilds/{id}/groups/{group}",
+            patch(guild::update_group).delete(guild::delete_group),
+        )
+        .route(
+            "/guilds/{id}/groups/{group}/members/{user}",
+            put(guild::add_to_group).delete(guild::remove_from_group),
+        )
         .route(
             "/guilds/{id}/invites",
             get(guild::count_invites)

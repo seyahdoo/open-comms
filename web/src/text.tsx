@@ -23,6 +23,7 @@ export function TextChannel({ channel }: { channel: Channel }) {
   /** Newer messages are being added below old ones, which stay in place. */
   const readingOn = useRef(false);
   const title = `${channel.kind === 'text' ? '#' : ''}${store.titleOf(channel)}`;
+  const canWrite = store.may(channel, 'write');
   // A deleted message stays only while there are replies to hold together.
   const messages = store.messages.value.filter((m) => !m.deleted || m.reply_count > 0);
 
@@ -90,7 +91,8 @@ export function TextChannel({ channel }: { channel: Channel }) {
         )}
         {!messages.length && !store.loading.value && (
           <p class="empty">
-            Nothing here yet. Write the first message {channel.kind === 'text' ? 'in' : 'to'} {title}.
+            Nothing here yet.
+            {canWrite && ` Write the first message ${channel.kind === 'text' ? 'in' : 'to'} ${title}.`}
           </p>
         )}
         {messages.map((m, i) => {
@@ -114,12 +116,16 @@ export function TextChannel({ channel }: { channel: Channel }) {
           Jump to the newest messages
         </button>
       )}
-      <Composer
-        channel={channel}
-        main
-        label={`Message ${title}`}
-        onSend={(body, files) => store.post(channel.id, body, files)}
-      />
+      {canWrite ? (
+        <Composer
+          channel={channel}
+          main
+          label={`Message ${title}`}
+          onSend={(body, files) => store.post(channel.id, body, files)}
+        />
+      ) : (
+        <p class="read-only">You can read here, but not write.</p>
+      )}
       <Typing channel={channel.id} />
     </>
   );
@@ -187,6 +193,7 @@ function MessageRow({ message, children }: { message: Message; children?: Compon
   const isTarget = store.target.value === message.id;
   // Messages are only shown inside their channel.
   const channel = store.selected.value!;
+  const canWrite = store.may(channel, 'write');
   const deleteQuestion =
     message.author_id === mine
       ? 'Delete this message?'
@@ -239,7 +246,7 @@ function MessageRow({ message, children }: { message: Message; children?: Compon
               </small>
             )}
           </div>
-          {editing.value ? (
+          {editing.value && canWrite ? (
             <Composer
               focus
               channel={channel}
@@ -258,14 +265,16 @@ function MessageRow({ message, children }: { message: Message; children?: Compon
           {message.files.length > 0 && <Files files={message.files} />}
           {message.previews.length > 0 && <Previews message={message} />}
           <div class="message-actions">
-            <button
-              class="icon-button"
-              aria-label="Reply"
-              title="Reply"
-              onClick={() => (replying.value = !replying.value)}
-            >
-              <Icon name="reply" />
-            </button>
+            {canWrite && (
+              <button
+                class="icon-button"
+                aria-label="Reply"
+                title="Reply"
+                onClick={() => (replying.value = !replying.value)}
+              >
+                <Icon name="reply" />
+              </button>
+            )}
             <button
               class="icon-button"
               aria-label="Add reaction"
@@ -276,16 +285,18 @@ function MessageRow({ message, children }: { message: Message; children?: Compon
               <Icon name="smile" />
             </button>
             <Menu label="More" icon="more">
-              {message.author_id === mine && (
+              {message.author_id === mine && canWrite && (
                 <button onClick={() => (editing.value = !editing.value)}>
                   <Icon name="edit" />
                   Edit
                 </button>
               )}
-              <button onClick={() => store.togglePin(message)}>
-                <Icon name="pin" />
-                {message.pinned ? 'Unpin' : 'Pin'}
-              </button>
+              {store.may(channel, 'pin') && (
+                <button onClick={() => store.togglePin(message)}>
+                  <Icon name="pin" />
+                  {message.pinned ? 'Unpin' : 'Pin'}
+                </button>
+              )}
               <button
                 onClick={() => (saved ? store.unsave(message.id) : store.saveForLater(message.id, null))}
               >
@@ -296,7 +307,7 @@ function MessageRow({ message, children }: { message: Message; children?: Compon
                 <Icon name="clock" />
                 Remind me
               </button>
-              {(message.author_id === mine || store.managing.value) && (
+              {(message.author_id === mine || store.may(channel, 'delete_messages')) && (
                 <button
                   class="error"
                   onClick={() => confirm(deleteQuestion) && store.remove(message)}
@@ -331,7 +342,7 @@ function MessageRow({ message, children }: { message: Message; children?: Compon
             ))}
           </div>
         )}
-        {replying.value && (
+        {replying.value && canWrite && (
           <Composer
             focus
             channel={channel}

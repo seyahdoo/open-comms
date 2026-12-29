@@ -168,10 +168,17 @@ async fn handle(
             muted,
             rejoin,
         } => {
-            let Ok(channel) = chat::voice_channel(app, user, &channel_id).await else {
-                let message = "That voice channel does not exist".to_owned();
-                let _ = direct.send(ServerMsg::VoiceError { message });
-                return;
+            let channel = match chat::voice_channel(app, user, &channel_id).await {
+                Ok(channel) => channel,
+                Err(e) => {
+                    let message = match e {
+                        Error::Forbidden(reason) => reason,
+                        _ => "That voice channel does not exist",
+                    };
+                    let message = message.to_owned();
+                    let _ = direct.send(ServerMsg::VoiceError { message });
+                    return;
+                }
             };
             let (guild_id, to) = (channel.guild_id, channel.audience());
             if !rejoin {

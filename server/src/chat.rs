@@ -29,7 +29,7 @@ use crate::{
     error::{Error, Result, is_duplicate},
     events::{ServerMsg, To},
     files::{self, Attachment},
-    guild::{self, Member},
+    guild::{self, Member, Permission},
     later,
     mention::{self, Mention},
     preview::{self, Preview},
@@ -421,12 +421,27 @@ pub async fn channel_of(app: &App, user: &User, message: ObjectId) -> Result<Cha
     }
 }
 
-/// Finds a voice channel, provided the user can see it.
+/// Checks that someone who can see a channel may do this there. Conversations outside of guilds
+/// have no permissions.
+async fn check_allowed(
+    app: &App,
+    channel: &ChannelDoc,
+    person: ObjectId,
+    what: Permission,
+) -> Result<()> {
+    match channel.guild_id {
+        Some(guild) => guild::check(&app.db, guild, person, what).await,
+        None => Ok(()),
+    }
+}
+
+/// Finds a voice channel, provided the user can see it and may be in calls.
 pub async fn voice_channel(app: &App, user: &User, id: &str) -> Result<ChannelDoc> {
     let channel = open_channel(app, user, parse_id(id)?).await?;
     if channel.kind != ChannelKind::Voice {
         return Err(Error::Invalid("This is not a voice channel"));
     }
+    check_allowed(app, &channel, user.id, Permission::Voice).await?;
     Ok(channel)
 }
 
@@ -631,7 +646,7 @@ pub async fn create_channel(
     user: User,
     Json(input): Json<NewChannel>,
 ) -> Result<(StatusCode, Json<Channel>)> {
-    let guild_id = guild::open_as_admin(&app, &user, &input.guild_id).await?;
+    let guild_id = guild::open_for_channels(&app, &user, &input.guild_id).await?;
     if !matches!(input.kind, ChannelKind::Text | ChannelKind::Voice) {
         return Err(Error::Invalid("Guilds have text and voice channels"));
     }
@@ -676,13 +691,13 @@ fn name_taken(e: mongodb::error::Error) -> Error {
 /// Finds a channel, provided the user may manage it.
 pub async fn managed_channel(app: &App, user: &User, id: &str) -> Result<ChannelDoc> {
     let channel = open_channel(app, user, parse_id(id)?).await?;
+    let manage = Permission::ManageChannels;
     match (channel.guild_id, channel.kind) {
-        // Once no admin is left in a private channel, those who are have to do it.
+        // Once nobody who may is left in a private channel, those who are have to do it.
         (Some(guild), _)
-            if channel.private && !guild::has_admin(&app.db, guild, &channel.members).await? => {}
-        (Some(guild), _) => {
-            guild::open_as_admin(app, user, &guild.to_hex()).await?;
-        }
+            if channel.private
+                && !guild::allows(&app.db, guild, &channel.members, manage).await? => {}
+        (Some(guild), _) => guild::check(&app.db, guild, user.id, manage).await?,
         // Everyone in there can name it.
         (None, ChannelKind::Group) => {}
         (None, _) => return Err(Error::Invalid("This conversation has no name of its own")),
@@ -926,6 +941,7 @@ fn pinned_in(channel: &ChannelDoc) -> Document {
 pub async fn pin(State(app): State<App>, user: User, Path(id): Path<String>) -> Result<StatusCode> {
     let id = parse_id(&id)?;
     let channel = channel_of(&app, &user, id).await?;
+    check_allowed(&app, &channel, user.id, Permission::Pin).await?;
     let pinned = messages(&app.db)
         .count_documents(pinned_in(&channel))
         .await?;
@@ -945,6 +961,7 @@ pub async fn unpin(
 ) -> Result<StatusCode> {
     let id = parse_id(&id)?;
     let channel = channel_of(&app, &user, id).await?;
+    check_allowed(&app, &channel, user.id, Permission::Pin).await?;
     let unset = doc! { "$unset": { "pinned_at": "" } };
     set_pinned(&app, &channel, id, unset).await
 }
@@ -1019,12 +1036,13 @@ pub async fn post_message(
     Ok((StatusCode::CREATED, Json(message)))
 }
 
-/// Checks that messages can be written in a channel, for someone who can see it.
-pub async fn check_can_write(app: &App, channel: &ChannelDoc) -> Result<()> {
+/// Checks that someone who can see a channel can write messages in it.
+pub async fn check_can_write(app: &App, channel: &ChannelDoc, person: ObjectId) -> Result<()> {
     match channel.kind {
         ChannelKind::Voice => Err(Error::Invalid("Voice channels have no messages")),
         ChannelKind::Direct => direct::check_can_write(app, channel).await,
-        ChannelKind::Text | ChannelKind::Group => Ok(()),
+        ChannelKind::Text => check_allowed(app, channel, person, Permission::Write).await,
+        ChannelKind::Group => Ok(()),
     }
 }
 
@@ -1037,10 +1055,10 @@ pub async fn create(
     input: NewMessage,
 ) -> Result<Message> {
     let channel = open_channel_as(app, user.id, channel).await?;
-    check_can_write(app, &channel).await?;
+    check_can_write(app, &channel, user.id).await?;
     let (to, channel_id) = (channel.audience(), channel._id);
     let body = valid_body(&input.body, !input.files.is_empty())?;
-    let (mentions, everyone) = mentions_in(&app.db, &channel, body).await?;
+    let (mentions, everyone) = mentions_in(app, &channel, user.id, body).await?;
 
     let mut message = MessageDoc {
         _id: id,
@@ -1118,22 +1136,31 @@ pub async fn create(
     Ok(message)
 }
 
-/// Who a message in this channel mentions.
+/// Who a message by this author in this channel mentions. For those who may not mention
+/// everyone, `@everyone` is only text.
 async fn mentions_in(
-    db: &Database,
+    app: &App,
     channel: &ChannelDoc,
+    author: ObjectId,
     body: &str,
 ) -> Result<(Vec<Mention>, bool)> {
     if !body.contains('@') {
         return Ok((Vec::new(), false));
     }
-    let (_, people) = reach(db, channel).await?;
-    let people = guild::names(db, people).await?.into_iter();
+    let (_, people) = reach(&app.db, channel).await?;
+    let people = guild::names(&app.db, people).await?.into_iter();
     let people = people.filter_map(|(id, name)| {
         let id = ObjectId::parse_str(id).ok()?;
         Some(Mention { id, name })
     });
-    Ok(mention::find(body, people.collect()))
+    let (mentions, everyone) = mention::find(body, people.collect());
+    let allowed = match channel.guild_id {
+        Some(guild) if everyone => {
+            guild::allows(&app.db, guild, &[author], Permission::MentionEveryone).await?
+        }
+        _ => true,
+    };
+    Ok((mentions, everyone && allowed))
 }
 
 /// Adds previews of the links in a message once they are there.
@@ -1292,11 +1319,12 @@ pub async fn edit_message(
 ) -> Result<StatusCode> {
     let id = parse_id(&id)?;
     let channel = channel_of(&app, &user, id).await?;
+    check_allowed(&app, &channel, user.id, Permission::Write).await?;
     let before = messages(&app.db).find_one(doc! { "_id": id }).await?;
     let has_files = before.as_ref().is_some_and(|m| !m.files.is_empty());
     let body = valid_body(&input.body, has_files)?;
     // Only for how it looks. Nobody is notified of a change.
-    let (mentions, everyone) = mentions_in(&app.db, &channel, body).await?;
+    let (mentions, everyone) = mentions_in(&app, &channel, user.id, body).await?;
     let mentions = bson::serialize_to_bson(&mentions).map_err(|e| Error::Internal(e.into()))?;
     let mut change = doc! {
         "$set": { "body": body, "edited": true, "mentions": mentions, "everyone": everyone },
@@ -1328,8 +1356,10 @@ pub async fn delete_message(
     let id = parse_id(&id)?;
     let channel = channel_of(&app, &user, id).await?;
     let moderates = match channel.guild_id {
-        Some(guild) => guild::has_admin(&app.db, guild, &[user.id]).await?,
-        None => false, // Conversations outside of guilds have no admins.
+        Some(guild) => {
+            guild::allows(&app.db, guild, &[user.id], Permission::DeleteMessages).await?
+        }
+        None => false, // In conversations outside of guilds, nobody can.
     };
     let author = (!moderates).then_some(user.id);
     let message = change_message(&app, id, author, change).await?;

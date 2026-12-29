@@ -22,7 +22,7 @@ use tracing::warn;
 use crate::{
     App,
     auth::User,
-    chat::{ChannelKind, open_channel, parse_id},
+    chat::{check_can_write, open_channel, parse_id},
     error::{Error, Result},
     preview::rand_id,
 };
@@ -148,9 +148,7 @@ pub async fn upload(
     body: Body,
 ) -> Result<(StatusCode, Json<Attachment>)> {
     let channel = open_channel(&app, &user, parse_id(&channel)?).await?;
-    if channel.kind == ChannelKind::Voice {
-        return Err(Error::Invalid("Voice channels have no messages"));
-    }
+    check_can_write(&app, &channel, user.id).await?;
     let too_large = Error::TooLarge("That file is too large");
     let announced = headers
         .get(header::CONTENT_LENGTH)

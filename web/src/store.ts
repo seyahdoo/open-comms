@@ -11,6 +11,7 @@ import {
   type Message,
   type OwnChannel,
   type Participant,
+  type Permission,
   type Person,
   type Role,
   type ServerMsg,
@@ -66,9 +67,9 @@ export function manages(channel: Channel): boolean {
   if (channel.kind === 'group') return true;
   const home = guilds.value.find((g) => g.id === channel.guild_id);
   if (!home) return false;
-  if (roleIn(home, me.value?.id) !== 'member') return true;
-  // Once no admin is left in a private channel, those who are have to do it.
-  return channel.private && channel.members.every((m) => roleIn(home, m.id) === 'member');
+  if (allows(home, me.value?.id, 'manage_channels')) return true;
+  // Once nobody who may is left in a private channel, those who are have to do it.
+  return channel.private && !channel.members.some((m) => allows(home, m.id, 'manage_channels'));
 }
 
 export function roleIn(guild: Guild, member: string | undefined): Role {
@@ -76,10 +77,24 @@ export function roleIn(guild: Guild, member: string | undefined): Role {
   return guild.admin_ids.includes(member ?? '') ? 'admin' : 'member';
 }
 
-/** Whether we may manage the open guild. The server checks it again. */
-export const managing = computed(
-  () => !!guild.value && roleIn(guild.value, me.value?.id) !== 'member',
-);
+/** Whether someone may do something in a guild. */
+export function allows(guild: Guild, member: string | undefined, what: Permission): boolean {
+  return (
+    roleIn(guild, member) !== 'member' ||
+    guild.everyone.includes(what) ||
+    guild.groups.some((g) => g.member_ids.includes(member ?? '') && g.permissions.includes(what))
+  );
+}
+
+/**
+ * Whether we may do something in the guild of a channel. In conversations outside of guilds,
+ * everyone may do the usual things. The server checks it again.
+ */
+export function may(channel: Channel, what: Permission): boolean {
+  if (channel.guild_id === null) return what !== 'delete_messages';
+  const home = guilds.value.find((g) => g.id === channel.guild_id);
+  return !!home && allows(home, me.value?.id, what);
+}
 
 /** On phones, whether the list of guilds and channels is showing. */
 export const menuOpen = signal(false);
@@ -680,6 +695,7 @@ function onServerMessage(msg: ServerMsg) {
       break;
     case 'guild_changed':
       guilds.value = guilds.value.map((g) => (g.id === msg.guild.id ? msg.guild : g));
+      leaveForbiddenCall();
       break;
     case 'channel_created':
     case 'channel_changed':
@@ -757,6 +773,14 @@ function onServerMessage(msg: ServerMsg) {
   }
 }
 
+/** The server has already ended our part in a call that we may no longer be in. */
+function leaveForbiddenCall() {
+  const channel = channels.value.find((c) => c.id === voice.channelId.value);
+  if (!channel || may(channel, 'voice')) return;
+  voice.leave();
+  notify('You are no longer allowed to join calls in this guild');
+}
+
 /** Loads the current state, both at the start and after a lost connection. */
 async function resync() {
   void attempt(loadPeople);
@@ -775,6 +799,7 @@ async function resync() {
   // Left the guild on another device in the meantime.
   const call = voice.channelId.value;
   if (call && !channels.value.some((c) => c.id === call)) voice.leave();
+  leaveForbiddenCall();
   if (selected.value) {
     markRead();
     if (!hasNewer.value) await loadMessages();
