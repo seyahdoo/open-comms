@@ -68,6 +68,19 @@ In `.env`, set `MEDIA_HOST` to the public name or address of the proxy, and `BIN
 also opens the app, without HTTPS, to the network this machine is in. To allow only NetBird, use the
 machine's NetBird address for `BIND_IP` and `MEDIA_BIND`, and make Docker start after NetBird.
 
+### Automatic updates
+
+On a server with systemd, this checks GitHub every minute and installs what is new on `main`:
+
+```
+sudo bash deploy/auto-update.sh install
+```
+
+A version that does not build or start is not kept: the server goes back to the one before. Each update
+restarts the app, which interrupts calls for a few seconds. Whoever can push to `main` can then run
+code on the server. `journalctl -u open-comms-update` shows what happened, and
+`sudo systemctl disable --now open-comms-update.timer` turns it off.
+
 ## Develop
 
 The server needs a MongoDB on `localhost:27017`, for example
