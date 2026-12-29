@@ -3,6 +3,7 @@ mod chat;
 mod config;
 mod error;
 mod events;
+mod guild;
 mod push;
 mod sfu;
 mod ws;
@@ -13,7 +14,7 @@ use axum::{
     Router,
     extract::DefaultBodyLimit,
     http::{HeaderName, HeaderValue, header},
-    routing::{get, patch, post, put},
+    routing::{delete, get, patch, post, put},
 };
 use mongodb::Database;
 use tower_http::{
@@ -65,7 +66,8 @@ async fn main() -> anyhow::Result<()> {
 
     let db = config::database().await?;
     auth::prepare(&db).await?;
-    chat::prepare(&db).await?;
+    let original = guild::prepare(&db).await?;
+    chat::prepare(&db, original).await?;
 
     let push = push::Push::new(&db).await?;
 
@@ -85,11 +87,16 @@ async fn main() -> anyhow::Result<()> {
     let api = Router::new()
         .route("/health", get(|| async { "ok" }))
         .route("/register", post(auth::register))
-        .route("/invites", post(auth::create_invite))
         .route("/login", post(auth::login))
         .route("/logout", post(auth::logout))
         .route("/me", get(auth::me))
         .route("/password", post(auth::change_password))
+        .route("/guilds", get(guild::list).post(guild::create))
+        .route("/guilds/join", post(guild::join))
+        .route("/guilds/{id}", patch(guild::rename))
+        .route("/guilds/{id}/members", get(guild::list_members))
+        .route("/guilds/{id}/members/me", delete(guild::leave))
+        .route("/guilds/{id}/invites", post(guild::create_invite))
         .route(
             "/channels",
             get(chat::list_channels).post(chat::create_channel),

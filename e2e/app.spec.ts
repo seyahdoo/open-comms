@@ -29,7 +29,16 @@ async function newInvite(browser: Browser): Promise<string> {
     expect(made.status()).toBe(201);
     inviter = context;
   }
-  const response = await inviter.request.post('/api/invites');
+  return inviteTo(inviter, await firstGuild(inviter));
+}
+
+/** The guild that everybody in these tests starts in. */
+async function firstGuild(context: BrowserContext): Promise<string> {
+  return (await (await context.request.get('/api/guilds')).json())[0].id;
+}
+
+async function inviteTo(context: BrowserContext, guild: string): Promise<string> {
+  const response = await context.request.post(`/api/guilds/${guild}/invites`);
   expect(response.status()).toBe(201);
   return (await response.json()).code;
 }
@@ -166,7 +175,8 @@ test('an account needs an invite, which works once', async ({ browser }) => {
   contexts.push(context);
   const register = (name: string, invite?: string) =>
     context.request.post('/api/register', { data: { name, password: PASSWORD, invite } });
-  expect((await context.request.post('/api/invites')).status()).toBe(401);
+  const guild = await firstGuild(ada.context);
+  expect((await context.request.post(`/api/guilds/${guild}/invites`)).status()).toBe(401);
   expect((await register(`x-${unique()}`)).status()).toBe(403);
   expect((await register(`x-${unique()}`, 'made-up')).status()).toBe(403);
 
@@ -302,6 +312,175 @@ test('guessing passwords is stopped', async ({ browser }) => {
     (await context.request.post('/api/login', { data: { name, password } })).status();
   for (let i = 0; i < 10; i++) expect(await login(`guess ${i}`)).toBe(401);
   expect(await login(PASSWORD)).toBe(429);
+});
+
+/** Creates a guild in the app, and returns its id. */
+async function createGuild(user: { page: Page; context: BrowserContext }, name: string) {
+  await user.page.getByRole('button', { name: 'Add a guild' }).click();
+  const dialog = user.page.getByRole('dialog', { name: 'Add a guild' });
+  await dialog.getByLabel('Guild name').fill(name);
+  if (process.env.SHOTS) await user.page.screenshot({ path: `${process.env.SHOTS}/add-guild.png` });
+  await dialog.getByRole('button', { name: 'Create' }).click();
+  await expect(dialog).toBeHidden();
+  await expect(user.page.getByRole('button', { name: `Guild: ${name}` })).toBeVisible();
+  const guilds = await (await user.context.request.get('/api/guilds')).json();
+  return guilds.find((g: { name: string }) => g.name === name).id as string;
+}
+
+test('a guild has its own channels, and people join it by invite', async ({ browser }) => {
+  const [ada, bob] = await Promise.all([newUser(browser, 'ada'), newUser(browser, 'bob')]);
+  const id = unique();
+  const [name, renamed] = [`Chess ${id}`, `Go ${id}`];
+  const guild = await createGuild(ada, name);
+  // The same channel names as elsewhere, but not the same channels.
+  await say(ada.page, `opening ${id}`);
+  await ada.page.getByRole('button', { name: 'Open Comms', exact: true }).click();
+  await expect(ada.page.getByRole('button', { name: 'Guild: Open Comms' })).toBeVisible();
+  await expect(ada.page.getByRole('textbox', { name: /^Message #/ })).toBeVisible();
+  await expect(ada.page.getByText(`opening ${id}`)).toHaveCount(0);
+  await expect(bob.page.getByRole('button', { name, exact: true })).toHaveCount(0);
+
+  // Bob has an account, so following the link only asks whether to join.
+  await ada.page.getByRole('button', { name, exact: true }).click();
+  await ada.page.getByRole('button', { name: 'Invite', exact: true }).click();
+  await ada.page.getByRole('button', { name: 'Create link' }).click();
+  const link = await ada.page.getByLabel('Invite link').inputValue();
+  await ada.page.getByRole('button', { name: 'Close' }).click();
+  await bob.page.goto(link);
+  await bob.page.getByRole('dialog').getByRole('button', { name: 'Join' }).click();
+  await expect(bob.page.getByText(`opening ${id}`)).toBeVisible();
+  expect(bob.page.url()).not.toContain('invite');
+  await say(bob.page, `answer ${id}`);
+  await expect(message(ada.page, `answer ${id}`)).toContainText(bob.name);
+  if (process.env.SHOTS) await ada.page.screenshot({ path: `${process.env.SHOTS}/guild.png` });
+
+  // The invite is used up. Someone who is in already does not use up another one.
+  const join = (who: typeof ada, invite: string) =>
+    who.context.request.post('/api/guilds/join', { data: { invite } });
+  const cem = await newUser(browser, 'cem');
+  expect((await join(cem, link.split('#invite=')[1]!)).status()).toBe(403);
+  const second = await inviteTo(ada.context, guild);
+  expect((await join(bob, second)).status()).toBe(200);
+  expect((await join(cem, second)).status()).toBe(200);
+  await expect(cem.page.getByRole('button', { name, exact: true })).toBeVisible();
+
+  // News in a guild that is not open marks the guild.
+  await bob.page.getByRole('button', { name: 'Open Comms', exact: true }).click();
+  await say(ada.page, `more ${id}`);
+  const entry = bob.page.getByRole('button', { name, exact: true });
+  await expect(entry).toHaveClass(/unread/);
+  await entry.click();
+  await expect(entry).not.toHaveClass(/unread/);
+  await expect(bob.page.getByText(`more ${id}`)).toBeVisible();
+
+  await ada.page.getByRole('button', { name: `Guild: ${name}` }).click();
+  const settings = ada.page.getByRole('dialog', { name: 'Guild' });
+  await expect(settings.getByRole('listitem')).toHaveText([ada.name, bob.name, cem.name].map((n) => new RegExp(n)));
+  if (process.env.SHOTS) await ada.page.screenshot({ path: `${process.env.SHOTS}/guild-settings.png` });
+  await settings.getByLabel('Guild name').fill(renamed);
+  await settings.getByRole('button', { name: 'Rename' }).click();
+  await expect(bob.page.getByRole('button', { name: `Guild: ${renamed}` })).toBeVisible();
+
+  // Leaving goes back to another guild, on every device, and survives a reload.
+  bob.page.on('dialog', (d) => d.accept());
+  await bob.page.getByRole('button', { name: `Guild: ${renamed}` }).click();
+  await bob.page.getByRole('button', { name: 'Leave guild' }).click();
+  await expect(bob.page.getByRole('button', { name: 'Guild: Open Comms' })).toBeVisible();
+  await bob.page.reload();
+  await expect(bob.page.getByRole('button', { name: 'Guild: Open Comms' })).toBeVisible();
+  await expect(bob.page.getByRole('button', { name: renamed, exact: true })).toHaveCount(0);
+
+  // Without any guild left, the app says how to go on.
+  await bob.page.getByRole('button', { name: 'Guild: Open Comms' }).click();
+  await bob.page.getByRole('button', { name: 'Leave guild' }).click();
+  await expect(bob.page.getByText('You are not in a guild')).toBeVisible();
+  if (process.env.SHOTS) await bob.page.screenshot({ path: `${process.env.SHOTS}/no-guild.png` });
+  await bob.page.getByRole('button', { name: 'Create or join' }).click();
+  await expect(bob.page.getByRole('dialog', { name: 'Add a guild' })).toBeVisible();
+  expect([...ada.errors, ...bob.errors, ...cem.errors]).toEqual([]);
+});
+
+test('people outside a guild can neither see nor change anything in it', async ({ browser }) => {
+  const [ada, eve] = await Promise.all([newUser(browser, 'ada'), newUser(browser, 'eve')]);
+  const id = unique();
+  // Everything that eve's app is told from here on.
+  const told: string[] = [];
+  eve.page.on('websocket', (ws) => ws.on('framereceived', (f) => told.push(String(f.payload))));
+  await eve.page.reload();
+  await expect(eve.page.getByRole('button', { name: 'general' })).toBeVisible();
+
+  expect(told.join()).toContain('hello');
+
+  const guild = await createGuild(ada, `Secret ${id}`);
+  const channels = await (await ada.context.request.get('/api/channels')).json();
+  const own = channels.filter((c: { guild_id: string }) => c.guild_id === guild);
+  const text = own.find((c: { kind: string }) => c.kind === 'text').id;
+  const voice = own.find((c: { kind: string }) => c.kind === 'voice').id;
+  const post = async (body: string, parent_id?: string) =>
+    (await ada.context.request.post(`/api/channels/${text}/messages`, { data: { body, parent_id } })).json();
+  const root = await post(`plan ${id}`);
+  await post(`detail ${id}`, root.id);
+  await joinVoice(ada.page);
+  await expectNoAccess();
+
+  // Someone who was in the guild loses all of it by leaving, including a call.
+  const invite = await inviteTo(ada.context, guild);
+  expect((await eve.context.request.post('/api/guilds/join', { data: { invite } })).status()).toBe(200);
+  await eve.page.getByRole('button', { name: `Secret ${id}`, exact: true }).click();
+  await expect(eve.page.locator('.occupants li')).toHaveText([new RegExp(ada.name)]);
+  await joinVoice(eve.page);
+  await expect(ada.page.locator('.people li')).toHaveCount(2);
+  const mine = await eve.context.request.post(`/api/channels/${text}/messages`, { data: { body: 'mine' } });
+  const mineId = (await mine.json()).id;
+  expect((await eve.context.request.delete(`/api/guilds/${guild}/members/me`)).status()).toBe(204);
+  await expect(ada.page.locator('.people li')).toHaveCount(1);
+  await expect(eve.page.locator('.voice-status')).toHaveCount(0);
+  expect((await eve.context.request.delete(`/api/messages/${mineId}`)).status()).toBe(404);
+  told.length = 0;
+  await expectNoAccess();
+
+  async function expectNoAccess() {
+    const { request } = eve.context;
+    const attempts = {
+      history: request.get(`/api/channels/${text}/messages`),
+      replies: request.get(`/api/messages/${root.id}/replies`),
+      post: request.post(`/api/channels/${text}/messages`, { data: { body: 'x' } }),
+      reply: request.post(`/api/channels/${text}/messages`, { data: { body: 'x', parent_id: root.id } }),
+      edit: request.patch(`/api/messages/${root.id}`, { data: { body: 'x' } }),
+      remove: request.delete(`/api/messages/${root.id}`),
+      react: request.put(`/api/messages/${root.id}/reactions/${encodeURIComponent('👍')}`),
+      unreact: request.delete(`/api/messages/${root.id}/reactions/${encodeURIComponent('👍')}`),
+      channel: request.post('/api/channels', { data: { guild_id: guild, name: 'x', kind: 'text' } }),
+      members: request.get(`/api/guilds/${guild}/members`),
+      invite: request.post(`/api/guilds/${guild}/invites`),
+      rename: request.patch(`/api/guilds/${guild}`, { data: { name: 'x' } }),
+      leave: request.delete(`/api/guilds/${guild}/members/me`),
+    };
+    for (const [name, attempt] of Object.entries(attempts)) {
+      expect((await attempt).status(), name).toBe(404);
+    }
+    for (const list of ['guilds', 'channels']) {
+      expect(await (await request.get(`/api/${list}`)).text()).not.toContain(guild);
+    }
+    // Not through live updates either, and the voice relay does not let her in.
+    await post(`live ${id}`);
+    const answers = await eve.page.evaluate(async (channel_id) => {
+      const ws = new WebSocket(`ws://${location.host}/api/ws`);
+      const received: string[] = [];
+      ws.onmessage = (e) => received.push(e.data);
+      await new Promise((done) => (ws.onopen = done));
+      const mids = { mic: '0', screen: '1', screen_audio: '2' };
+      ws.send(JSON.stringify({ type: 'voice_join', channel_id, sdp: '', mids, muted: true }));
+      await new Promise((done) => setTimeout(done, 1500));
+      ws.close();
+      return received;
+    }, voice);
+    expect(answers.join()).toContain('That voice channel does not exist');
+    for (const secret of [guild, text, voice, id]) {
+      expect(answers.join(), secret).not.toContain(secret);
+      expect(told.join(), secret).not.toContain(secret);
+    }
+  }
 });
 
 test('markup in messages is shown as text', async ({ browser }) => {
@@ -607,7 +786,8 @@ test('a device gets notifications while the app is not on screen', async ({ brow
   expect(await devtools.send('Page.getInstallabilityErrors')).toEqual({ installabilityErrors: [] });
 
   const name = `news-${unique()}`;
-  const made = await bob.context.request.post('/api/channels', { data: { name, kind: 'text' } });
+  const guild_id = await firstGuild(bob.context);
+  const made = await bob.context.request.post('/api/channels', { data: { guild_id, name, kind: 'text' } });
   const { id } = await made.json();
   const post = (body: string) =>
     bob.context.request.post(`/api/channels/${id}/messages`, { data: { body } });
@@ -627,8 +807,15 @@ test('a device gets notifications while the app is not on screen', async ({ brow
     document.dispatchEvent(new Event('visibilitychange'));
   });
   await page.waitForTimeout(500);
+  // Only people in the guild get to know.
+  const other = await (await bob.context.request.post('/api/guilds', { data: { name: 'Other' } })).json();
+  const all = await (await bob.context.request.get('/api/channels')).json();
+  const secret = all.find((c: any) => c.guild_id === other.id && c.kind === 'text').id;
+  await bob.context.request.post(`/api/channels/${secret}/messages`, { data: { body: 'secret' } });
+  await page.waitForTimeout(3000);
+  expect(await shown()).toEqual([]);
   await post('in the background');
-  await expect.poll(shown).toEqual([`${bob.name} in #${name}: in the background`]);
+  await expect.poll(shown).toEqual([`${bob.name} in #${name} · Open Comms: in the background`]);
 
   // A click opens the channel.
   await context.serviceWorkers()[0]!.evaluate(async () => {
@@ -642,7 +829,7 @@ test('a device gets notifications while the app is not on screen', async ({ brow
   // People joining voice channels are only announced to devices that ask for it.
   const [quiet, loud] = [`quiet-${unique()}`, `loud-${unique()}`];
   for (const name of [quiet, loud]) {
-    await bob.context.request.post('/api/channels', { data: { name, kind: 'voice' } });
+    await bob.context.request.post('/api/channels', { data: { guild_id, name, kind: 'voice' } });
   }
   await joinVoice(bob.page, quiet);
   await page.waitForTimeout(3000);
@@ -654,7 +841,7 @@ test('a device gets notifications while the app is not on screen', async ({ brow
   expect((await saved).status()).toBe(204);
   await settings.getByRole('button', { name: 'Done' }).click();
   await joinVoice(bob.page, loud);
-  await expect.poll(shown).toEqual([`${bob.name} joined ${loud}: Nobody else is there yet`]);
+  await expect.poll(shown).toEqual([`${bob.name} joined ${loud} · Open Comms: Nobody else is there yet`]);
 
   // Not again when the connection was lost, or when coming back soon.
   const clear = () =>
@@ -688,7 +875,7 @@ test('a device gets notifications while the app is not on screen', async ({ brow
   await page.waitForTimeout(500);
   const cem = await newUser(browser, 'cem');
   await joinVoice(cem.page, loud);
-  await expect.poll(shown).toEqual([`${cem.name} joined ${loud}: Also there: ${bob.name}`]);
+  await expect.poll(shown).toEqual([`${cem.name} joined ${loud} · Open Comms: Also there: ${bob.name}`]);
   await clear();
   await settings.getByRole('button', { name: 'Turn off notifications' }).click();
   await expect(page.getByRole('button', { name: 'Turn on notifications' })).toBeVisible();
@@ -725,7 +912,16 @@ test('works on a phone-sized touch screen', async ({ browser }) => {
   const width = await page.evaluate(() => document.documentElement.scrollWidth);
   expect(width).toBeLessThanOrEqual(390);
   await page.getByRole('button', { name: 'Channels' }).tap();
+  // Choosing a guild leaves the menu open, to choose a channel there.
+  await page.getByRole('button', { name: 'Add a guild' }).tap();
+  await page.getByRole('dialog').getByLabel('Guild name').fill(`Pocket ${id}`);
+  await page.getByRole('dialog').getByRole('button', { name: 'Create' }).tap();
+  await expect(page.getByRole('button', { name: `Guild: Pocket ${id}` })).toBeInViewport();
+  await page.getByRole('button', { name: 'Open Comms', exact: true }).tap();
+  await expect(page.getByRole('button', { name: 'Guild: Open Comms' })).toBeInViewport();
+  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/phone-menu.png` });
   await page.getByRole('button', { name: 'Lounge' }).tap();
+  await expect(page.getByRole('button', { name: 'Guild: Open Comms' })).not.toBeInViewport();
   await page.getByRole('button', { name: 'Join voice' }).tap();
   await expect(page.getByRole('main').getByRole('button', { name: 'Leave voice' })).toBeInViewport();
 });

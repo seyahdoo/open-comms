@@ -5,6 +5,7 @@ import {
   api,
   ApiError,
   type Channel,
+  type Guild,
   type Message,
   type Participant,
   type ServerMsg,
@@ -16,9 +17,17 @@ import * as voice from './voice';
 
 /** `undefined` until we know whether there is a session. */
 export const me = signal<User | null | undefined>(undefined);
+/** Whether the guilds and channels have been loaded. */
+export const loaded = signal(false);
+export const guilds = signal<Guild[]>([]);
+/** The channels of all guilds. */
 export const channels = signal<Channel[]>([]);
 export const selectedId = signal<string | null>(null);
 export const selected = computed(() => channels.value.find((c) => c.id === selectedId.value));
+/** The open guild is the one of the open channel. Every guild has channels. */
+export const guild = computed(() => guilds.value.find((g) => g.id === selected.value?.guild_id));
+/** On phones, whether the list of guilds and channels is showing. */
+export const menuOpen = signal(false);
 export const unread = signal<ReadonlySet<string>>(new Set());
 
 /** Top-level messages of the selected channel, oldest first. */
@@ -104,8 +113,11 @@ function signedOut() {
   disconnect();
   batch(() => {
     me.value = null;
+    loaded.value = false;
+    guilds.value = [];
     channels.value = [];
     selectedId.value = null;
+    menuOpen.value = false;
     unread.value = new Set();
     messages.value = [];
     threads.value = new Map();
@@ -114,8 +126,13 @@ function signedOut() {
   });
 }
 
-export async function select(id: string) {
+/** Where to continue the next time that this guild is opened. */
+const lastChannel = (guild: string) => `channel:${guild}`;
+
+/** Opens a channel, in whichever guild it is. */
+export async function select(id: string, keepMenu = false) {
   batch(() => {
+    if (!keepMenu) menuOpen.value = false;
     selectedId.value = id;
     messages.value = [];
     hasMore.value = false;
@@ -123,7 +140,56 @@ export async function select(id: string) {
     unread.value = without(unread.value, id);
   });
   localStorage.setItem('channel', id);
+  if (guild.value) localStorage.setItem(lastChannel(guild.value.id), id);
   await loadMessages();
+}
+
+/** Opens the channel that was open last in a guild. The menu stays, to choose another one. */
+export async function selectGuild(id: string) {
+  if (id === guild.value?.id) return;
+  const own = channels.value.filter((c) => c.guild_id === id);
+  await selectOneOf(own, localStorage.getItem(lastChannel(id)));
+}
+
+async function selectOneOf(list: Channel[], preferred: string | null) {
+  const channel =
+    list.find((c) => c.id === preferred) ?? list.find((c) => c.kind === 'text') ?? list[0];
+  if (channel) await select(channel.id, true);
+}
+
+export async function createGuild(name: string) {
+  await enter(await api.createGuild(name));
+}
+
+export async function joinGuild(invite: string) {
+  await enter(await api.joinGuild(invite));
+}
+
+async function enter(guild: Guild) {
+  await addGuild(guild);
+  await selectGuild(guild.id);
+}
+
+export async function leaveGuild(id: string) {
+  if (await attempt(() => api.leaveGuild(id))) dropGuild(id);
+}
+
+async function addGuild(guild: Guild) {
+  if (!guilds.value.some((g) => g.id === guild.id)) guilds.value = [...guilds.value, guild];
+  for (const channel of await api.channels()) addChannel(channel);
+}
+
+function dropGuild(id: string) {
+  const wasOpen = guild.value?.id === id;
+  const gone = new Set(channels.value.filter((c) => c.guild_id === id).map((c) => c.id));
+  if (gone.has(voice.channelId.value ?? '')) voice.leave();
+  batch(() => {
+    guilds.value = guilds.value.filter((g) => g.id !== id);
+    channels.value = channels.value.filter((c) => !gone.has(c.id));
+    unread.value = new Set([...unread.value].filter((c) => !gone.has(c)));
+    rooms.value = new Map([...rooms.value].filter(([c]) => !gone.has(c)));
+  });
+  if (wasOpen) void selectOneOf(channels.value, null);
 }
 
 async function loadMessages() {
@@ -198,9 +264,13 @@ export async function toggleReaction(message: Message, emoji: string) {
   await attempt(() => api.react(message.id, emoji, !mine));
 }
 
-export async function createChannel(name: string, kind: Channel['kind']): Promise<boolean> {
+export async function createChannel(
+  guild: string,
+  name: string,
+  kind: Channel['kind'],
+): Promise<boolean> {
   return attempt(async () => {
-    const channel = await api.createChannel(name, kind);
+    const channel = await api.createChannel(guild, name, kind);
     addChannel(channel);
     await select(channel.id);
   });
@@ -258,6 +328,19 @@ function onServerMessage(msg: ServerMsg) {
       reportVisible();
       void resync();
       voice.onConnected(msg.session);
+      break;
+    case 'guild_joined':
+      rooms.value = new Map([
+        ...rooms.value,
+        ...msg.voice.map((r) => [r.channel_id, r.participants] as const),
+      ]);
+      void attempt(() => addGuild(msg.guild));
+      break;
+    case 'guild_left':
+      dropGuild(msg.guild_id);
+      break;
+    case 'guild_changed':
+      guilds.value = guilds.value.map((g) => (g.id === msg.guild.id ? msg.guild : g));
       break;
     case 'channel_created':
       addChannel(msg.channel);
@@ -319,17 +402,22 @@ function onServerMessage(msg: ServerMsg) {
 
 /** Loads the current state, both at the start and after a lost connection. */
 async function resync() {
-  await attempt(async () => {
-    channels.value = await api.channels();
+  const worked = await attempt(async () => {
+    const [allGuilds, allChannels] = await Promise.all([api.guilds(), api.channels()]);
+    batch(() => {
+      guilds.value = allGuilds;
+      channels.value = allChannels;
+      loaded.value = true;
+    });
   });
+  if (!worked) return;
+  // Left the guild on another device in the meantime.
+  const call = voice.channelId.value;
+  if (call && !channels.value.some((c) => c.id === call)) voice.leave();
   if (selected.value) {
     await loadMessages();
     await Promise.all([...threads.value.keys()].map(openThread));
   } else {
-    const remembered = localStorage.getItem('channel');
-    const list = channels.value;
-    const first =
-      list.find((c) => c.id === remembered) ?? list.find((c) => c.kind === 'text') ?? list[0];
-    if (first) await select(first.id);
+    await selectOneOf(channels.value, localStorage.getItem('channel'));
   }
 }

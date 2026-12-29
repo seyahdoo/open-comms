@@ -1,7 +1,9 @@
 import { useSignal } from '@preact/signals';
+import { Fragment } from 'preact';
 import { useEffect, useRef } from 'preact/hooks';
 import { api, type Channel, type Participant } from './api';
 import * as device from './device';
+import { codeIn, GuildHeader, GuildRail, Invite, invitedWith, NoGuild } from './guilds';
 import { Icon } from './icons';
 import { connected } from './socket';
 import * as sound from './sound';
@@ -23,11 +25,6 @@ export function App() {
     </>
   );
 }
-
-/** Invite links end in `#invite=CODE`. Browsers do not send that part, so it stays out of logs. */
-const INVITE = '#invite=';
-const invitedWith = () =>
-  location.hash.startsWith(INVITE) ? location.hash.slice(INVITE.length) : '';
 
 function SignIn() {
   const invite = useSignal(invitedWith());
@@ -55,10 +52,10 @@ function SignIn() {
     error.value = '';
     try {
       if (creating.value) {
-        // People may paste the whole link instead of the code.
-        const code = String(form.get('invite')).split(INVITE).pop()!;
-        store.signedIn(await api.register(name, password, code));
+        const user = await api.register(name, password, codeIn(String(form.get('invite'))));
+        // With an existing account the invite stays, to join the guild after signing in.
         history.replaceState(null, '', location.pathname);
+        store.signedIn(user);
       } else {
         store.signedIn(await api.login(name, password));
       }
@@ -125,12 +122,8 @@ function SignIn() {
 }
 
 function Main() {
-  const menuOpen = useSignal(false);
+  const { menuOpen } = store;
   const channel = store.selected.value;
-
-  useEffect(() => {
-    menuOpen.value = false;
-  }, [channel?.id]);
 
   return (
     <div class={`layout ${menuOpen.value ? 'menu-open' : ''}`}>
@@ -141,6 +134,7 @@ function Main() {
           <button
             class="icon-button menu-button"
             aria-label="Channels"
+            aria-expanded={menuOpen.value}
             onClick={() => (menuOpen.value = true)}
           >
             <Icon name="menu" />
@@ -149,6 +143,7 @@ function Main() {
           <h1>{channel?.name}</h1>
           {!connected.value && <span class="offline">Reconnecting…</span>}
         </header>
+        {store.loaded.value && !store.guilds.value.length && <NoGuild />}
         {channel?.kind === 'text' && <TextChannel key={channel.id} channel={channel} />}
         {channel?.kind === 'voice' && <VoiceChannel key={channel.id} channel={channel} />}
       </main>
@@ -157,26 +152,37 @@ function Main() {
 }
 
 function Sidebar() {
+  const guild = store.guild.value;
   return (
-    <nav class="sidebar" aria-label="Channels">
-      <div class="brand">
-        <img src="/icon.svg" alt="" width="24" height="24" />
-        <span class="name">Open Comms</span>
-        <DeviceButtons />
-      </div>
-      <div class="channels">
-        <ChannelList kind="text" title="Text" />
-        <ChannelList kind="voice" title="Voice" />
-      </div>
-      <VoiceBar />
-      <div class="account">
-        <Account />
-        <Invite />
-        <button class="link" onClick={store.signOut}>
-          Sign out
-        </button>
-      </div>
-    </nav>
+    <div class="sidebar">
+      <GuildRail />
+      <nav class="guild-side" aria-label="Channels">
+        <div class="brand">
+          {guild ? (
+            <GuildHeader key={guild.id} guild={guild} />
+          ) : (
+            <span class="name">Open Comms</span>
+          )}
+          <DeviceButtons />
+        </div>
+        <div class="channels">
+          {guild && (
+            <Fragment key={guild.id}>
+              <ChannelList guild={guild.id} kind="text" title="Text" />
+              <ChannelList guild={guild.id} kind="voice" title="Voice" />
+            </Fragment>
+          )}
+        </div>
+        <VoiceBar />
+        <div class="account">
+          <Account />
+          {guild && <Invite key={guild.id} guild={guild} />}
+          <button class="link" onClick={store.signOut}>
+            Sign out
+          </button>
+        </div>
+      </nav>
+    </div>
   );
 }
 
@@ -323,66 +329,14 @@ function Account() {
   );
 }
 
-function Invite() {
-  const dialog = useRef<HTMLDialogElement>(null);
-  const field = useRef<HTMLInputElement>(null);
-  const link = useSignal('');
-
-  async function create() {
-    await store.attempt(async () => {
-      const { code } = await api.invite();
-      link.value = `${location.origin}/${INVITE}${code}`;
-    });
-  }
-
-  async function copy() {
-    field.current?.select();
-    try {
-      await navigator.clipboard.writeText(link.value);
-      store.notify('Invite link copied');
-    } catch {
-      store.notify('Copy the selected link yourself; the browser did not allow it');
-    }
-  }
-
-  return (
-    <>
-      <button class="link" onClick={() => dialog.current?.showModal()}>
-        Invite
-      </button>
-      <dialog ref={dialog} aria-label="Invite" onClose={() => (link.value = '')}>
-        <form method="dialog">
-          <h1>Invite someone</h1>
-          <p>A link lets one person create an account. It works for 7 days.</p>
-          {link.value ? (
-            <>
-              <label>
-                Invite link
-                <input ref={field} value={link.value} readOnly />
-              </label>
-              <button type="button" class="primary" onClick={copy}>
-                Copy link
-              </button>
-            </>
-          ) : (
-            <button type="button" class="primary" onClick={create}>
-              Create link
-            </button>
-          )}
-          <button class="link">Close</button>
-        </form>
-      </dialog>
-    </>
-  );
-}
-
-function ChannelList({ kind, title }: { kind: Channel['kind']; title: string }) {
+function ChannelList(props: { guild: string; kind: Channel['kind']; title: string }) {
+  const { guild, kind, title } = props;
   const adding = useSignal(false);
 
   async function add(e: SubmitEvent) {
     e.preventDefault();
     const form = e.currentTarget as HTMLFormElement;
-    if (await store.createChannel(String(new FormData(form).get('name')), kind)) {
+    if (await store.createChannel(guild, String(new FormData(form).get('name')), kind)) {
       adding.value = false;
     }
   }
@@ -416,7 +370,7 @@ function ChannelList({ kind, title }: { kind: Channel['kind']; title: string }) 
       )}
       <ul>
         {store.channels.value
-          .filter((c) => c.kind === kind)
+          .filter((c) => c.guild_id === guild && c.kind === kind)
           .map((c) => (
             <li key={c.id}>
               <button
@@ -456,6 +410,9 @@ function VoiceBar() {
   const id = voice.channelId.value;
   if (!id) return null;
   const channel = store.channels.value.find((c) => c.id === id);
+  const elsewhere =
+    channel?.guild_id !== store.guild.value?.id &&
+    store.guilds.value.find((g) => g.id === channel?.guild_id);
   // The server ends the call when the WebSocket drops, before the media connection notices.
   const status = connected.value ? voice.status.value : 'reconnecting';
   const labels = { idle: '', connecting: 'Connecting…', connected: 'Connected', reconnecting: 'Reconnecting…' };
@@ -463,7 +420,10 @@ function VoiceBar() {
     <div class="voice-bar" role="group" aria-label="Voice controls">
       <button class="voice-status" onClick={() => store.select(id)}>
         <strong class={status}>{labels[status]}</strong>
-        <span class="name">{channel?.name}</span>
+        <span class="name">
+          {channel?.name}
+          {elsewhere && ` · ${elsewhere.name}`}
+        </span>
       </button>
       <VoiceButtons />
     </div>
@@ -547,14 +507,18 @@ function SoundOutput() {
   );
 }
 
-export function Avatar({ name, speaking }: { name: string; speaking?: boolean }) {
-  // A stable color per name.
+/** A stable color per name. */
+export function hueOf(name: string): number {
   let hue = 0;
   for (const c of name) hue = (hue * 31 + c.codePointAt(0)!) % 360;
+  return hue;
+}
+
+export function Avatar({ name, speaking }: { name: string; speaking?: boolean }) {
   return (
     <span
       class={`avatar ${speaking ? 'speaking' : ''}`}
-      style={{ '--hue': String(hue) }}
+      style={{ '--hue': String(hueOf(name)) }}
       aria-hidden="true"
     >
       {[...name][0]?.toUpperCase()}

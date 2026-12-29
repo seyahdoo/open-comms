@@ -5,8 +5,14 @@ export interface User {
   name: string;
 }
 
+export interface Guild {
+  id: string;
+  name: string;
+}
+
 export interface Channel {
   id: string;
+  guild_id: string;
   name: string;
   kind: 'text' | 'voice';
 }
@@ -54,6 +60,9 @@ export interface TrackInfo {
 
 export type ServerMsg =
   | { type: 'hello'; session: number; voice: VoiceRoom[] }
+  | { type: 'guild_joined'; guild: Guild; voice: VoiceRoom[] }
+  | { type: 'guild_left'; guild_id: string }
+  | { type: 'guild_changed'; guild: Guild }
   | { type: 'channel_created'; channel: Channel }
   | { type: 'message_created'; message: Message; root_reply_count: number | null }
   | { type: 'message_changed'; message: Message; root_reply_count: number | null }
@@ -115,7 +124,6 @@ export const api = {
   me: () => call<User>('GET', '/me'),
   register: (name: string, password: string, invite: string) =>
     call<User>('POST', '/register', { name, password, invite }),
-  invite: () => call<{ code: string }>('POST', '/invites'),
   login: (name: string, password: string) => call<User>('POST', '/login', { name, password }),
   changePassword: (current: string, next: string) =>
     call<void>('POST', '/password', { current, new: next }),
@@ -126,9 +134,18 @@ export const api = {
     call<void>('PUT', '/push', { ...subscription, voice }),
   unsubscribe: () => call<void>('DELETE', '/push'),
 
+  guilds: () => call<Guild[]>('GET', '/guilds'),
+  createGuild: (name: string) => call<Guild>('POST', '/guilds', { name }),
+  joinGuild: (invite: string) => call<Guild>('POST', '/guilds/join', { invite }),
+  renameGuild: (guild: string, name: string) => call<void>('PATCH', `/guilds/${guild}`, { name }),
+  leaveGuild: (guild: string) => call<void>('DELETE', `/guilds/${guild}/members/me`),
+  members: (guild: string) => call<User[]>('GET', `/guilds/${guild}/members`),
+  invite: (guild: string) => call<{ code: string }>('POST', `/guilds/${guild}/invites`),
+
+  /** The channels of all guilds that we are in. */
   channels: () => call<Channel[]>('GET', '/channels'),
-  createChannel: (name: string, kind: Channel['kind']) =>
-    call<Channel>('POST', '/channels', { name, kind }),
+  createChannel: (guild: string, name: string, kind: Channel['kind']) =>
+    call<Channel>('POST', '/channels', { guild_id: guild, name, kind }),
 
   messages: (channel: string, before?: string) =>
     call<{ messages: Message[]; has_more: boolean }>(

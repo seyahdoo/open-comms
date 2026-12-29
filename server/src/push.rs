@@ -36,6 +36,7 @@ use crate::{
     auth::{self, User},
     error::{Error, Result},
     events::Participant,
+    guild,
 };
 
 /// How long a push service keeps trying to reach a device that is off.
@@ -150,6 +151,7 @@ impl Push {
         &self,
         db: &Database,
         user: &User,
+        guild_id: ObjectId,
         channel_id: String,
         channel: &str,
         present: &[Participant],
@@ -159,11 +161,17 @@ impl Push {
         if present.iter().any(|p| p.user_id == own_id) || !self.announce(user.id, &channel_id) {
             return;
         }
+        let (guild, mut to) = match guild::audience(db, guild_id).await {
+            Ok(found) => found,
+            Err(e) => return warn!("cannot send notifications: {e}"),
+        };
+        to.remove(&user.id);
+        to.retain(|id| !present.iter().any(|p| p.user_id == id.to_hex()));
         let mut names: Vec<&str> = present.iter().map(|p| p.name.as_str()).collect();
         names.sort_unstable();
         names.dedup();
         let notification = Notification {
-            title: format!("{} joined {channel}", user.name),
+            title: format!("{} joined {channel} · {guild}", user.name),
             body: if names.is_empty() {
                 "Nobody else is there yet".to_owned()
             } else {
@@ -172,14 +180,8 @@ impl Push {
             channel_id,
             keep: KEEP_VOICE,
         };
-        let mut skip = vec![user.id];
-        skip.extend(
-            present
-                .iter()
-                .filter_map(|p| ObjectId::parse_str(&p.user_id).ok()),
-        );
-        let to = doc! { "push.voice": true, "user_id": { "$nin": skip } };
-        self.send(db, to, &notification).await;
+        self.send(db, to, doc! { "push.voice": true }, &notification)
+            .await;
     }
 
     /// Returns false when this user was announced in this channel a moment ago.
@@ -194,13 +196,21 @@ impl Push {
         true
     }
 
-    /// Notifies the devices that asked for it and match `to`, except those showing the app.
-    pub async fn send(&self, db: &Database, to: Document, notification: &Notification) {
+    /// Notifies the devices of these people that asked for it and match `only`, except those
+    /// showing the app.
+    pub async fn send(
+        &self,
+        db: &Database,
+        to: HashSet<ObjectId>,
+        only: Document,
+        notification: &Notification,
+    ) {
         let mut filter = doc! {
+            "user_id": { "$in": Vec::from_iter(to) },
             "push": { "$exists": true },
             "expires_at": { "$gt": DateTime::now() },
         };
-        filter.extend(to);
+        filter.extend(only);
         let devices = auth::sessions(db).find(filter).await;
         let devices: Vec<_> = match devices {
             Ok(found) => match found.try_collect().await {

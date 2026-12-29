@@ -13,8 +13,8 @@
 - Client app should be written as a web app (HTML/CSS/TypeScript) and served by the server.
 
 ## Product decisions
-- No guild/workspace support (single-server channel model).
-- Permissions are fully permissive for now; add authorization/roles later.
+- Guilds, like Slack workspaces and Discord servers: every guild has its own channels and members. People can create guilds, be in several, and join one by invite. Only members can see what is in a guild.
+- Within a guild, permissions are fully permissive for now; add authorization/roles later.
 - No end-to-end encryption; rely on in-transit encryption (TLS/WSS, DTLS-SRTP for WebRTC) for MITM protection.
 - Media uses WebRTC with server-side relay/SFU behavior.
 - Mobile targets (Android and iOS) are first-class with best-effort full feature parity; platform-specific limitations (e.g. window/system-audio capture semantics) should be handled as close to desktop parity as possible.

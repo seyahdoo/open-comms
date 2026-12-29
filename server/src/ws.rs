@@ -22,7 +22,8 @@ use crate::{
     auth::User,
     chat,
     error::{Error, Result},
-    events::{ClientMsg, ServerMsg, encode},
+    events::{ClientMsg, Event, ServerMsg, encode},
+    guild,
     sfu::Command,
 };
 
@@ -66,9 +67,12 @@ async fn run(app: App, user: User, socket: WebSocket) {
     // Subscribe before taking the snapshot, so nothing falls between the two.
     let mut events = app.bus.subscribe();
     let mut revoked = app.revoked.subscribe();
+    let Ok(mut guilds) = guild::of_user(&app.db, user.id).await else {
+        return;
+    };
     let hello = ServerMsg::Hello {
         session,
-        voice: app.sfu.rooms(),
+        voice: app.sfu.rooms(&guilds),
     };
     if sink.send(Message::Text(encode(&hello))).await.is_err() {
         return;
@@ -92,7 +96,27 @@ async fn run(app: App, user: User, socket: WebSocket) {
             }
             Some(message) = direct.recv() => Message::Text(encode(&message)),
             event = events.recv() => match event {
-                Ok(text) => Message::Text(text),
+                Ok(Event::Message(guild, text)) if guilds.contains(&guild) => Message::Text(text),
+                Ok(Event::Joined { user: who, id, guild }) if who == user.id => {
+                    // Asking again is right even when joining and leaving overtake each other.
+                    let Ok(now) = guild::of_user(&app.db, user.id).await else { break };
+                    guilds = now;
+                    if !guilds.contains(&id) {
+                        continue;
+                    }
+                    let voice = app.sfu.rooms(&[id]);
+                    Message::Text(encode(&ServerMsg::GuildJoined { guild, voice }))
+                }
+                Ok(Event::Left { user: who, id }) if who == user.id => {
+                    let Ok(now) = guild::of_user(&app.db, user.id).await else { break };
+                    guilds = now;
+                    if guilds.contains(&id) {
+                        continue;
+                    }
+                    app.sfu.send(Command::LeaveGuild { session, guild_id: id });
+                    Message::Text(encode(&ServerMsg::GuildLeft { guild_id: id.to_hex() }))
+                }
+                Ok(_) => continue,
                 // Too slow to keep up. The client reconnects and reloads what it missed.
                 Err(RecvError::Lagged(_) | RecvError::Closed) => break,
             },
@@ -141,7 +165,8 @@ async fn handle(
             muted,
             rejoin,
         } => {
-            let Ok(Some(channel)) = chat::voice_channel(&app.db, &channel_id).await else {
+            let Ok(Some((guild_id, channel))) = chat::voice_channel(app, user, &channel_id).await
+            else {
                 let message = "That voice channel does not exist".to_owned();
                 let _ = direct.send(ServerMsg::VoiceError { message });
                 return;
@@ -153,13 +178,14 @@ async fn handle(
                 // In the background, so that slow push services do not hold up the call.
                 tokio::spawn(async move {
                     app.push
-                        .voice_joined(&app.db, &user, id, &channel, &present)
+                        .voice_joined(&app.db, &user, guild_id, id, &channel, &present)
                         .await;
                 });
             }
             Command::Join {
                 session,
                 user: user.clone(),
+                guild_id,
                 channel_id,
                 sdp,
                 mids,
