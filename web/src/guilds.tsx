@@ -2,7 +2,7 @@
 
 import { signal, useSignal } from '@preact/signals';
 import { useEffect, useRef } from 'preact/hooks';
-import { api, type Guild, type User } from './api';
+import { api, type Guild, type Role, type User } from './api';
 import { Avatar, hueOf } from './app';
 import { Icon } from './icons';
 import * as store from './store';
@@ -159,33 +159,59 @@ export function NoGuild() {
 export function GuildHeader({ guild }: { guild: Guild }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const members = useSignal<User[]>([]);
+  const invites = useSignal(0);
+  /** The member whose actions are showing. */
+  const chosen = useSignal<string | null>(null);
   const error = useSignal('');
+  const me = store.me.value!.id;
+  const role = store.roleIn(guild, me);
+  const managing = role !== 'member';
 
-  async function open() {
+  async function run(action: () => Promise<void>) {
     error.value = '';
-    members.value = [];
-    dialog.current?.showModal();
     try {
-      members.value = await api.members(guild.id);
+      await action();
     } catch (e) {
       error.value = (e as Error).message;
     }
   }
 
-  async function rename(e: SubmitEvent) {
+  async function load() {
+    members.value = await api.members(guild.id);
+    if (managing) invites.value = (await api.openInvites(guild.id)).count;
+  }
+
+  function open() {
+    chosen.value = null;
+    dialog.current?.showModal();
+    void run(load);
+  }
+
+  function rename(e: SubmitEvent) {
     e.preventDefault();
     const name = String(new FormData(e.currentTarget as HTMLFormElement).get('name'));
-    error.value = '';
-    try {
-      await api.renameGuild(guild.id, name);
-      dialog.current?.close();
-    } catch (e) {
-      error.value = (e as Error).message;
-    }
+    void run(() => api.updateGuild(guild.id, { name }));
+  }
+
+  function setRole(member: User, next: Role) {
+    if (next === 'owner' && !confirm(`Make ${member.name} the owner? You become an admin.`)) return;
+    void run(() => api.setRole(guild.id, member.id, next));
+  }
+
+  function remove(member: User) {
+    if (!confirm(`Remove ${member.name} from ${guild.name}?`)) return;
+    void run(async () => {
+      await api.removeMember(guild.id, member.id);
+      await load();
+    });
   }
 
   async function leave() {
     const alone = members.value.length === 1;
+    if (role === 'owner' && !alone) {
+      error.value = 'Make someone else the owner before you leave';
+      return;
+    }
     const warning = alone
       ? `You are the only one in ${guild.name}. If you leave, nobody can open it any more. Leave?`
       : `Leave ${guild.name}? You need a new invite to come back.`;
@@ -201,29 +227,97 @@ export function GuildHeader({ guild }: { guild: Guild }) {
         <Icon name="chevron" />
       </button>
       <dialog ref={dialog} aria-label="Guild">
-        <form onSubmit={rename}>
+        <div class="forms guild-settings">
           <h1>{guild.name}</h1>
-          <label>
-            Guild name
-            <input
-              name="name"
-              autocomplete="off"
-              maxLength={40}
-              key={guild.name}
-              defaultValue={guild.name}
-              required
-            />
-          </label>
-          <button class="primary">Rename</button>
+          {managing && (
+            <form onSubmit={rename}>
+              <label>
+                Guild name
+                <input
+                  name="name"
+                  autocomplete="off"
+                  maxLength={40}
+                  key={guild.name}
+                  defaultValue={guild.name}
+                  required
+                />
+              </label>
+              <button class="primary">Rename</button>
+              <label class="choice">
+                <input
+                  type="checkbox"
+                  checked={guild.members_invite}
+                  onChange={(e) => {
+                    const members_invite = e.currentTarget.checked;
+                    void run(() => api.updateGuild(guild.id, { members_invite }));
+                  }}
+                />
+                All members can invite people
+              </label>
+              {invites.value > 0 && (
+                <p>
+                  {invites.value} open {invites.value === 1 ? 'invite' : 'invites'}{' '}
+                  <button
+                    type="button"
+                    class="link"
+                    onClick={() =>
+                      run(async () => {
+                        await api.cancelInvites(guild.id);
+                        invites.value = 0;
+                      })
+                    }
+                  >
+                    Cancel open invites
+                  </button>
+                </p>
+              )}
+            </form>
+          )}
           <section>
             <h2>Members{members.value.length > 0 && ` (${members.value.length})`}</h2>
             <ul class="members">
-              {members.value.map((m) => (
-                <li key={m.id}>
-                  <Avatar name={m.name} />
-                  <span class="name">{m.name}</span>
-                </li>
-              ))}
+              {members.value.map((m) => {
+                const theirs = store.roleIn(guild, m.id);
+                const canChange =
+                  m.id !== me && (role === 'owner' || (role === 'admin' && theirs === 'member'));
+                return (
+                  <li key={m.id}>
+                    <Avatar name={m.name} />
+                    <span class="name">{m.name}</span>
+                    {theirs !== 'member' && <small>{theirs === 'owner' ? 'Owner' : 'Admin'}</small>}
+                    {canChange && (
+                      <button
+                        class="link"
+                        aria-label={`Manage ${m.name}`}
+                        aria-expanded={chosen.value === m.id}
+                        onClick={() => (chosen.value = chosen.value === m.id ? null : m.id)}
+                      >
+                        Manage
+                      </button>
+                    )}
+                    {canChange && chosen.value === m.id && (
+                      <div class="member-actions">
+                        {role === 'owner' && (
+                          <>
+                            <button
+                              class="link"
+                              onClick={() => setRole(m, theirs === 'admin' ? 'member' : 'admin')}
+                            >
+                              {theirs === 'admin' ? 'Remove as admin' : 'Make admin'}
+                            </button>
+                            <button class="link" onClick={() => setRole(m, 'owner')}>
+                              Make owner
+                            </button>
+                          </>
+                        )}
+                        <button class="link error" onClick={() => remove(m)}>
+                          Remove from guild
+                        </button>
+                      </div>
+                    )}
+                  </li>
+                );
+              })}
             </ul>
           </section>
           {error.value && (
@@ -231,13 +325,15 @@ export function GuildHeader({ guild }: { guild: Guild }) {
               {error.value}
             </p>
           )}
-          <button type="button" class="link" onClick={() => dialog.current?.close()}>
-            Close
-          </button>
-          <button type="button" class="link error" disabled={!members.value.length} onClick={leave}>
-            Leave guild
-          </button>
-        </form>
+          <div class="dialog-end">
+            <button class="link error" disabled={!members.value.length} onClick={leave}>
+              Leave guild
+            </button>
+            <button class="link" onClick={() => dialog.current?.close()}>
+              Close
+            </button>
+          </div>
+        </div>
       </dialog>
     </>
   );

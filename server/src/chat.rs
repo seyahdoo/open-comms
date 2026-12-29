@@ -27,6 +27,7 @@ use crate::{
     events::ServerMsg,
     guild,
     push::{KEEP_MESSAGE, Notification, shorten},
+    sfu::Command,
 };
 
 const PAGE: usize = 50;
@@ -276,25 +277,95 @@ pub async fn create_channel(
     user: User,
     Json(input): Json<NewChannel>,
 ) -> Result<(StatusCode, Json<Channel>)> {
-    let guild_id = guild::open(&app, &user, &input.guild_id).await?;
-    let name = input.name.trim();
-    if !(1..=40).contains(&name.chars().count()) || name.chars().any(char::is_control) {
-        return Err(Error::Invalid("Use a channel name of 1 to 40 characters"));
-    }
-    let channel = new_channel(guild_id, name, input.kind);
-    match channels(&app.db).insert_one(&channel).await {
-        Ok(_) => {}
-        Err(e) if is_duplicate(&e) => {
-            return Err(Error::Conflict("There is already a channel with that name"));
-        }
-        Err(e) => return Err(e.into()),
-    }
+    let guild_id = guild::open_as_admin(&app, &user, &input.guild_id).await?;
+    let channel = new_channel(guild_id, valid_name(&input.name)?, input.kind);
+    let added = channels(&app.db).insert_one(&channel).await;
+    added.map_err(name_taken)?;
     let channel = Channel::from(channel);
     let message = ServerMsg::ChannelCreated {
         channel: channel.clone(),
     };
     app.bus.send(guild_id, &message);
     Ok((StatusCode::CREATED, Json(channel)))
+}
+
+fn valid_name(name: &str) -> Result<&str> {
+    let name = name.trim();
+    if !(1..=40).contains(&name.chars().count()) || name.chars().any(char::is_control) {
+        return Err(Error::Invalid("Use a channel name of 1 to 40 characters"));
+    }
+    Ok(name)
+}
+
+fn name_taken(e: mongodb::error::Error) -> Error {
+    if is_duplicate(&e) {
+        Error::Conflict("There is already a channel with that name")
+    } else {
+        e.into()
+    }
+}
+
+/// Finds a channel, provided the user may manage it.
+async fn managed_channel(app: &App, user: &User, id: &str) -> Result<ChannelDoc> {
+    let channel = open_channel(app, user, parse_id(id)?).await?;
+    guild::open_as_admin(app, user, &channel.guild_id.to_hex()).await?;
+    Ok(channel)
+}
+
+#[derive(Deserialize)]
+pub struct Rename {
+    name: String,
+}
+
+pub async fn rename_channel(
+    State(app): State<App>,
+    user: User,
+    Path(id): Path<String>,
+    Json(input): Json<Rename>,
+) -> Result<StatusCode> {
+    let mut channel = managed_channel(&app, &user, &id).await?;
+    let name = valid_name(&input.name)?;
+    channels(&app.db)
+        .update_one(
+            doc! { "_id": channel._id },
+            doc! { "$set": { "name": name, "name_key": name.to_lowercase() } },
+        )
+        .await
+        .map_err(name_taken)?;
+    channel.name = name.to_owned();
+    let guild_id = channel.guild_id;
+    let message = ServerMsg::ChannelChanged {
+        channel: channel.into(),
+    };
+    app.bus.send(guild_id, &message);
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Deletes a channel for good, with all its messages. A call in it ends.
+pub async fn delete_channel(
+    State(app): State<App>,
+    user: User,
+    Path(id): Path<String>,
+) -> Result<StatusCode> {
+    let channel = managed_channel(&app, &user, &id).await?;
+    let in_guild = doc! { "guild_id": channel.guild_id };
+    // The app shows a guild through its channels, so there has to be one.
+    if channels(&app.db).count_documents(in_guild).await? <= 1 {
+        return Err(Error::Invalid("A guild needs at least one channel"));
+    }
+    channels(&app.db)
+        .delete_one(doc! { "_id": channel._id })
+        .await?;
+    messages(&app.db)
+        .delete_many(doc! { "channel_id": channel._id })
+        .await?;
+    let channel_id = channel._id.to_hex();
+    app.sfu.send(Command::Close {
+        channel_id: channel_id.clone(),
+    });
+    let message = ServerMsg::ChannelDeleted { channel_id };
+    app.bus.send(channel.guild_id, &message);
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[derive(Deserialize)]

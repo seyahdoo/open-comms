@@ -8,7 +8,14 @@ export interface User {
 export interface Guild {
   id: string;
   name: string;
+  owner_id: string | null;
+  /** May still list the owner, whose own role counts. */
+  admin_ids: string[];
+  /** Whether ordinary members can invite others too. */
+  members_invite: boolean;
 }
+
+export type Role = 'member' | 'admin' | 'owner';
 
 export interface Channel {
   id: string;
@@ -64,6 +71,8 @@ export type ServerMsg =
   | { type: 'guild_left'; guild_id: string }
   | { type: 'guild_changed'; guild: Guild }
   | { type: 'channel_created'; channel: Channel }
+  | { type: 'channel_changed'; channel: Channel }
+  | { type: 'channel_deleted'; channel_id: string }
   | { type: 'message_created'; message: Message; root_reply_count: number | null }
   | { type: 'message_changed'; message: Message; root_reply_count: number | null }
   | {
@@ -137,15 +146,25 @@ export const api = {
   guilds: () => call<Guild[]>('GET', '/guilds'),
   createGuild: (name: string) => call<Guild>('POST', '/guilds', { name }),
   joinGuild: (invite: string) => call<Guild>('POST', '/guilds/join', { invite }),
-  renameGuild: (guild: string, name: string) => call<void>('PATCH', `/guilds/${guild}`, { name }),
+  updateGuild: (guild: string, change: { name?: string; members_invite?: boolean }) =>
+    call<void>('PATCH', `/guilds/${guild}`, change),
   leaveGuild: (guild: string) => call<void>('DELETE', `/guilds/${guild}/members/me`),
   members: (guild: string) => call<User[]>('GET', `/guilds/${guild}/members`),
+  setRole: (guild: string, member: string, role: Role) =>
+    call<void>('PUT', `/guilds/${guild}/members/${member}/role`, { role }),
+  removeMember: (guild: string, member: string) =>
+    call<void>('DELETE', `/guilds/${guild}/members/${member}`),
+  openInvites: (guild: string) => call<{ count: number }>('GET', `/guilds/${guild}/invites`),
+  cancelInvites: (guild: string) => call<void>('DELETE', `/guilds/${guild}/invites`),
   invite: (guild: string) => call<{ code: string }>('POST', `/guilds/${guild}/invites`),
 
   /** The channels of all guilds that we are in. */
   channels: () => call<Channel[]>('GET', '/channels'),
   createChannel: (guild: string, name: string, kind: Channel['kind']) =>
     call<Channel>('POST', '/channels', { guild_id: guild, name, kind }),
+  renameChannel: (channel: string, name: string) =>
+    call<void>('PATCH', `/channels/${channel}`, { name }),
+  deleteChannel: (channel: string) => call<void>('DELETE', `/channels/${channel}`),
 
   messages: (channel: string, before?: string) =>
     call<{ messages: Message[]; has_more: boolean }>(

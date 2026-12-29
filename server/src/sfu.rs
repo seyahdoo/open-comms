@@ -78,6 +78,10 @@ pub enum Command {
         session: Session,
         guild_id: ObjectId,
     },
+    /// Ends the call in a voice channel.
+    Close {
+        channel_id: String,
+    },
 }
 
 #[derive(Clone)]
@@ -527,6 +531,16 @@ impl Sfu {
                 self.room_changed(guild_id, &channel_id);
             }
             Command::Leave { session } => self.leave(session),
+            Command::Close { channel_id } => {
+                let peers = self.peers.iter();
+                let present: Vec<Session> = peers
+                    .filter(|(_, peer)| peer.channel_id == channel_id)
+                    .map(|(&session, _)| session)
+                    .collect();
+                for session in present {
+                    self.leave(session);
+                }
+            }
             Command::LeaveGuild { session, guild_id } => {
                 let peer = self.peers.get(&session);
                 if peer.is_some_and(|peer| peer.guild_id == guild_id) {

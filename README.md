@@ -9,8 +9,8 @@ for what it is meant to do.
 - **Voice:** relayed by the server, with screen, window and audio sharing.
 - **App:** can be installed on phones and computers, with notifications for new messages and, if wanted, for
   people joining a voice channel.
-- **Accounts:** by invite only, with a name and a password. Everyone in a guild can use all of its channels, add
-  channels, rename the guild and invite others; only the author can edit or delete a message.
+- **Accounts:** by invite only, with a name and a password. Everyone in a guild can use all of its channels; only
+  the author can edit or delete a message. The owner and admins of a guild manage it.
 
 ## Run
 
@@ -22,17 +22,35 @@ You need Docker.
 3. `docker compose exec app open-comms invite` prints an invite code for the first account.
 4. Open http://localhost:8080, choose "I have an invite" and enter the code.
 
-Everyone can invite others to the guilds they are in, with "Invite" at the bottom of the channel list. A
+The owner and admins of a guild can invite others to it, with "Invite" at the bottom of the channel list. A
 link lets one person in, with a new account or the one they have, and works for 7 days. It starts with
 the address you have the app open at, so make it at an address that the other person can reach.
 
 ### Guilds
 
 The bar on the left lists your guilds, and "+" there creates one or joins one by invite. Click the name of
-the guild above the channels to see its members, rename it or leave it.
+the guild above the channels to see its members or leave it, and to manage it.
+
+| | Member | Admin | Owner |
+| --- | --- | --- | --- |
+| Read, write, talk, share the screen | yes | yes | yes |
+| Invite people | if allowed in the guild's settings | yes | yes |
+| Add, rename and delete channels | | yes | yes |
+| Rename the guild, cancel open invites | | yes | yes |
+| Remove people | | only members | yes |
+| Appoint admins, hand the guild over | | | yes |
+
+Whoever creates a guild owns it. Removing someone also cancels the invites they made. Deleting a channel
+deletes its messages for good.
 
 A new server starts with one guild, "Open Comms", which is also where invites from the command line lead.
 On a server from before there were guilds, it holds all channels and everybody who had an account.
+Its owner is the person with the oldest account. They can hand it over in the app, or whoever runs the
+server can choose someone else in the guild:
+
+```
+docker compose exec app open-comms make-owner NAME
+```
 
 `docker compose stop` stops it, and `docker compose down` removes the containers. Both keep the data.
 `docker compose down -v` also deletes the data.
@@ -169,6 +187,6 @@ conflicting offers to untangle. All media uses a single UDP port.
 - There is no TURN server, so voice fails on networks that block UDP.
 - After 10 wrong passwords a name is locked for 15 minutes. Someone could use that to keep another
   person from signing in, though not to sign them out.
-- Channels cannot be renamed or deleted yet, and guilds cannot be deleted. When the last member leaves a
-  guild, its messages stay in the database, but nobody can open it any more.
-- Nobody can be removed from a guild yet. That needs roles, so that not everyone can do it.
+- Guilds cannot be deleted. When the last member leaves a guild, its messages stay in the database, but
+  nobody can open it any more.
+- The owner and admins cannot delete other people's messages, except with the whole channel.

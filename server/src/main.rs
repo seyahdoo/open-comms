@@ -57,8 +57,13 @@ async fn main() -> anyhow::Result<()> {
             ("reset-password", Some(name)) => {
                 auth::reset_password(&config::database().await?, &name).await
             }
+            ("make-owner", Some(name)) => {
+                guild::make_owner(&config::database().await?, &name).await
+            }
             ("invite", None) => auth::print_invite(&config::database().await?).await,
-            _ => anyhow::bail!("usage: open-comms [invite | reset-password NAME]"),
+            _ => {
+                anyhow::bail!("usage: open-comms [invite | reset-password NAME | make-owner NAME]")
+            }
         };
     }
 
@@ -93,13 +98,24 @@ async fn main() -> anyhow::Result<()> {
         .route("/password", post(auth::change_password))
         .route("/guilds", get(guild::list).post(guild::create))
         .route("/guilds/join", post(guild::join))
-        .route("/guilds/{id}", patch(guild::rename))
+        .route("/guilds/{id}", patch(guild::update))
         .route("/guilds/{id}/members", get(guild::list_members))
         .route("/guilds/{id}/members/me", delete(guild::leave))
-        .route("/guilds/{id}/invites", post(guild::create_invite))
+        .route("/guilds/{id}/members/{user}", delete(guild::remove_member))
+        .route("/guilds/{id}/members/{user}/role", put(guild::set_role))
+        .route(
+            "/guilds/{id}/invites",
+            get(guild::count_invites)
+                .post(guild::create_invite)
+                .delete(guild::cancel_invites),
+        )
         .route(
             "/channels",
             get(chat::list_channels).post(chat::create_channel),
+        )
+        .route(
+            "/channels/{id}",
+            patch(chat::rename_channel).delete(chat::delete_channel),
         )
         .route(
             "/channels/{id}/messages",

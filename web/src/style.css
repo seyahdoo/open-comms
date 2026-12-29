@@ -332,13 +332,35 @@ dialog h2 {
   gap: 8px;
   max-height: 240px;
   overflow-y: auto;
-  padding: 8px 0;
+  padding: 8px 4px;
 }
 
 .members li {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 10px;
+  gap: 4px 10px;
+}
+
+.members .name {
+  flex: 1;
+}
+
+.member-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  width: 100%;
+  padding-left: 38px;
+}
+
+.guild-settings {
+  gap: 20px;
+}
+
+.dialog-end {
+  display: flex;
+  justify-content: space-between;
 }
 
 .link.error {

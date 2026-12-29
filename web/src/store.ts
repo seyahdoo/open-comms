@@ -8,6 +8,7 @@ import {
   type Guild,
   type Message,
   type Participant,
+  type Role,
   type ServerMsg,
   type User,
 } from './api';
@@ -26,6 +27,16 @@ export const selectedId = signal<string | null>(null);
 export const selected = computed(() => channels.value.find((c) => c.id === selectedId.value));
 /** The open guild is the one of the open channel. Every guild has channels. */
 export const guild = computed(() => guilds.value.find((g) => g.id === selected.value?.guild_id));
+export function roleIn(guild: Guild, member: string | undefined): Role {
+  if (guild.owner_id === member) return 'owner';
+  return guild.admin_ids.includes(member ?? '') ? 'admin' : 'member';
+}
+
+/** Whether we may manage the open guild. The server checks it again. */
+export const managing = computed(
+  () => !!guild.value && roleIn(guild.value, me.value?.id) !== 'member',
+);
+
 /** On phones, whether the list of guilds and channels is showing. */
 export const menuOpen = signal(false);
 export const unread = signal<ReadonlySet<string>>(new Set());
@@ -180,16 +191,25 @@ async function addGuild(guild: Guild) {
 }
 
 function dropGuild(id: string) {
-  const wasOpen = guild.value?.id === id;
-  const gone = new Set(channels.value.filter((c) => c.guild_id === id).map((c) => c.id));
+  const gone = guilds.value.find((g) => g.id === id);
+  if (!gone) return;
+  const own = channels.value.filter((c) => c.guild_id === id).map((c) => c.id);
+  guilds.value = guilds.value.filter((g) => g !== gone);
+  dropChannels(new Set(own));
+  notify(`You are no longer in ${gone.name}`);
+}
+
+function dropChannels(gone: ReadonlySet<string>) {
+  const open = selected.value;
   if (gone.has(voice.channelId.value ?? '')) voice.leave();
   batch(() => {
-    guilds.value = guilds.value.filter((g) => g.id !== id);
     channels.value = channels.value.filter((c) => !gone.has(c.id));
     unread.value = new Set([...unread.value].filter((c) => !gone.has(c)));
     rooms.value = new Map([...rooms.value].filter(([c]) => !gone.has(c)));
   });
-  if (wasOpen) void selectOneOf(channels.value, null);
+  if (!open || !gone.has(open.id)) return;
+  const nearby = channels.value.filter((c) => c.guild_id === open.guild_id);
+  void selectOneOf(nearby.length ? nearby : channels.value, null);
 }
 
 async function loadMessages() {
@@ -344,6 +364,12 @@ function onServerMessage(msg: ServerMsg) {
       break;
     case 'channel_created':
       addChannel(msg.channel);
+      break;
+    case 'channel_changed':
+      channels.value = channels.value.map((c) => (c.id === msg.channel.id ? msg.channel : c));
+      break;
+    case 'channel_deleted':
+      dropChannels(new Set([msg.channel_id]));
       break;
     case 'message_created': {
       const { message } = msg;

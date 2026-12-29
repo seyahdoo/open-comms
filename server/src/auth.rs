@@ -19,7 +19,7 @@ use axum::{
     http::{HeaderMap, HeaderValue, StatusCode, header, request::Parts},
     response::{IntoResponse, Response},
 };
-use bson::{DateTime, Document, doc, oid::ObjectId};
+use bson::{Bson, DateTime, Document, doc, oid::ObjectId};
 use mongodb::{Database, IndexModel, options::IndexOptions};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -223,6 +223,7 @@ pub async fn register(
             e.into()
         });
     }
+    guild::own_if_first(&app.db, user._id, guild_id).await?;
     start_session(&app, &headers, StatusCode::CREATED, user._id, user.name).await
 }
 
@@ -272,6 +273,35 @@ pub async fn check_invite(db: &Database, code: &str) -> Result<ObjectId> {
 pub async fn take_invite(db: &Database, code: &str) -> Result<InviteDoc> {
     let invite = invites(db).find_one_and_delete(valid_invite(code)).await?;
     invite.ok_or(BAD_INVITE)
+}
+
+/// The open invites to a guild. Those without a guild lead to the original one.
+fn invites_to(guild: ObjectId, original: bool) -> Document {
+    let mut ids = vec![Bson::ObjectId(guild)];
+    if original {
+        ids.push(Bson::Null);
+    }
+    doc! { "guild_id": { "$in": ids }, "expires_at": { "$gt": DateTime::now() } }
+}
+
+pub async fn count_invites(db: &Database, guild: ObjectId, original: bool) -> Result<u64> {
+    let filter = invites_to(guild, original);
+    Ok(invites(db).count_documents(filter).await?)
+}
+
+/// Cancels the open invites to a guild, either all or those that one person made.
+pub async fn cancel_invites(
+    db: &Database,
+    guild: ObjectId,
+    original: bool,
+    made_by: Option<ObjectId>,
+) -> Result<()> {
+    let mut filter = invites_to(guild, original);
+    if let Some(user) = made_by {
+        filter.insert("created_by", user);
+    }
+    invites(db).delete_many(filter).await?;
+    Ok(())
 }
 
 /// Makes an invite usable again, when what it was taken for did not work.

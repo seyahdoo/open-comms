@@ -32,6 +32,12 @@ pub enum ServerMsg {
     ChannelCreated {
         channel: Channel,
     },
+    ChannelChanged {
+        channel: Channel,
+    },
+    ChannelDeleted {
+        channel_id: String,
+    },
     /// `root_reply_count` is set when the message is a reply.
     MessageCreated {
         message: Message,

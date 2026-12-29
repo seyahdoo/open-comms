@@ -13,20 +13,34 @@ test.afterEach(async () => {
 let inviter: BrowserContext | undefined;
 test.afterAll(() => inviter?.close());
 
+/** Runs a command of the server's administrator. */
+function command(...args: string[]): string {
+  const compose = '--env-file .env --env-file e2e/test.env -p open-comms-test';
+  return execFileSync(
+    'docker',
+    ['compose', ...compose.split(' '), 'exec', '-T', 'app', 'open-comms', ...args],
+    { cwd: '..', encoding: 'utf8' },
+  ).trim();
+}
+
+/** Lets someone manage the guild that everybody in these tests starts in. */
+async function makeAdmin(user: { context: BrowserContext }) {
+  const { id } = await (await user.context.request.get('/api/me')).json();
+  const guild = await firstGuild(user.context);
+  const url = `/api/guilds/${guild}/members/${id}/role`;
+  expect((await inviter!.request.put(url, { data: { role: 'admin' } })).status()).toBe(204);
+}
+
 /** The first invite comes from the command line, the others from the account it made. */
 async function newInvite(browser: Browser): Promise<string> {
   if (!inviter) {
-    const compose = '--env-file .env --env-file e2e/test.env -p open-comms-test';
-    const code = execFileSync(
-      'docker',
-      ['compose', ...compose.split(' '), 'exec', '-T', 'app', 'open-comms', 'invite'],
-      { cwd: '..', encoding: 'utf8' },
-    ).trim();
+    const name = `inviter-${unique()}`;
     const context = await browser.newContext();
     const made = await context.request.post('/api/register', {
-      data: { name: `inviter-${unique()}`, password: PASSWORD, invite: code },
+      data: { name, password: PASSWORD, invite: command('invite') },
     });
     expect(made.status()).toBe(201);
+    command('make-owner', name);
     inviter = context;
   }
   return inviteTo(inviter, await firstGuild(inviter));
@@ -167,6 +181,7 @@ test('accounts need the right password', async ({ browser }) => {
 test('an account needs an invite, which works once', async ({ browser }) => {
   const ada = await newUser(browser, 'ada');
   expect(ada.page.url()).not.toContain('invite');
+  await makeAdmin(ada);
   await ada.page.getByRole('button', { name: 'Invite', exact: true }).click();
   await ada.page.getByRole('button', { name: 'Create link' }).click();
   const link = await ada.page.getByLabel('Invite link').inputValue();
@@ -412,6 +427,7 @@ test('people outside a guild can neither see nor change anything in it', async (
   expect(told.join()).toContain('hello');
 
   const guild = await createGuild(ada, `Secret ${id}`);
+  const adaId = (await (await ada.context.request.get('/api/me')).json()).id;
   const channels = await (await ada.context.request.get('/api/channels')).json();
   const own = channels.filter((c: { guild_id: string }) => c.guild_id === guild);
   const text = own.find((c: { kind: string }) => c.kind === 'text').id;
@@ -454,6 +470,12 @@ test('people outside a guild can neither see nor change anything in it', async (
       members: request.get(`/api/guilds/${guild}/members`),
       invite: request.post(`/api/guilds/${guild}/invites`),
       rename: request.patch(`/api/guilds/${guild}`, { data: { name: 'x' } }),
+      invites: request.get(`/api/guilds/${guild}/invites`),
+      cancel: request.delete(`/api/guilds/${guild}/invites`),
+      role: request.put(`/api/guilds/${guild}/members/${adaId}/role`, { data: { role: 'member' } }),
+      kick: request.delete(`/api/guilds/${guild}/members/${adaId}`),
+      renameChannel: request.patch(`/api/channels/${text}`, { data: { name: 'x' } }),
+      deleteChannel: request.delete(`/api/channels/${text}`),
       leave: request.delete(`/api/guilds/${guild}/members/me`),
     };
     for (const [name, attempt] of Object.entries(attempts)) {
@@ -483,6 +505,147 @@ test('people outside a guild can neither see nor change anything in it', async (
   }
 });
 
+test('the owner and admins manage a guild, others cannot', async ({ browser }) => {
+  const [ada, bob, cem] = (await Promise.all(['ada', 'bob', 'cem'].map((n) => newUser(browser, n)))) as [
+    Awaited<ReturnType<typeof newUser>>,
+    Awaited<ReturnType<typeof newUser>>,
+    Awaited<ReturnType<typeof newUser>>,
+  ];
+  const id = unique();
+  const name = `Crew ${id}`;
+  const guild = await createGuild(ada, name);
+  const ids: Record<string, string> = {};
+  for (const user of [ada, bob, cem]) {
+    ids[user.name] = (await (await user.context.request.get('/api/me')).json()).id;
+    user.page.on('dialog', (d) => d.accept());
+    if (user === ada) continue;
+    const invite = await inviteTo(ada.context, guild);
+    await user.context.request.post('/api/guilds/join', { data: { invite } });
+    await user.page.getByRole('button', { name, exact: true }).click();
+    await expect(user.page.getByRole('button', { name: `Guild: ${name}` })).toBeVisible();
+  }
+  const base = `/api/guilds/${guild}`;
+  const channels = async () =>
+    (await (await ada.context.request.get('/api/channels')).json()).filter((c: any) => c.guild_id === guild);
+  const text = (await channels()).find((c: any) => c.kind === 'text').id;
+  const role = (who: typeof ada, of: typeof ada, role: string) =>
+    who.context.request.put(`${base}/members/${ids[of.name]}/role`, { data: { role } });
+  const kick = (who: typeof ada, whom: typeof ada) =>
+    who.context.request.delete(`${base}/members/${ids[whom.name]}`);
+
+  // An ordinary member sees no controls, and the server refuses as well.
+  const { request } = bob.context;
+  for (const attempt of [
+    request.post(`${base}/invites`),
+    request.get(`${base}/invites`),
+    request.delete(`${base}/invites`),
+    request.patch(base, { data: { name: 'x' } }),
+    request.patch(base, { data: { members_invite: true } }),
+    request.post('/api/channels', { data: { guild_id: guild, name: 'x', kind: 'text' } }),
+    request.patch(`/api/channels/${text}`, { data: { name: 'x' } }),
+    request.delete(`/api/channels/${text}`),
+    role(bob, bob, 'owner'),
+    role(bob, cem, 'admin'),
+    kick(bob, cem),
+    kick(bob, ada),
+  ]) {
+    expect((await attempt).status()).toBe(403);
+  }
+  const add = bob.page.getByRole('button', { name: 'Add text channel' });
+  const invite = bob.page.getByRole('button', { name: 'Invite', exact: true });
+  await expect(add).toHaveCount(0);
+  await expect(invite).toHaveCount(0);
+  await expect(bob.page.getByRole('button', { name: 'Channel settings' })).toHaveCount(0);
+  await bob.page.getByRole('button', { name: `Guild: ${name}` }).click();
+  const bobs = bob.page.getByRole('dialog', { name: 'Guild' });
+  await expect(bobs.getByRole('listitem')).toHaveCount(3);
+  await expect(bobs.getByRole('button', { name: /Manage|Rename/ })).toHaveCount(0);
+  await bobs.getByRole('button', { name: 'Close' }).click();
+
+  // What the owner allows shows up right away.
+  await ada.page.getByRole('button', { name: `Guild: ${name}` }).click();
+  const settings = ada.page.getByRole('dialog', { name: 'Guild' });
+  await settings.getByLabel('All members can invite people').check();
+  await expect(invite).toBeVisible();
+  const fromCem = await inviteTo(cem.context, guild);
+  await settings.getByLabel('All members can invite people').uncheck();
+  await expect(invite).toHaveCount(0);
+  expect((await cem.context.request.post(`${base}/invites`)).status()).toBe(403);
+  await settings.getByRole('button', { name: `Manage ${bob.name}` }).click();
+  if (process.env.SHOTS) await ada.page.screenshot({ path: `${process.env.SHOTS}/roles.png` });
+  await settings.getByRole('button', { name: 'Make admin' }).click();
+  await expect(settings.getByRole('listitem').filter({ hasText: bob.name })).toContainText('Admin');
+  await expect(add).toBeVisible();
+  await expect(invite).toBeVisible();
+
+  // Admins manage channels, but not the owner or roles.
+  expect((await kick(bob, ada)).status()).toBe(403);
+  expect((await role(bob, cem, 'admin')).status()).toBe(403);
+  await bob.page.getByRole('button', { name: 'Channel settings' }).click();
+  const channel = bob.page.getByRole('dialog', { name: 'Channel settings' });
+  await channel.getByLabel('Name').fill(`talk-${id}`);
+  await channel.getByRole('button', { name: 'Rename' }).click();
+  await expect(cem.page.getByRole('heading', { name: `talk-${id}` })).toBeVisible();
+
+  // Deleting a channel ends the call in it.
+  await joinVoice(cem.page);
+  await bob.page.getByRole('button', { name: 'Lounge', exact: true }).click();
+  await expect(bob.page.locator('.people li')).toHaveCount(1);
+  await bob.page.getByRole('button', { name: 'Channel settings' }).click();
+  await channel.getByRole('button', { name: 'Delete channel' }).click();
+  for (const { page } of [bob, cem]) {
+    await expect(page.getByRole('button', { name: 'Lounge', exact: true })).toHaveCount(0);
+    await expect(page.getByRole('heading', { name: `talk-${id}` })).toBeVisible();
+    await expect(page.locator('.voice-status')).toHaveCount(0);
+  }
+  expect((await request.delete(`/api/channels/${text}`)).status()).toBe(400);
+  const extra = await request.post('/api/channels', { data: { guild_id: guild, name: 'extra', kind: 'text' } });
+  const extraId = (await extra.json()).id;
+  const post = { data: { body: 'gone soon' } };
+  const lost = await (await request.post(`/api/channels/${extraId}/messages`, post)).json();
+  expect((await request.delete(`/api/channels/${extraId}`)).status()).toBe(204);
+  expect((await request.get(`/api/channels/${extraId}/messages`)).status()).toBe(404);
+  expect((await request.get(`/api/messages/${lost.id}/replies`)).status()).toBe(404);
+
+  // Someone who is removed is out at once, also with the invite they made before.
+  await bob.page.getByRole('button', { name: `Guild: ${name}` }).click();
+  await expect(bobs.getByRole('button', { name: `Manage ${ada.name}` })).toHaveCount(0);
+  await bobs.getByRole('button', { name: `Manage ${cem.name}` }).click();
+  await expect(bobs.getByRole('button', { name: 'Make admin' })).toHaveCount(0);
+  await bobs.getByRole('button', { name: 'Remove from guild' }).click();
+  await expect(bobs.getByRole('listitem')).toHaveCount(2);
+  await expect(cem.page.getByRole('alert')).toHaveText(`You are no longer in ${name}`);
+  await expect(cem.page.getByRole('button', { name, exact: true })).toHaveCount(0);
+  const join = (code: string) =>
+    cem.context.request.post('/api/guilds/join', { data: { invite: code } });
+  expect((await join(fromCem)).status()).toBe(403);
+
+  // Open invites can be cancelled.
+  const cancelled = await inviteTo(ada.context, guild);
+  await bobs.getByRole('button', { name: 'Close' }).click();
+  await bob.page.getByRole('button', { name: `Guild: ${name}` }).click();
+  await expect(bobs).toContainText('1 open invite');
+  await bobs.getByRole('button', { name: 'Cancel open invites' }).click();
+  await expect(bobs).not.toContainText('open invite');
+  expect((await join(cancelled)).status()).toBe(403);
+
+  // The owner has to hand the guild over before leaving, and can do so only once.
+  expect((await ada.context.request.delete(`${base}/members/me`)).status()).toBe(400);
+  await settings.getByRole('button', { name: 'Make owner' }).click();
+  await expect(bobs.getByRole('listitem').filter({ hasText: bob.name })).toContainText('Owner');
+  expect((await role(ada, bob, 'admin')).status()).toBe(403);
+  expect((await kick(ada, bob)).status()).toBe(403);
+  expect((await ada.context.request.delete(`${base}/members/me`)).status()).toBe(204);
+
+  // Coming back after having been an admin does not bring the role back.
+  const again = await inviteTo(bob.context, guild);
+  const back = await ada.context.request.post('/api/guilds/join', { data: { invite: again } });
+  const { owner_id, admin_ids } = await back.json();
+  expect(owner_id).toBe(ids[bob.name]);
+  expect(admin_ids).not.toContain(ids[ada.name]);
+  expect([...ada.errors, ...bob.errors, ...cem.errors]).toEqual([]);
+});
+
 test('markup in messages is shown as text', async ({ browser }) => {
   const { page, errors } = await newUser(browser, 'eve');
   const text = `<img src=x onerror=alert(1)> ${unique()}`;
@@ -495,6 +658,7 @@ test('markup in messages is shown as text', async ({ browser }) => {
 test('older messages load on demand, and unread channels are marked', async ({ browser }) => {
   const [ada, bob] = await Promise.all([newUser(browser, 'ada'), newUser(browser, 'bob')]);
   const name = `history-${unique()}`;
+  await makeAdmin(ada);
   await ada.page.getByRole('button', { name: 'Add text channel' }).click();
   await ada.page.getByRole('textbox', { name: 'Channel name' }).fill(name);
   await ada.page.getByRole('button', { name: 'Add', exact: true }).click();
@@ -754,6 +918,7 @@ test('an Android phone can move the call to the earpiece and back', async ({ bro
 test('a device gets notifications while the app is not on screen', async ({ browser }, info) => {
   test.setTimeout(180_000);
   const bob = await newUser(browser, 'bob');
+  await makeAdmin(bob);
   const invite = await newInvite(browser);
   // Chrome has no push in the private profiles that the other tests use.
   const context = await chromium.launchPersistentContext(info.outputPath('profile'), {
