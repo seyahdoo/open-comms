@@ -4,8 +4,10 @@
 //! under. Channels list only top-level messages; a whole reply tree loads with one
 //! query on `root_id`.
 //!
-//! Everything belongs to the guild of its channel. For people outside of that guild, it
-//! does not exist.
+//! Everything belongs to its channel. For people who are not in its guild, or not in the
+//! conversation, it does not exist. Conversations are channels without a guild, see direct.rs.
+
+use std::collections::{HashMap, HashSet};
 
 use axum::{
     Json,
@@ -23,9 +25,10 @@ use serde::{Deserialize, Serialize};
 use crate::{
     App,
     auth::User,
+    direct,
     error::{Error, Result, is_duplicate},
-    events::ServerMsg,
-    guild,
+    events::{ServerMsg, To},
+    guild::{self, Member},
     push::{KEEP_MESSAGE, Notification, shorten},
     sfu::Command,
 };
@@ -39,16 +42,52 @@ const MAX_BODY: usize = 4000;
 pub enum ChannelKind {
     Text,
     Voice,
+    /// A conversation between two people.
+    Direct,
+    /// A conversation between a few people, who can add others.
+    Group,
 }
 
 #[derive(Serialize, Deserialize)]
-struct ChannelDoc {
-    _id: ObjectId,
-    guild_id: ObjectId,
-    name: String,
-    name_key: String,
-    kind: ChannelKind,
-    created_at: DateTime,
+pub struct ChannelDoc {
+    pub _id: ObjectId,
+    /// Null for conversations.
+    pub guild_id: Option<ObjectId>,
+    /// Empty for conversations that nobody has named.
+    pub name: String,
+    /// Unique per guild and kind.
+    pub name_key: String,
+    pub kind: ChannelKind,
+    /// Who is in a conversation.
+    #[serde(default)]
+    pub members: Vec<ObjectId>,
+    /// Who has a direct conversation in their list while there are no messages in it.
+    #[serde(default)]
+    pub opened_by: Vec<ObjectId>,
+    /// The newest message, including replies.
+    #[serde(default)]
+    pub last_message: Option<ObjectId>,
+    pub created_at: DateTime,
+}
+
+impl ChannelDoc {
+    /// Everyone who can see the channel.
+    pub fn audience(&self) -> To {
+        match self.guild_id {
+            Some(guild) => To::Guild(guild),
+            None => To::People(self.members.as_slice().into()),
+        }
+    }
+}
+
+/// What the server keeps about one person in one channel.
+#[derive(Serialize, Deserialize)]
+struct MarkDoc {
+    user_id: ObjectId,
+    channel_id: ObjectId,
+    /// The newest message when this person last looked.
+    #[serde(default)]
+    read: Option<ObjectId>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -77,9 +116,21 @@ struct MessageDoc {
 #[derive(Clone, Serialize)]
 pub struct Channel {
     id: String,
-    guild_id: String,
+    guild_id: Option<String>,
     name: String,
     kind: ChannelKind,
+    /// Only for conversations.
+    members: Vec<Member>,
+}
+
+/// A channel as one person sees it.
+#[derive(Serialize)]
+pub struct OwnChannel {
+    #[serde(flatten)]
+    channel: Channel,
+    unread: bool,
+    /// Sorts conversations by their newest message.
+    last_message: Option<String>,
 }
 
 #[derive(Clone, Serialize)]
@@ -104,13 +155,25 @@ pub struct Reaction {
     user_ids: Vec<String>,
 }
 
-impl From<ChannelDoc> for Channel {
-    fn from(c: ChannelDoc) -> Self {
+impl Channel {
+    pub async fn load(db: &Database, doc: &ChannelDoc) -> mongodb::error::Result<Self> {
+        let names = guild::names(db, doc.members.iter().copied().collect()).await?;
+        Ok(Self::new(doc, &names))
+    }
+
+    fn new(doc: &ChannelDoc, names: &HashMap<String, String>) -> Self {
+        let members = doc.members.iter().map(|id| id.to_hex());
         Self {
-            id: c._id.to_hex(),
-            guild_id: c.guild_id.to_hex(),
-            name: c.name,
-            kind: c.kind,
+            id: doc._id.to_hex(),
+            guild_id: doc.guild_id.map(|id| id.to_hex()),
+            name: doc.name.clone(),
+            kind: doc.kind,
+            members: members
+                .filter_map(|id| {
+                    let name = names.get(&id)?.clone();
+                    Some(Member { id, name })
+                })
+                .collect(),
         }
     }
 }
@@ -152,12 +215,16 @@ fn reactions(stored: &Document) -> Vec<Reaction> {
         .collect()
 }
 
-fn channels(db: &Database) -> Collection<ChannelDoc> {
+pub fn channels(db: &Database) -> Collection<ChannelDoc> {
     db.collection("channels")
 }
 
 fn messages(db: &Database) -> Collection<MessageDoc> {
     db.collection("messages")
+}
+
+fn marks(db: &Database) -> Collection<MarkDoc> {
+    db.collection("marks")
 }
 
 /// Channels from before there were guilds move to the original guild.
@@ -172,6 +239,17 @@ pub async fn prepare(db: &Database, original: ObjectId) -> mongodb::error::Resul
         .create_index(
             IndexModel::builder()
                 .keys(doc! { "guild_id": 1, "kind": 1, "name_key": 1 })
+                .options(IndexOptions::builder().unique(true).build())
+                .build(),
+        )
+        .await?;
+    channels(db)
+        .create_index(IndexModel::builder().keys(doc! { "members": 1 }).build())
+        .await?;
+    marks(db)
+        .create_index(
+            IndexModel::builder()
+                .keys(doc! { "user_id": 1, "channel_id": 1 })
                 .options(IndexOptions::builder().unique(true).build())
                 .build(),
         )
@@ -212,57 +290,121 @@ pub async fn add_first_channels(db: &Database, guild: ObjectId) -> mongodb::erro
 fn new_channel(guild_id: ObjectId, name: &str, kind: ChannelKind) -> ChannelDoc {
     ChannelDoc {
         _id: ObjectId::new(),
-        guild_id,
+        guild_id: Some(guild_id),
         name: name.to_owned(),
         name_key: name.to_lowercase(),
         kind,
+        members: Vec::new(),
+        opened_by: Vec::new(),
+        last_message: None,
         created_at: DateTime::now(),
     }
 }
 
-/// Finds a channel, provided the user is in its guild.
-async fn open_channel(app: &App, user: &User, id: ObjectId) -> Result<ChannelDoc> {
+/// Finds a channel, provided the user can see it.
+pub async fn open_channel(app: &App, user: &User, id: ObjectId) -> Result<ChannelDoc> {
     let missing = || Error::NotFound("That channel does not exist");
     let channel = channels(&app.db)
         .find_one(doc! { "_id": id })
         .await?
         .ok_or_else(missing)?;
-    if !guild::is_member(&app.db, user.id, channel.guild_id).await? {
+    let allowed = match channel.guild_id {
+        Some(guild) => guild::is_member(&app.db, user.id, guild).await?,
+        None => channel.members.contains(&user.id),
+    };
+    if !allowed {
         return Err(missing());
     }
     Ok(channel)
 }
 
-/// Finds the guild of a message, provided the user is in it.
-async fn guild_of(app: &App, user: &User, message: ObjectId) -> Result<ObjectId> {
+/// Finds the channel of a message, provided the user can see it.
+async fn channel_of(app: &App, user: &User, message: ObjectId) -> Result<ChannelDoc> {
     let missing = || Error::NotFound("That message does not exist");
     let message = messages(&app.db)
         .find_one(doc! { "_id": message })
         .await?
         .ok_or_else(missing)?;
     match open_channel(app, user, message.channel_id).await {
-        Ok(channel) => Ok(channel.guild_id),
         Err(Error::NotFound(_)) => Err(missing()),
-        Err(e) => Err(e),
+        found => found,
     }
 }
 
 /// The guild and the name of a voice channel, if the user can use one with this id.
 pub async fn voice_channel(app: &App, user: &User, id: &str) -> Result<Option<(ObjectId, String)>> {
     let channel = open_channel(app, user, parse_id(id)?).await?;
-    Ok((channel.kind == ChannelKind::Voice).then_some((channel.guild_id, channel.name)))
+    let guild = channel
+        .guild_id
+        .filter(|_| channel.kind == ChannelKind::Voice);
+    Ok(guild.map(|guild| (guild, channel.name)))
 }
 
-/// The channels of all guilds that the user is in.
-pub async fn list_channels(State(app): State<App>, user: User) -> Result<Json<Vec<Channel>>> {
+/// The channels of all guilds that the user is in, and their conversations.
+pub async fn list_channels(State(app): State<App>, user: User) -> Result<Json<Vec<OwnChannel>>> {
     let guilds = guild::of_user(&app.db, user.id).await?;
-    let all: Vec<ChannelDoc> = channels(&app.db)
-        .find(doc! { "guild_id": { "$in": guilds } })
+    let mut all: Vec<ChannelDoc> = channels(&app.db)
+        .find(doc! { "$or": [{ "guild_id": { "$in": guilds } }, { "members": user.id }] })
         .sort(doc! { "_id": 1 })
         .await?
         .try_collect()
         .await?;
-    Ok(Json(all.into_iter().map(Channel::from).collect()))
+    // Someone who only thought about writing has not said anything yet.
+    all.retain(|c| {
+        c.kind != ChannelKind::Direct || c.last_message.is_some() || c.opened_by.contains(&user.id)
+    });
+    let marks: Vec<MarkDoc> = marks(&app.db)
+        .find(doc! { "user_id": user.id })
+        .await?
+        .try_collect()
+        .await?;
+    let read: HashMap<ObjectId, Option<ObjectId>> =
+        marks.into_iter().map(|m| (m.channel_id, m.read)).collect();
+    let people: HashSet<ObjectId> = all.iter().flat_map(|c| c.members.clone()).collect();
+    let names = guild::names(&app.db, people).await?;
+    let own = all.iter().map(|c| {
+        // What was written before someone had an account is not news to them. Ids start with
+        // the time, so the id of the account can stand in for a message.
+        let seen = read.get(&c._id).copied().flatten().unwrap_or(user.id);
+        OwnChannel {
+            channel: Channel::new(c, &names),
+            unread: c.last_message.is_some_and(|last| last > seen),
+            last_message: c.last_message.map(|id| id.to_hex()),
+        }
+    });
+    Ok(Json(own.collect()))
+}
+
+pub async fn mark_read(
+    State(app): State<App>,
+    user: User,
+    Path(id): Path<String>,
+) -> Result<StatusCode> {
+    let channel = open_channel(&app, &user, parse_id(&id)?).await?;
+    if let Some(last) = channel.last_message {
+        set_read(&app.db, user.id, channel._id, last).await?;
+        let message = ServerMsg::ChannelRead {
+            channel_id: channel._id.to_hex(),
+        };
+        app.bus.send(To::person(user.id), &message);
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn set_read(
+    db: &Database,
+    user: ObjectId,
+    channel: ObjectId,
+    message: ObjectId,
+) -> mongodb::error::Result<()> {
+    marks(db)
+        .update_one(
+            doc! { "user_id": user, "channel_id": channel },
+            doc! { "$max": { "read": message } },
+        )
+        .upsert(true)
+        .await?;
+    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -278,14 +420,18 @@ pub async fn create_channel(
     Json(input): Json<NewChannel>,
 ) -> Result<(StatusCode, Json<Channel>)> {
     let guild_id = guild::open_as_admin(&app, &user, &input.guild_id).await?;
+    if !matches!(input.kind, ChannelKind::Text | ChannelKind::Voice) {
+        return Err(Error::Invalid("Guilds have text and voice channels"));
+    }
     let channel = new_channel(guild_id, valid_name(&input.name)?, input.kind);
     let added = channels(&app.db).insert_one(&channel).await;
     added.map_err(name_taken)?;
-    let channel = Channel::from(channel);
+    let to = channel.audience();
+    let channel = Channel::load(&app.db, &channel).await?;
     let message = ServerMsg::ChannelCreated {
         channel: channel.clone(),
     };
-    app.bus.send(guild_id, &message);
+    app.bus.send(to, &message);
     Ok((StatusCode::CREATED, Json(channel)))
 }
 
@@ -308,7 +454,14 @@ fn name_taken(e: mongodb::error::Error) -> Error {
 /// Finds a channel, provided the user may manage it.
 async fn managed_channel(app: &App, user: &User, id: &str) -> Result<ChannelDoc> {
     let channel = open_channel(app, user, parse_id(id)?).await?;
-    guild::open_as_admin(app, user, &channel.guild_id.to_hex()).await?;
+    match (channel.guild_id, channel.kind) {
+        (Some(guild), _) => {
+            guild::open_as_admin(app, user, &guild.to_hex()).await?;
+        }
+        // Everyone in there can name it.
+        (None, ChannelKind::Group) => {}
+        (None, _) => return Err(Error::Invalid("This conversation has no name of its own")),
+    }
     Ok(channel)
 }
 
@@ -325,20 +478,27 @@ pub async fn rename_channel(
 ) -> Result<StatusCode> {
     let mut channel = managed_channel(&app, &user, &id).await?;
     let name = valid_name(&input.name)?;
+    let mut change = doc! { "name": name };
+    // Conversations may have the same name as others.
+    if channel.guild_id.is_some() {
+        change.insert("name_key", name.to_lowercase());
+    }
     channels(&app.db)
-        .update_one(
-            doc! { "_id": channel._id },
-            doc! { "$set": { "name": name, "name_key": name.to_lowercase() } },
-        )
+        .update_one(doc! { "_id": channel._id }, doc! { "$set": change })
         .await
         .map_err(name_taken)?;
     channel.name = name.to_owned();
-    let guild_id = channel.guild_id;
-    let message = ServerMsg::ChannelChanged {
-        channel: channel.into(),
-    };
-    app.bus.send(guild_id, &message);
+    show_changed(&app, &channel).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// Shows a change of the channel itself to everyone in it.
+pub async fn show_changed(app: &App, channel: &ChannelDoc) -> Result<()> {
+    let message = ServerMsg::ChannelChanged {
+        channel: Channel::load(&app.db, channel).await?,
+    };
+    app.bus.send(channel.audience(), &message);
+    Ok(())
 }
 
 /// Deletes a channel for good, with all its messages. A call in it ends.
@@ -348,24 +508,30 @@ pub async fn delete_channel(
     Path(id): Path<String>,
 ) -> Result<StatusCode> {
     let channel = managed_channel(&app, &user, &id).await?;
+    if channel.guild_id.is_none() {
+        return Err(Error::Invalid("Conversations cannot be deleted"));
+    }
     let in_guild = doc! { "guild_id": channel.guild_id };
     // The app shows a guild through its channels, so there has to be one.
     if channels(&app.db).count_documents(in_guild).await? <= 1 {
         return Err(Error::Invalid("A guild needs at least one channel"));
     }
-    channels(&app.db)
-        .delete_one(doc! { "_id": channel._id })
-        .await?;
-    messages(&app.db)
-        .delete_many(doc! { "channel_id": channel._id })
-        .await?;
+    erase(&app.db, channel._id).await?;
     let channel_id = channel._id.to_hex();
     app.sfu.send(Command::Close {
         channel_id: channel_id.clone(),
     });
     let message = ServerMsg::ChannelDeleted { channel_id };
-    app.bus.send(channel.guild_id, &message);
+    app.bus.send(channel.audience(), &message);
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// Deletes everything that is stored about a channel.
+pub async fn erase(db: &Database, id: ObjectId) -> mongodb::error::Result<()> {
+    channels(db).delete_one(doc! { "_id": id }).await?;
+    messages(db).delete_many(doc! { "channel_id": id }).await?;
+    marks(db).delete_many(doc! { "channel_id": id }).await?;
+    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -418,7 +584,7 @@ pub async fn list_replies(
     Path(root): Path<String>,
 ) -> Result<Json<Vec<Message>>> {
     let root = parse_id(&root)?;
-    guild_of(&app, &user, root).await?;
+    channel_of(&app, &user, root).await?;
     let found: Vec<MessageDoc> = messages(&app.db)
         .find(doc! { "root_id": root })
         .sort(doc! { "_id": 1 })
@@ -443,10 +609,12 @@ pub async fn post_message(
     Json(input): Json<NewMessage>,
 ) -> Result<(StatusCode, Json<Message>)> {
     let channel = open_channel(&app, &user, parse_id(&channel)?).await?;
-    if channel.kind != ChannelKind::Text {
-        return Err(Error::Invalid("Voice channels have no messages"));
+    match channel.kind {
+        ChannelKind::Voice => return Err(Error::Invalid("Voice channels have no messages")),
+        ChannelKind::Direct => direct::check_can_write(&app, &channel).await?,
+        ChannelKind::Text | ChannelKind::Group => {}
     }
-    let (guild_id, channel_id) = (channel.guild_id, channel._id);
+    let (to, channel_id) = (channel.audience(), channel._id);
     let body = valid_body(&input.body)?;
 
     let mut message = MessageDoc {
@@ -491,6 +659,13 @@ pub async fn post_message(
         root_reply_count = Some(root.reply_count);
     }
     messages(&app.db).insert_one(&message).await?;
+    channels(&app.db)
+        .update_one(
+            doc! { "_id": channel_id },
+            doc! { "$max": { "last_message": message._id } },
+        )
+        .await?;
+    set_read(&app.db, user.id, channel_id, message._id).await?;
 
     // In the background, so that slow push services do not hold up the sender.
     tokio::spawn(notify(
@@ -506,7 +681,7 @@ pub async fn post_message(
         message: message.clone(),
         root_reply_count,
     };
-    app.bus.send(guild_id, &event);
+    app.bus.send(to, &event);
     Ok((StatusCode::CREATED, Json(message)))
 }
 
@@ -518,14 +693,20 @@ async fn notify(
     body: String,
     is_reply: bool,
 ) {
-    let (guild, mut to) = match guild::audience(&app.db, channel.guild_id).await {
+    let found = match channel.guild_id {
+        Some(guild) => guild::audience(&app.db, guild)
+            .await
+            .map(|(guild, to)| (format!(" in #{} · {guild}", channel.name), to)),
+        None => direct::audience(&app.db, &channel).await,
+    };
+    let (place, mut to) = match found {
         Ok(found) => found,
         Err(e) => return tracing::warn!("cannot send notifications: {e}"),
     };
     to.remove(&author_id);
     let action = if is_reply { " replied" } else { "" };
     let notification = Notification {
-        title: format!("{author}{action} in #{} · {guild}", channel.name),
+        title: format!("{author}{action}{place}"),
         body: shorten(body),
         channel_id: channel._id.to_hex(),
         keep: KEEP_MESSAGE,
@@ -559,12 +740,12 @@ pub async fn edit_message(
 ) -> Result<StatusCode> {
     let body = valid_body(&input.body)?;
     let change = doc! { "$set": { "body": body, "edited": true } };
-    let (guild_id, message) = change_own(&app, &user, &id, change).await?;
+    let (channel, message) = change_own(&app, &user, &id, change).await?;
     let event = ServerMsg::MessageChanged {
         message: message.into(),
         root_reply_count: None,
     };
-    app.bus.send(guild_id, &event);
+    app.bus.send(channel.audience(), &event);
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -574,7 +755,7 @@ pub async fn delete_message(
     Path(id): Path<String>,
 ) -> Result<StatusCode> {
     let change = doc! { "$set": { "body": "", "reactions": {}, "deleted": true } };
-    let (guild_id, message) = change_own(&app, &user, &id, change).await?;
+    let (channel, message) = change_own(&app, &user, &id, change).await?;
     let root_reply_count = match message.root_id {
         None => None,
         Some(root) => messages(&app.db)
@@ -587,20 +768,20 @@ pub async fn delete_message(
         message: message.into(),
         root_reply_count,
     };
-    app.bus.send(guild_id, &event);
+    app.bus.send(channel.audience(), &event);
     Ok(StatusCode::NO_CONTENT)
 }
 
 /// Updates a message, provided the user wrote it and has not deleted it. Also returns the
-/// guild that it is in.
+/// channel that it is in.
 async fn change_own(
     app: &App,
     user: &User,
     id: &str,
     update: Document,
-) -> Result<(ObjectId, MessageDoc)> {
+) -> Result<(ChannelDoc, MessageDoc)> {
     let id = parse_id(id)?;
-    let guild_id = guild_of(app, user, id).await?;
+    let channel = channel_of(app, user, id).await?;
     let changed = messages(&app.db)
         .find_one_and_update(
             doc! { "_id": id, "author_id": user.id, "deleted": { "$ne": true } },
@@ -609,7 +790,7 @@ async fn change_own(
         .return_document(ReturnDocument::After)
         .await?;
     if let Some(message) = changed {
-        return Ok((guild_id, message));
+        return Ok((channel, message));
     }
     Err(
         match messages(&app.db).find_one(doc! { "_id": id }).await? {
@@ -645,7 +826,7 @@ async fn change_reaction(
         return Err(Error::Invalid("That is not an emoji"));
     }
     let id = parse_id(&id)?;
-    let guild_id = guild_of(&app, &user, id).await?;
+    let channel = channel_of(&app, &user, id).await?;
     let mut change = Document::new();
     change.insert(format!("reactions.{emoji}"), user.id);
     let mut update = Document::new();
@@ -662,7 +843,7 @@ async fn change_reaction(
         message_id: message._id.to_hex(),
         reactions: reactions(&message.reactions),
     };
-    app.bus.send(guild_id, &event);
+    app.bus.send(channel.audience(), &event);
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -678,7 +859,7 @@ fn is_emoji(s: &str) -> bool {
         })
 }
 
-fn parse_id(id: &str) -> Result<ObjectId> {
+pub fn parse_id(id: &str) -> Result<ObjectId> {
     ObjectId::parse_str(id).map_err(|_| Error::NotFound("Not found"))
 }
 

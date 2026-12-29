@@ -1,5 +1,7 @@
 //! Messages exchanged over the WebSocket.
 
+use std::sync::Arc;
+
 use axum::extract::ws::Utf8Bytes;
 use bson::oid::ObjectId;
 use serde::{Deserialize, Serialize};
@@ -32,10 +34,16 @@ pub enum ServerMsg {
     ChannelCreated {
         channel: Channel,
     },
+    /// The channel may be new to this user, who has then just been added to it.
     ChannelChanged {
         channel: Channel,
     },
+    /// The channel is gone, or this user is no longer in it.
     ChannelDeleted {
+        channel_id: String,
+    },
+    /// This user has seen the newest message, perhaps on another device.
+    ChannelRead {
         channel_id: String,
     },
     /// `root_reply_count` is set when the message is a reply.
@@ -140,10 +148,31 @@ pub struct Participant {
     pub sharing: bool,
 }
 
+/// Who a message is for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum To {
+    /// Everyone in a guild.
+    Guild(ObjectId),
+    People(Arc<[ObjectId]>),
+}
+
+impl To {
+    pub fn person(id: ObjectId) -> Self {
+        Self::People([id].into())
+    }
+
+    pub fn includes(&self, user: ObjectId, guilds: &[ObjectId]) -> bool {
+        match self {
+            Self::Guild(id) => guilds.contains(id),
+            Self::People(people) => people.contains(&user),
+        }
+    }
+}
+
 #[derive(Clone)]
 pub enum Event {
-    /// An encoded message for everyone in a guild.
-    Message(ObjectId, Utf8Bytes),
+    /// An encoded message.
+    Message(To, Utf8Bytes),
     Joined {
         user: ObjectId,
         id: ObjectId,
@@ -164,8 +193,8 @@ impl Bus {
         Self(broadcast::channel(1024).0)
     }
 
-    pub fn send(&self, guild: ObjectId, msg: &ServerMsg) {
-        self.publish(Event::Message(guild, encode(msg)));
+    pub fn send(&self, to: To, msg: &ServerMsg) {
+        self.publish(Event::Message(to, encode(msg)));
     }
 
     pub fn publish(&self, event: Event) {

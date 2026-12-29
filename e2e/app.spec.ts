@@ -108,11 +108,13 @@ async function newUser(browser: Browser, prefix: string) {
   return { page, name, context, errors };
 }
 
+type Person = Awaited<ReturnType<typeof newUser>>;
+
 const message = (page: Page, text: string) =>
   page.locator('article').filter({ has: page.getByText(text, { exact: true }) }).last();
 
 async function say(page: Page, text: string) {
-  const box = page.getByRole('textbox', { name: /^Message #/ });
+  const box = page.getByRole('textbox', { name: /^Message (?!edit)/ });
   await box.fill(text);
   await box.press('Enter');
 }
@@ -644,6 +646,135 @@ test('the owner and admins manage a guild, others cannot', async ({ browser }) =
   expect(owner_id).toBe(ids[bob.name]);
   expect(admin_ids).not.toContain(ids[ada.name]);
   expect([...ada.errors, ...bob.errors, ...cem.errors]).toEqual([]);
+});
+
+const idOf = async (user: { context: BrowserContext }): Promise<string> =>
+  (await (await user.context.request.get('/api/me')).json()).id;
+
+/** Starts a conversation from the list of direct messages. */
+async function openChat(page: Page, ...names: string[]) {
+  await page.getByRole('button', { name: 'Direct messages' }).click();
+  await page.getByRole('button', { name: 'New message' }).first().click();
+  const dialog = page.getByRole('dialog', { name: 'New message' });
+  for (const name of names) {
+    await dialog.getByLabel('Find people').fill(name);
+    await dialog.getByLabel(name).check();
+  }
+  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/new-chat.png` });
+  await dialog.getByRole('button', { name: 'Start' }).click();
+  await expect(dialog).toBeHidden();
+}
+
+test('two people can write to each other in private', async ({ browser }) => {
+  const [ada, bob, eve] = await Promise.all([
+    newUser(browser, 'ada'),
+    newUser(browser, 'bob'),
+    newUser(browser, 'eve'),
+  ]);
+  const id = unique();
+  const told: string[] = [];
+  eve.page.on('websocket', (ws) => ws.on('framereceived', (f) => told.push(String(f.payload))));
+  await eve.page.reload();
+  await expect(eve.page.getByRole('button', { name: 'general' })).toBeVisible();
+
+  await openChat(ada.page, bob.name);
+  await expect(ada.page.getByRole('heading', { name: bob.name })).toBeVisible();
+  // Bob hears of it only once something has been said.
+  const direct = bob.page.getByRole('button', { name: 'Direct messages' });
+  await expect(direct).not.toHaveClass(/unread/);
+  await say(ada.page, `psst ${id}`);
+  await expect(direct).toHaveClass(/unread/);
+
+  // Being unread survives opening the app again, and so does having read it.
+  await bob.page.reload();
+  await expect(direct).toHaveClass(/unread/);
+  await direct.click();
+  await expect(message(bob.page, `psst ${id}`)).toContainText(ada.name);
+  await expect(direct).not.toHaveClass(/unread/);
+  await expect
+    .poll(async () => {
+      const list = await (await bob.context.request.get('/api/channels')).json();
+      return list.find((c: any) => c.kind === 'direct').unread;
+    })
+    .toBe(false);
+  await reply(bob.page, `psst ${id}`, `what ${id}`);
+  await message(ada.page, `psst ${id}`).getByRole('button', { name: '1 reply' }).click();
+  await expect(ada.page.getByText(`what ${id}`)).toBeVisible();
+  if (process.env.SHOTS) await ada.page.screenshot({ path: `${process.env.SHOTS}/direct.png` });
+
+  // Both get the same conversation, whoever opens it.
+  const open = async (who: typeof ada, ...people: string[]) =>
+    who.context.request.post('/api/chats', { data: { people } });
+  const chat = await (await open(bob, await idOf(ada))).json();
+  expect((await (await open(ada, await idOf(bob))).json()).id).toBe(chat.id);
+
+  // Nobody else can see it or get into it.
+  const { request } = eve.context;
+  const history = await (await ada.context.request.get(`/api/channels/${chat.id}/messages`)).json();
+  const first = history.messages[0].id;
+  for (const attempt of [
+    request.get(`/api/channels/${chat.id}/messages`),
+    request.post(`/api/channels/${chat.id}/messages`, { data: { body: 'x' } }),
+    request.get(`/api/messages/${first}/replies`),
+    request.patch(`/api/channels/${chat.id}`, { data: { name: 'x' } }),
+    request.put(`/api/channels/${chat.id}/read`),
+    request.post(`/api/channels/${chat.id}/members`, { data: { people: [await idOf(ada)] } }),
+  ]) {
+    expect((await attempt).status()).toBe(404);
+  }
+  expect(told.join()).toContain('hello');
+  expect(told.join()).not.toContain(id);
+  expect((await ada.context.request.delete(`/api/channels/${chat.id}`)).status()).toBe(400);
+
+  // Without a guild in common, they can read what was said but not go on.
+  const guild = await firstGuild(bob.context);
+  expect((await bob.context.request.delete(`/api/guilds/${guild}/members/me`)).status()).toBe(204);
+  const late = { data: { body: 'too late' } };
+  expect((await ada.context.request.post(`/api/channels/${chat.id}/messages`, late)).status()).toBe(403);
+  expect((await ada.context.request.get(`/api/channels/${chat.id}/messages`)).status()).toBe(200);
+  expect((await open(ada, await idOf(bob))).status()).toBe(404);
+  expect([...ada.errors, ...bob.errors, ...eve.errors]).toEqual([]);
+});
+
+test('a group chat can be named, joined by others and left', async ({ browser }) => {
+  const [ada, bob, cem, dan] = (await Promise.all(
+    ['ada', 'bob', 'cem', 'dan'].map((n) => newUser(browser, n)),
+  )) as [Person, Person, Person, Person];
+  const id = unique();
+  for (const { page } of [ada, bob, cem, dan]) page.on('dialog', (d) => d.accept());
+  await openChat(ada.page, bob.name, cem.name);
+  await expect(ada.page.getByRole('heading', { name: `${bob.name}, ${cem.name}` })).toBeVisible();
+  await say(ada.page, `lunch ${id}`);
+  for (const { page } of [bob, cem]) {
+    await page.getByRole('button', { name: 'Direct messages' }).click();
+    await expect(page.getByText(`lunch ${id}`)).toBeVisible();
+  }
+
+  await bob.page.getByRole('button', { name: 'Group settings' }).click();
+  const settings = bob.page.getByRole('dialog', { name: 'Group settings' });
+  await settings.getByLabel('Name').fill(`Food ${id}`);
+  await settings.getByRole('button', { name: 'Rename' }).click();
+  await expect(ada.page.getByRole('heading', { name: `Food ${id}` })).toBeVisible();
+  await settings.getByRole('button', { name: 'Add people' }).click();
+  const add = bob.page.getByRole('dialog', { name: 'Add people' });
+  await expect(add.getByLabel(cem.name)).toHaveCount(0);
+  await add.getByLabel(dan.name).check();
+  await add.getByRole('button', { name: 'Add', exact: true }).click();
+  await expect(settings.getByRole('listitem')).toHaveCount(4);
+  if (process.env.SHOTS) await bob.page.screenshot({ path: `${process.env.SHOTS}/group.png` });
+  await dan.page.getByRole('button', { name: 'Direct messages' }).click();
+  await expect(dan.page.getByText(`lunch ${id}`)).toBeVisible();
+
+  await settings.getByRole('button', { name: 'Leave' }).click();
+  await expect(bob.page.getByText('Write to someone from your guilds')).toBeVisible();
+  await say(ada.page, `without bob ${id}`);
+  await expect(dan.page.getByText(`without bob ${id}`)).toBeVisible();
+  const [chat] = (await (await ada.context.request.get('/api/channels')).json()).filter(
+    (c: any) => c.kind === 'group',
+  );
+  expect(chat.members.map((m: any) => m.name).sort()).toEqual([ada.name, cem.name, dan.name].sort());
+  expect((await bob.context.request.get(`/api/channels/${chat.id}/messages`)).status()).toBe(404);
+  expect([...ada.errors, ...bob.errors, ...cem.errors, ...dan.errors]).toEqual([]);
 });
 
 test('markup in messages is shown as text', async ({ browser }) => {

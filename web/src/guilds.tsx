@@ -4,6 +4,7 @@ import { signal, useSignal } from '@preact/signals';
 import { useEffect, useRef } from 'preact/hooks';
 import { api, type Guild, type Role, type User } from './api';
 import { Avatar, hueOf } from './app';
+import { DirectButton } from './direct';
 import { Icon } from './icons';
 import * as store from './store';
 
@@ -21,6 +22,7 @@ export function GuildRail() {
   const channels = store.channels.value;
   return (
     <nav class="guilds" aria-label="Guilds">
+      <DirectButton />
       <ul>
         {store.guilds.value.map((g) => {
           const unread = channels.some((c) => c.guild_id === g.id && store.unread.value.has(c.id));
@@ -198,6 +200,13 @@ export function GuildHeader({ guild }: { guild: Guild }) {
     void run(() => api.setRole(guild.id, member.id, next));
   }
 
+  function write(member: User) {
+    void run(async () => {
+      await store.openChat([member.id]);
+      dialog.current?.close();
+    });
+  }
+
   function remove(member: User) {
     if (!confirm(`Remove ${member.name} from ${guild.name}?`)) return;
     void run(async () => {
@@ -285,6 +294,11 @@ export function GuildHeader({ guild }: { guild: Guild }) {
                     <Avatar name={m.name} />
                     <span class="name">{m.name}</span>
                     {theirs !== 'member' && <small>{theirs === 'owner' ? 'Owner' : 'Admin'}</small>}
+                    {m.id !== me && (
+                      <button class="link" aria-label={`Message ${m.name}`} onClick={() => write(m)}>
+                        Message
+                      </button>
+                    )}
                     {canChange && (
                       <button
                         class="link"

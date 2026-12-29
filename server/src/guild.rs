@@ -6,7 +6,7 @@
 //! Every guild has one owner, who appoints admins. Both manage its channels, invites and
 //! members. Everything else is open to all members.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use axum::{
     Json,
@@ -23,7 +23,7 @@ use crate::{
     auth::{self, User},
     chat,
     error::{Error, Result},
-    events::{Event, ServerMsg},
+    events::{Event, ServerMsg, To},
 };
 
 #[derive(Serialize, Deserialize)]
@@ -101,10 +101,19 @@ pub struct Guild {
     members_invite: bool,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 pub struct Member {
-    id: String,
-    name: String,
+    pub id: String,
+    pub name: String,
+}
+
+impl From<MemberDoc> for Member {
+    fn from(m: MemberDoc) -> Self {
+        Self {
+            id: m._id.to_hex(),
+            name: m.name,
+        }
+    }
 }
 
 impl From<GuildDoc> for Guild {
@@ -260,6 +269,36 @@ async fn members(db: &Database, guild: ObjectId) -> mongodb::error::Result<Vec<M
         .await
 }
 
+/// Everyone else who is in a guild with this user. They can write to each other.
+pub async fn acquaintances(db: &Database, user: ObjectId) -> mongodb::error::Result<Vec<Member>> {
+    let guilds = of_user(db, user).await?;
+    people(
+        db,
+        doc! { "guilds": { "$in": guilds }, "_id": { "$ne": user } },
+    )
+    .await
+}
+
+/// The names of these people, by their id.
+pub async fn names(
+    db: &Database,
+    ids: HashSet<ObjectId>,
+) -> mongodb::error::Result<HashMap<String, String>> {
+    let found = people(db, doc! { "_id": { "$in": Vec::from_iter(ids) } }).await?;
+    Ok(found.into_iter().map(|m| (m.id, m.name)).collect())
+}
+
+async fn people(db: &Database, filter: Document) -> mongodb::error::Result<Vec<Member>> {
+    accounts::<MemberDoc>(db)
+        .find(filter)
+        .projection(doc! { "name": 1 })
+        .sort(doc! { "name_key": 1 })
+        .await?
+        .map_ok(Member::from)
+        .try_collect()
+        .await
+}
+
 pub async fn list(State(app): State<App>, user: User) -> Result<Json<Vec<Guild>>> {
     let ids = of_user(&app.db, user.id).await?;
     let mut found: Vec<GuildDoc> = guilds(&app.db)
@@ -298,7 +337,7 @@ async fn change(app: &App, filter: Document, update: Document) -> Result<Option<
     let message = ServerMsg::GuildChanged {
         guild: guild.clone(),
     };
-    app.bus.send(id, &message);
+    app.bus.send(To::Guild(id), &message);
     Ok(Some(guild))
 }
 
@@ -351,10 +390,7 @@ pub async fn list_members(
     let found = members(&app.db, guild._id)
         .await?
         .into_iter()
-        .map(|m| Member {
-            id: m._id.to_hex(),
-            name: m.name,
-        });
+        .map(Member::from);
     Ok(Json(found.collect()))
 }
 

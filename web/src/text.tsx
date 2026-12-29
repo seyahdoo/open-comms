@@ -14,6 +14,7 @@ export function TextChannel({ channel }: { channel: Channel }) {
   const list = useRef<HTMLDivElement>(null);
   const atBottom = useRef(true);
   const heightBefore = useRef<number | null>(null);
+  const title = `${channel.kind === 'text' ? '#' : ''}${store.titleOf(channel)}`;
   // A deleted message stays only while there are replies to hold together.
   const messages = store.messages.value.filter((m) => !m.deleted || m.reply_count > 0);
 
@@ -61,7 +62,9 @@ export function TextChannel({ channel }: { channel: Channel }) {
           </button>
         )}
         {!messages.length && !store.loading.value && (
-          <p class="empty">Nothing here yet. Write the first message in #{channel.name}.</p>
+          <p class="empty">
+            Nothing here yet. Write the first message {channel.kind === 'text' ? 'in' : 'to'} {title}.
+          </p>
         )}
         {messages.map((m, i) => {
           const day = dayOf(m);
@@ -75,7 +78,7 @@ export function TextChannel({ channel }: { channel: Channel }) {
         })}
       </div>
       <Composer
-        label={`Message #${channel.name}`}
+        label={`Message ${title}`}
         onSend={(body) => store.post(channel.id, body)}
       />
     </>

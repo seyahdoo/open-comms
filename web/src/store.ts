@@ -7,6 +7,7 @@ import {
   type Channel,
   type Guild,
   type Message,
+  type OwnChannel,
   type Participant,
   type Role,
   type ServerMsg,
@@ -21,12 +22,34 @@ export const me = signal<User | null | undefined>(undefined);
 /** Whether the guilds and channels have been loaded. */
 export const loaded = signal(false);
 export const guilds = signal<Guild[]>([]);
-/** The channels of all guilds. */
+/** The channels of all guilds, and conversations. */
 export const channels = signal<Channel[]>([]);
+/** The newest message of a channel, by the ids of both. */
+const latest = signal<ReadonlyMap<string, string>>(new Map());
 export const selectedId = signal<string | null>(null);
 export const selected = computed(() => channels.value.find((c) => c.id === selectedId.value));
+/** Whether the conversations are open instead of a guild. There may be none yet. */
+export const inDirect = signal(false);
 /** The open guild is the one of the open channel. Every guild has channels. */
-export const guild = computed(() => guilds.value.find((g) => g.id === selected.value?.guild_id));
+export const guild = computed(() =>
+  inDirect.value ? undefined : guilds.value.find((g) => g.id === selected.value?.guild_id),
+);
+/** Conversations outside of guilds, those with the newest messages first. */
+export const conversations = computed(() => {
+  // Both are ids that start with the time.
+  const time = (c: Channel) => latest.value.get(c.id) ?? c.id;
+  return channels.value
+    .filter((c) => c.guild_id === null)
+    .sort((a, b) => (time(a) < time(b) ? 1 : -1));
+});
+
+/** What a channel is called for us. */
+export function titleOf(channel: Channel): string {
+  if (channel.name) return channel.name;
+  const others = channel.members.filter((m) => m.id !== me.value?.id);
+  return others.map((m) => m.name).join(', ') || 'Only you';
+}
+
 export function roleIn(guild: Guild, member: string | undefined): Role {
   if (guild.owner_id === member) return 'owner';
   return guild.admin_ids.includes(member ?? '') ? 'admin' : 'member';
@@ -127,7 +150,9 @@ function signedOut() {
     loaded.value = false;
     guilds.value = [];
     channels.value = [];
+    latest.value = new Map();
     selectedId.value = null;
+    inDirect.value = false;
     menuOpen.value = false;
     unread.value = new Set();
     messages.value = [];
@@ -137,21 +162,22 @@ function signedOut() {
   });
 }
 
-/** Where to continue the next time that this guild is opened. */
-const lastChannel = (guild: string) => `channel:${guild}`;
+/** Where to continue the next time that this guild is opened, or the conversations. */
+const lastChannel = (guild: string | null) => `channel:${guild ?? 'direct'}`;
 
-/** Opens a channel, in whichever guild it is. */
+/** Opens a channel, in whichever guild it is, or a conversation. */
 export async function select(id: string, keepMenu = false) {
   batch(() => {
     if (!keepMenu) menuOpen.value = false;
     selectedId.value = id;
+    if (selected.value) inDirect.value = selected.value.guild_id === null;
     messages.value = [];
     hasMore.value = false;
     threads.value = new Map();
-    unread.value = without(unread.value, id);
   });
   localStorage.setItem('channel', id);
-  if (guild.value) localStorage.setItem(lastChannel(guild.value.id), id);
+  if (selected.value) localStorage.setItem(lastChannel(selected.value.guild_id), id);
+  markRead();
   await loadMessages();
 }
 
@@ -160,6 +186,55 @@ export async function selectGuild(id: string) {
   if (id === guild.value?.id) return;
   const own = channels.value.filter((c) => c.guild_id === id);
   await selectOneOf(own, localStorage.getItem(lastChannel(id)));
+}
+
+/** Opens the conversations, at the one that was open last. */
+export async function selectDirect() {
+  if (inDirect.value) return;
+  if (!conversations.value.length) return showNoConversation();
+  await selectOneOf(conversations.value, localStorage.getItem(lastChannel(null)));
+}
+
+function showNoConversation() {
+  batch(() => {
+    inDirect.value = true;
+    selectedId.value = null;
+    messages.value = [];
+    hasMore.value = false;
+    threads.value = new Map();
+  });
+}
+
+/** Opens the conversation with one person, or starts one with several. */
+export async function openChat(people: string[]) {
+  const channel = await api.openChat(people);
+  addChannel(channel);
+  await select(channel.id);
+}
+
+export async function leaveChat(id: string) {
+  if (await attempt(() => api.leaveChat(id))) dropChannels(new Set([id]));
+}
+
+/** Channels that the server does not know yet that we have read. */
+const justRead = new Set<string>();
+
+/** The open channel is on screen, so there is nothing unread in it. */
+function markRead() {
+  const id = selectedId.value;
+  if (!id || document.hidden || !unread.value.has(id)) return;
+  unread.value = without(unread.value, id);
+  void tellRead(id);
+}
+
+/** Tells the server, once for messages that arrive in quick succession. */
+async function tellRead(id: string) {
+  if (justRead.has(id)) return;
+  justRead.add(id);
+  await new Promise((done) => setTimeout(done, 300));
+  justRead.delete(id);
+  // If this fails it shows up as unread next time, which is only a nuisance.
+  if (me.value) await api.markRead(id).catch(() => {});
 }
 
 async function selectOneOf(list: Channel[], preferred: string | null) {
@@ -187,7 +262,24 @@ export async function leaveGuild(id: string) {
 
 async function addGuild(guild: Guild) {
   if (!guilds.value.some((g) => g.id === guild.id)) guilds.value = [...guilds.value, guild];
-  for (const channel of await api.channels()) addChannel(channel);
+  await addNewChannels();
+}
+
+/** Adds the channels that we do not know yet. */
+async function addNewChannels() {
+  const missing = (await api.channels()).filter((c) => !channels.value.some((k) => k.id === c.id));
+  batch(() => {
+    channels.value = [...channels.value, ...missing];
+    noteState(missing);
+  });
+}
+
+function noteState(list: OwnChannel[]) {
+  unread.value = new Set([...unread.value, ...list.filter((c) => c.unread).map((c) => c.id)]);
+  latest.value = new Map([
+    ...latest.value,
+    ...list.flatMap((c) => (c.last_message ? [[c.id, c.last_message] as const] : [])),
+  ]);
 }
 
 function dropGuild(id: string) {
@@ -208,13 +300,18 @@ function dropChannels(gone: ReadonlySet<string>) {
     rooms.value = new Map([...rooms.value].filter(([c]) => !gone.has(c)));
   });
   if (!open || !gone.has(open.id)) return;
+  if (open.guild_id === null) {
+    if (conversations.value.length) void selectOneOf(conversations.value, null);
+    else showNoConversation();
+    return;
+  }
   const nearby = channels.value.filter((c) => c.guild_id === open.guild_id);
   void selectOneOf(nearby.length ? nearby : channels.value, null);
 }
 
 async function loadMessages() {
   const channel = selected.value;
-  if (channel?.kind !== 'text') return;
+  if (!channel || channel.kind === 'voice') return;
   loading.value = true;
   await attempt(async () => {
     const page = await api.messages(channel.id);
@@ -287,7 +384,7 @@ export async function toggleReaction(message: Message, emoji: string) {
 export async function createChannel(
   guild: string,
   name: string,
-  kind: Channel['kind'],
+  kind: 'text' | 'voice',
 ): Promise<boolean> {
   return attempt(async () => {
     const channel = await api.createChannel(guild, name, kind);
@@ -296,10 +393,11 @@ export async function createChannel(
   });
 }
 
+/** Adds a channel, or shows how it has changed. */
 function addChannel(channel: Channel) {
-  if (!channels.value.some((c) => c.id === channel.id)) {
-    channels.value = [...channels.value, channel];
-  }
+  channels.value = channels.value.some((c) => c.id === channel.id)
+    ? channels.value.map((c) => (c.id === channel.id ? channel : c))
+    : [...channels.value, channel];
 }
 
 function addMessage(message: Message) {
@@ -336,7 +434,10 @@ function patch(list: Message[], id: string, change: Partial<Message>): Message[]
 function reportVisible() {
   send({ type: 'visible', visible: !document.hidden });
 }
-document.addEventListener('visibilitychange', reportVisible);
+document.addEventListener('visibilitychange', () => {
+  reportVisible();
+  markRead();
+});
 
 function onServerMessage(msg: ServerMsg) {
   switch (msg.type) {
@@ -363,10 +464,11 @@ function onServerMessage(msg: ServerMsg) {
       guilds.value = guilds.value.map((g) => (g.id === msg.guild.id ? msg.guild : g));
       break;
     case 'channel_created':
+    case 'channel_changed':
       addChannel(msg.channel);
       break;
-    case 'channel_changed':
-      channels.value = channels.value.map((c) => (c.id === msg.channel.id ? msg.channel : c));
+    case 'channel_read':
+      unread.value = without(unread.value, msg.channel_id);
       break;
     case 'channel_deleted':
       dropChannels(new Set([msg.channel_id]));
@@ -381,8 +483,13 @@ function onServerMessage(msg: ServerMsg) {
       } else {
         addMessage(message);
       }
-      const seen = message.channel_id === selectedId.value || message.author_id === me.value?.id;
-      if (!seen) unread.value = new Set(unread.value).add(message.channel_id);
+      latest.value = new Map(latest.value).set(message.channel_id, message.id);
+      // Somebody wrote to us for the first time.
+      if (!channels.value.some((c) => c.id === message.channel_id)) void attempt(addNewChannels);
+      if (message.author_id !== me.value?.id) {
+        unread.value = new Set(unread.value).add(message.channel_id);
+        markRead();
+      }
       break;
     }
     case 'message_changed': {
@@ -433,6 +540,8 @@ async function resync() {
     batch(() => {
       guilds.value = allGuilds;
       channels.value = allChannels;
+      unread.value = new Set();
+      noteState(allChannels);
       loaded.value = true;
     });
   });
@@ -441,9 +550,10 @@ async function resync() {
   const call = voice.channelId.value;
   if (call && !channels.value.some((c) => c.id === call)) voice.leave();
   if (selected.value) {
+    markRead();
     await loadMessages();
     await Promise.all([...threads.value.keys()].map(openThread));
-  } else {
+  } else if (!inDirect.value) {
     await selectOneOf(channels.value, localStorage.getItem('channel'));
   }
 }

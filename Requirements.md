@@ -15,6 +15,7 @@
 ## Product decisions
 - Guilds, like Slack workspaces and Discord servers: every guild has its own channels and members. People can create guilds, be in several, and join one by invite. Only members can see what is in a guild.
 - Every guild has one owner, who can appoint admins and hand the guild over. The owner and admins manage channels, invites and members; they can let all members invite. Everything else is open to all members.
+- Direct messages between two people and group chats of up to 10, outside of guilds, for people who have a guild in common.
 - No end-to-end encryption; rely on in-transit encryption (TLS/WSS, DTLS-SRTP for WebRTC) for MITM protection.
 - Media uses WebRTC with server-side relay/SFU behavior.
 - Mobile targets (Android and iOS) are first-class with best-effort full feature parity; platform-specific limitations (e.g. window/system-audio capture semantics) should be handled as close to desktop parity as possible.

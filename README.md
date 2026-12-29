@@ -5,6 +5,7 @@ for what it is meant to do.
 
 - **Guilds:** groups with their own channels and members, like Slack workspaces and Discord servers. Only
   members can see what is in a guild.
+- **Direct messages:** between two people or in a group of up to 10, outside of guilds.
 - **Text:** messages, replies to replies (folded away inside the message), emoji reactions, all live.
 - **Voice:** relayed by the server, with screen, window and audio sharing.
 - **App:** can be installed on phones and computers, with notifications for new messages and, if wanted, for
@@ -25,6 +26,9 @@ You need Docker.
 The owner and admins of a guild can invite others to it, with "Invite" at the bottom of the channel list. A
 link lets one person in, with a new account or the one they have, and works for 7 days. It starts with
 the address you have the app open at, so make it at an address that the other person can reach.
+
+`docker compose stop` stops it, and `docker compose down` removes the containers. Both keep the data.
+`docker compose down -v` also deletes the data.
 
 ### Guilds
 
@@ -52,8 +56,13 @@ server can choose someone else in the guild:
 docker compose exec app open-comms make-owner NAME
 ```
 
-`docker compose stop` stops it, and `docker compose down` removes the containers. Both keep the data.
-`docker compose down -v` also deletes the data.
+### Direct messages
+
+The button on top of the list of guilds opens them. People can write to everyone who is in a guild with
+them. A direct conversation can still be read, but not continued, when its two people are no longer in a
+guild together. Everyone in a group chat can name it and add people, who can then read everything
+written before. Only the people in a conversation can see it, in the app; whoever runs the server can
+read the database.
 
 ### As an app, with notifications
 
@@ -64,8 +73,8 @@ Both need HTTPS with a proper certificate (or localhost). The buttons are at the
 - **iPhone, iPad:** open the Share menu and choose "Add to Home Screen". Notifications only work in the
   app on the Home Screen, so turn them on there.
 
-A device with notifications on gets one for every message by someone else in your guilds, unless it has
-the app on screen. They go through the push service of the browser's maker (Google, Apple, Mozilla or
+A device with notifications on gets one for every message by someone else in your guilds and
+conversations, unless it has the app on screen. They go through the push service of the browser's maker (Google, Apple, Mozilla or
 Microsoft), which sees when something is sent and to which device, but not what: the text is encrypted.
 The server must be able to reach these services over HTTPS.
 
@@ -161,11 +170,13 @@ docker compose -p open-comms-test down -v
 | `server/src/auth.rs` | Accounts and login sessions |
 | `server/src/guild.rs` | Guilds and who is in them |
 | `server/src/chat.rs` | Channels, messages, replies, reactions |
+| `server/src/direct.rs` | Direct messages and group chats, which are channels without a guild |
 | `server/src/push.rs` | Notifications for devices that do not have the app on screen |
 | `server/src/ws.rs` | The WebSocket that carries live updates and voice signalling |
 | `server/src/sfu.rs` | The voice and screen-share relay |
 | `web/src/store.ts` | Client state and actions |
 | `web/src/guilds.tsx` | The list of guilds, their settings and invites |
+| `web/src/direct.tsx` | Direct messages and group chats |
 | `web/src/device.ts` | Installing the app, and turning on notifications |
 | `web/public/sw.js` | Shows the notifications, also while the app is closed |
 | `web/src/voice.ts` | The client's side of voice |

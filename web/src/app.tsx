@@ -3,6 +3,7 @@ import { Fragment } from 'preact';
 import { useEffect, useRef } from 'preact/hooks';
 import { api, type Channel, type Participant } from './api';
 import * as device from './device';
+import { Conversations, GroupSettings, NewChat, NoConversation } from './direct';
 import { codeIn, GuildHeader, GuildRail, Invite, invitedWith, NoGuild } from './guilds';
 import { Icon } from './icons';
 import { connected } from './socket';
@@ -139,21 +140,30 @@ function Main() {
           >
             <Icon name="menu" />
           </button>
-          {channel && <Icon name={channel.kind === 'text' ? 'hash' : 'speaker'} />}
-          <h1>{channel?.name}</h1>
-          {channel && store.managing.value && <ChannelSettings key={channel.id} channel={channel} />}
+          {channel && <Icon name={ICONS[channel.kind]} />}
+          <h1>{channel && store.titleOf(channel)}</h1>
+          {channel?.guild_id && store.managing.value && (
+            <ChannelSettings key={channel.id} channel={channel} />
+          )}
+          {channel?.kind === 'group' && <GroupSettings key={channel.id} channel={channel} />}
           {!connected.value && <span class="offline">Reconnecting…</span>}
         </header>
-        {store.loaded.value && !store.guilds.value.length && <NoGuild />}
-        {channel?.kind === 'text' && <TextChannel key={channel.id} channel={channel} />}
+        {store.loaded.value && !channel && store.inDirect.value && <NoConversation />}
+        {store.loaded.value && !channel && !store.guilds.value.length && !store.inDirect.value && (
+          <NoGuild />
+        )}
         {channel?.kind === 'voice' && <VoiceChannel key={channel.id} channel={channel} />}
+        {channel && channel.kind !== 'voice' && <TextChannel key={channel.id} channel={channel} />}
       </main>
     </div>
   );
 }
 
+const ICONS = { text: 'hash', voice: 'speaker', direct: 'person', group: 'people' } as const;
+
 function Sidebar() {
   const guild = store.guild.value;
+  const direct = store.inDirect.value;
   return (
     <div class="sidebar">
       <GuildRail />
@@ -162,11 +172,13 @@ function Sidebar() {
           {guild ? (
             <GuildHeader key={guild.id} guild={guild} />
           ) : (
-            <span class="name">Open Comms</span>
+            <span class="name">{direct ? 'Direct messages' : 'Open Comms'}</span>
           )}
+          {direct && <NewChat />}
           <DeviceButtons />
         </div>
         <div class="channels">
+          {direct && <Conversations />}
           {guild && (
             <Fragment key={guild.id}>
               <ChannelList guild={guild.id} kind="text" title="Text" />
@@ -330,7 +342,7 @@ function Account() {
   );
 }
 
-function ChannelList(props: { guild: string; kind: Channel['kind']; title: string }) {
+function ChannelList(props: { guild: string; kind: 'text' | 'voice'; title: string }) {
   const { guild, kind, title } = props;
   const adding = useSignal(false);
 

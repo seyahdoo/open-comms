@@ -32,7 +32,7 @@ use tracing::{debug, info, warn};
 
 use crate::{
     auth::User,
-    events::{Bus, Participant, PublishMids, ServerMsg, Source, TrackInfo, VoiceRoom},
+    events::{Bus, Participant, PublishMids, ServerMsg, Source, To, TrackInfo, VoiceRoom},
 };
 
 /// Media sections cannot be removed from a connection, only switched off. Past this many
@@ -344,7 +344,7 @@ impl Sfu {
                     session,
                     speaking: false,
                 };
-                self.bus.send(peer.guild_id, &message);
+                self.bus.send(To::Guild(peer.guild_id), &message);
             }
         }
         for session in lost {
@@ -399,7 +399,7 @@ impl Sfu {
                             session: from,
                             speaking: true,
                         };
-                        self.bus.send(peer.guild_id, &message);
+                        self.bus.send(To::Guild(peer.guild_id), &message);
                     }
                 }
             }
@@ -668,7 +668,7 @@ impl Sfu {
             channel_id: channel_id.to_owned(),
             participants,
         });
-        self.bus.send(guild_id, &message);
+        self.bus.send(To::Guild(guild_id), &message);
         for session in members {
             self.sync(session);
         }

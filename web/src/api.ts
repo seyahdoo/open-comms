@@ -19,9 +19,20 @@ export type Role = 'member' | 'admin' | 'owner';
 
 export interface Channel {
   id: string;
-  guild_id: string;
+  /** Null for conversations outside of guilds, which are `direct` or `group`. */
+  guild_id: string | null;
+  /** Empty for conversations that nobody has named. */
   name: string;
-  kind: 'text' | 'voice';
+  kind: 'text' | 'voice' | 'direct' | 'group';
+  /** Who is in a conversation, including us. */
+  members: User[];
+}
+
+/** A channel as the list of channels has it. */
+export interface OwnChannel extends Channel {
+  unread: boolean;
+  /** Id of the newest message. */
+  last_message: string | null;
 }
 
 export interface Reaction {
@@ -73,6 +84,7 @@ export type ServerMsg =
   | { type: 'channel_created'; channel: Channel }
   | { type: 'channel_changed'; channel: Channel }
   | { type: 'channel_deleted'; channel_id: string }
+  | { type: 'channel_read'; channel_id: string }
   | { type: 'message_created'; message: Message; root_reply_count: number | null }
   | { type: 'message_changed'; message: Message; root_reply_count: number | null }
   | {
@@ -158,9 +170,18 @@ export const api = {
   cancelInvites: (guild: string) => call<void>('DELETE', `/guilds/${guild}/invites`),
   invite: (guild: string) => call<{ code: string }>('POST', `/guilds/${guild}/invites`),
 
-  /** The channels of all guilds that we are in. */
-  channels: () => call<Channel[]>('GET', '/channels'),
-  createChannel: (guild: string, name: string, kind: Channel['kind']) =>
+  /** Everyone who is in a guild with us. */
+  people: () => call<User[]>('GET', '/people'),
+  /** Opens the conversation with one person, or starts one with several. */
+  openChat: (people: string[]) => call<Channel>('POST', '/chats', { people }),
+  addPeople: (channel: string, people: string[]) =>
+    call<void>('POST', `/channels/${channel}/members`, { people }),
+  leaveChat: (channel: string) => call<void>('DELETE', `/channels/${channel}/members/me`),
+
+  /** The channels of all guilds that we are in, and our conversations. */
+  channels: () => call<OwnChannel[]>('GET', '/channels'),
+  markRead: (channel: string) => call<void>('PUT', `/channels/${channel}/read`),
+  createChannel: (guild: string, name: string, kind: 'text' | 'voice') =>
     call<Channel>('POST', '/channels', { guild_id: guild, name, kind }),
   renameChannel: (channel: string, name: string) =>
     call<void>('PATCH', `/channels/${channel}`, { name }),

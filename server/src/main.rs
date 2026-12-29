@@ -1,6 +1,7 @@
 mod auth;
 mod chat;
 mod config;
+mod direct;
 mod error;
 mod events;
 mod guild;
@@ -117,6 +118,11 @@ async fn main() -> anyhow::Result<()> {
             "/channels/{id}",
             patch(chat::rename_channel).delete(chat::delete_channel),
         )
+        .route("/channels/{id}/read", put(chat::mark_read))
+        .route("/channels/{id}/members", post(direct::add_people))
+        .route("/channels/{id}/members/me", delete(direct::leave))
+        .route("/people", get(direct::list_people))
+        .route("/chats", post(direct::open))
         .route(
             "/channels/{id}/messages",
             get(chat::list_messages).post(chat::post_message),

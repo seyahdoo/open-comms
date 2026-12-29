@@ -1,0 +1,226 @@
+//! Conversations outside of guilds, between two people or in a small group.
+//!
+//! They are stored as channels without a guild, so messages work the same everywhere. People
+//! can start one with anyone who is in a guild with them.
+
+use std::collections::HashSet;
+
+use axum::{
+    Json,
+    extract::{Path, State},
+    http::StatusCode,
+};
+use bson::{DateTime, doc, oid::ObjectId};
+use mongodb::{Database, options::ReturnDocument};
+use serde::Deserialize;
+
+use crate::{
+    App,
+    auth::User,
+    chat::{self, Channel, ChannelDoc, ChannelKind, channels, open_channel, parse_id},
+    error::{Error, Result, is_duplicate},
+    events::{ServerMsg, To},
+    guild::{self, Member},
+};
+
+const MAX_PEOPLE: usize = 10;
+const TOO_MANY: Error = Error::Invalid("A group chat can have up to 10 people");
+
+/// Everyone the user can write to.
+pub async fn list_people(State(app): State<App>, user: User) -> Result<Json<Vec<Member>>> {
+    Ok(Json(guild::acquaintances(&app.db, user.id).await?))
+}
+
+#[derive(Deserialize)]
+pub struct People {
+    /// Ids of others.
+    people: Vec<String>,
+}
+
+impl People {
+    /// Checks that the user can write to all of them.
+    async fn check(self, app: &App, user: &User) -> Result<Vec<ObjectId>> {
+        let known = guild::acquaintances(&app.db, user.id).await?;
+        let mut ids = Vec::new();
+        for id in self.people {
+            if !known.iter().any(|m| m.id == id) {
+                return Err(Error::NotFound("You are in no guild with that person"));
+            }
+            let id = parse_id(&id)?;
+            if !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
+        if ids.is_empty() {
+            return Err(Error::Invalid("Choose someone first"));
+        }
+        Ok(ids)
+    }
+}
+
+/// Opens the conversation with one other person, which exists only once, or starts a new one
+/// with several.
+pub async fn open(
+    State(app): State<App>,
+    user: User,
+    Json(input): Json<People>,
+) -> Result<Json<Channel>> {
+    let mut members = input.check(&app, &user).await?;
+    if members.len() >= MAX_PEOPLE {
+        return Err(TOO_MANY);
+    }
+    let direct = members.len() == 1;
+    members.insert(0, user.id);
+    let id = ObjectId::new();
+    let new = ChannelDoc {
+        _id: id,
+        guild_id: None,
+        name: String::new(),
+        name_key: if direct {
+            direct_key(&members)
+        } else {
+            id.to_hex()
+        },
+        kind: if direct {
+            ChannelKind::Direct
+        } else {
+            ChannelKind::Group
+        },
+        members,
+        opened_by: vec![user.id],
+        last_message: None,
+        created_at: DateTime::now(),
+    };
+    let channel = match channels(&app.db).insert_one(&new).await {
+        Ok(_) => new,
+        Err(e) if direct && is_duplicate(&e) => channels(&app.db)
+            .find_one_and_update(
+                doc! { "guild_id": null, "kind": "direct", "name_key": &new.name_key },
+                doc! { "$addToSet": { "opened_by": user.id } },
+            )
+            .return_document(ReturnDocument::After)
+            .await?
+            .ok_or(Error::NotFound("That conversation does not exist"))?,
+        Err(e) => return Err(e.into()),
+    };
+    // The other person hears of a direct conversation with the first message in it.
+    let to = if direct {
+        To::person(user.id)
+    } else {
+        channel.audience()
+    };
+    let channel = Channel::load(&app.db, &channel).await?;
+    let message = ServerMsg::ChannelCreated {
+        channel: channel.clone(),
+    };
+    app.bus.send(to, &message);
+    Ok(Json(channel))
+}
+
+/// The same for both people, so that they cannot end up with two conversations.
+fn direct_key(members: &[ObjectId]) -> String {
+    let mut ids: Vec<String> = members.iter().map(|id| id.to_hex()).collect();
+    ids.sort_unstable();
+    ids.join("-")
+}
+
+/// Two people can write to each other for as long as they are in a guild together.
+pub async fn check_can_write(app: &App, channel: &ChannelDoc) -> Result<()> {
+    if let [one, other] = channel.members[..] {
+        let guilds = guild::of_user(&app.db, one).await?;
+        let others = guild::of_user(&app.db, other).await?;
+        if guilds.iter().any(|id| others.contains(id)) {
+            return Ok(());
+        }
+    }
+    Err(Error::Forbidden(
+        "You are no longer in a guild with this person",
+    ))
+}
+
+async fn open_group(app: &App, user: &User, id: &str) -> Result<ChannelDoc> {
+    let channel = open_channel(app, user, parse_id(id)?).await?;
+    if channel.kind != ChannelKind::Group {
+        return Err(Error::Invalid("This is not a group chat"));
+    }
+    Ok(channel)
+}
+
+pub async fn add_people(
+    State(app): State<App>,
+    user: User,
+    Path(id): Path<String>,
+    Json(input): Json<People>,
+) -> Result<StatusCode> {
+    let channel = open_group(&app, &user, &id).await?;
+    let mut new = input.check(&app, &user).await?;
+    new.retain(|id| !channel.members.contains(id));
+    if channel.members.len() + new.len() > MAX_PEOPLE {
+        return Err(TOO_MANY);
+    }
+    // The filter keeps two people who add others at the same moment within the limit.
+    let changed = channels(&app.db)
+        .find_one_and_update(
+            doc! { "_id": channel._id, "members": &channel.members },
+            doc! { "$push": { "members": { "$each": new } } },
+        )
+        .return_document(ReturnDocument::After)
+        .await?
+        .ok_or(Error::Conflict("Someone else changed the group. Try again"))?;
+    chat::show_changed(&app, &changed).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// When the last person leaves, the conversation is deleted.
+pub async fn leave(
+    State(app): State<App>,
+    user: User,
+    Path(id): Path<String>,
+) -> Result<StatusCode> {
+    let channel = open_group(&app, &user, &id).await?;
+    let left = channels(&app.db)
+        .find_one_and_update(
+            doc! { "_id": channel._id },
+            doc! { "$pull": { "members": user.id } },
+        )
+        .return_document(ReturnDocument::After)
+        .await?;
+    let message = ServerMsg::ChannelDeleted { channel_id: id };
+    app.bus.send(To::person(user.id), &message);
+    match left {
+        Some(left) if left.members.is_empty() => chat::erase(&app.db, left._id).await?,
+        Some(left) => chat::show_changed(&app, &left).await?,
+        None => {}
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Where a message was written, for the title of a notification, and who should know.
+pub async fn audience(
+    db: &Database,
+    channel: &ChannelDoc,
+) -> mongodb::error::Result<(String, HashSet<ObjectId>)> {
+    let to: HashSet<ObjectId> = channel.members.iter().copied().collect();
+    let place = if channel.kind == ChannelKind::Direct {
+        String::new()
+    } else if channel.name.is_empty() {
+        let mut names: Vec<String> = guild::names(db, to.clone()).await?.into_values().collect();
+        names.sort_unstable();
+        format!(" · {}", names.join(", "))
+    } else {
+        format!(" · {}", channel.name)
+    };
+    Ok((place, to))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn two_people_share_one_key() {
+        let (a, b) = (ObjectId::new(), ObjectId::new());
+        assert_eq!(direct_key(&[a, b]), direct_key(&[b, a]));
+        assert_ne!(direct_key(&[a, b]), direct_key(&[a, ObjectId::new()]));
+    }
+}

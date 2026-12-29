@@ -96,7 +96,7 @@ async fn run(app: App, user: User, socket: WebSocket) {
             }
             Some(message) = direct.recv() => Message::Text(encode(&message)),
             event = events.recv() => match event {
-                Ok(Event::Message(guild, text)) if guilds.contains(&guild) => Message::Text(text),
+                Ok(Event::Message(to, text)) if to.includes(user.id, &guilds) => Message::Text(text),
                 Ok(Event::Joined { user: who, id, guild }) if who == user.id => {
                     // Asking again is right even when joining and leaving overtake each other.
                     let Ok(now) = guild::of_user(&app.db, user.id).await else { break };

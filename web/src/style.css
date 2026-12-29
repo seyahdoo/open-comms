@@ -280,6 +280,11 @@ dialog .choice {
   background: var(--accent);
 }
 
+.guild.direct {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
 .guild.add {
   border: 1px dashed var(--dim);
   background: none;
@@ -386,6 +391,25 @@ dialog h2 {
 
 .brand .icon-button {
   margin-left: -8px;
+}
+
+.choices {
+  display: grid;
+  max-height: 280px;
+  overflow-y: auto;
+}
+
+.choices .choice {
+  display: grid;
+  grid-template-columns: auto auto 1fr;
+  padding: 6px 4px;
+  font-weight: 400;
+}
+
+.channel .avatar {
+  width: 24px;
+  height: 24px;
+  font-size: 12px;
 }
 
 .channels {
