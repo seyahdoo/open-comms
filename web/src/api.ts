@@ -127,6 +127,7 @@ export interface TrackInfo {
 export type ServerMsg =
   | { type: 'hello'; session: number; voice: VoiceRoom[]; max_upload: number }
   | { type: 'guild_joined'; guild: Guild; voice: VoiceRoom[] }
+  | { type: 'later_changed'; reminder: string | null }
   | { type: 'person_changed'; person: Person }
   | { type: 'typing'; channel_id: string; user_id: string }
   | { type: 'guild_left'; guild_id: string }
@@ -150,6 +151,24 @@ export type ServerMsg =
   | { type: 'voice_answer'; sdp: string }
   | { type: 'voice_offer'; epoch: number; sdp: string; tracks: TrackInfo[] }
   | { type: 'voice_error'; message: string };
+
+/** Things for later. Times are in milliseconds. */
+export interface Later {
+  saved: {
+    message: Message;
+    remind_at: number | null;
+    /** The time of the reminder has come. */
+    due: boolean;
+  }[];
+  scheduled: {
+    id: string;
+    channel_id: string;
+    body: string;
+    send_at: number;
+    /** Why it could not be sent. */
+    failed: string | null;
+  }[];
+}
 
 export type Presence = 'online' | 'away' | 'offline';
 
@@ -304,6 +323,15 @@ export const api = {
   replies: (root: string) => call<Message[]>('GET', `/messages/${root}/replies`),
   post: (channel: string, body: string, files: string[], parent?: string) =>
     call<Message>('POST', `/channels/${channel}/messages`, { body, files, parent_id: parent }),
+  later: () => call<Later>('GET', '/later'),
+  save: (id: string, remindAt: Date | null) =>
+    call<void>('PUT', `/messages/${id}/saved`, { remind_at: remindAt?.getTime() }),
+  unsave: (id: string) => call<void>('DELETE', `/messages/${id}/saved`),
+  schedule: (channel: string, body: string, at: Date) =>
+    call<void>('POST', `/channels/${channel}/scheduled`, { body, send_at: at.getTime() }),
+  reschedule: (id: string, at: Date) =>
+    call<void>('PATCH', `/scheduled/${id}`, { send_at: at.getTime() }),
+  unschedule: (id: string) => call<void>('DELETE', `/scheduled/${id}`),
   /** Deletes a file that was uploaded but not sent. */
   discardFile: (id: string) => call<void>('DELETE', `/files/${id}`),
   edit: (message: string, body: string) => call<void>('PATCH', `/messages/${message}`, { body }),

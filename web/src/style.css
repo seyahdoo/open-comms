@@ -1276,6 +1276,60 @@ dialog.search {
   max-width: 40%;
 }
 
+.later {
+  padding: 4px 0 8px;
+}
+
+.later + .later {
+  border-top: 1px solid var(--line);
+}
+
+.later > small {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px 0;
+  color: var(--dim);
+}
+
+.later.due > small {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.later > small.error {
+  color: var(--danger);
+}
+
+.later > .body {
+  padding: 4px 8px;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.later > .row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 12px;
+  padding: 0 4px;
+}
+
+.times {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+  gap: 8px;
+}
+
+.times button {
+  padding: 9px 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+.times button:hover {
+  background: var(--hover);
+}
+
 .found-file {
   display: flex;
   align-items: center;

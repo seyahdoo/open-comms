@@ -5,6 +5,7 @@ import type { Channel, Message } from './api';
 import { AttachButton, DropArea, Files, useUploads } from './files';
 import { FormatBar, Formatted, formatKey } from './format';
 import { Icon } from './icons';
+import { askTime, remind, when } from './later';
 import { useSuggestions } from './mention';
 import { Menu } from './menu';
 import { Previews } from './previews';
@@ -203,6 +204,8 @@ function MessageRow({ message, children }: { message: Message; children?: Compon
     void store.toggleReaction(message, emoji);
   }
 
+  const saved = store.later.value.saved.some((s) => s.message.id === message.id);
+
   if (message.deleted) {
     return (
       <article class="message" ref={row}>
@@ -282,6 +285,16 @@ function MessageRow({ message, children }: { message: Message; children?: Compon
               <button onClick={() => store.togglePin(message)}>
                 <Icon name="pin" />
                 {message.pinned ? 'Unpin' : 'Pin'}
+              </button>
+              <button
+                onClick={() => (saved ? store.unsave(message.id) : store.saveForLater(message.id, null))}
+              >
+                <Icon name="bookmark" />
+                {saved ? 'Remove from later' : 'Save for later'}
+              </button>
+              <button onClick={() => remind(message.id)}>
+                <Icon name="clock" />
+                Remind me
               </button>
               {(message.author_id === mine || store.managing.value) && (
                 <button
@@ -396,6 +409,18 @@ function Composer({ channel, label, focus, main, editing, onSend, onCancel }: Co
     busy.value = false;
   }
 
+  async function schedule() {
+    const el = input.current!;
+    if (uploads.list.value.length) return store.notify('Files can only be sent right away');
+    const body = el.value;
+    if (!body.trim()) return store.notify('Write the message first, then choose when to send it');
+    const at = await askTime('Send later');
+    if (!at || !(await store.schedule(channel.id, body, at))) return;
+    store.notify(`Your message will be sent ${when(at)}`);
+    if (el.value === body) el.value = '';
+    fit();
+  }
+
   return (
     <form
       class="composer"
@@ -454,6 +479,11 @@ function Composer({ channel, label, focus, main, editing, onSend, onCancel }: Co
           }
         }}
       />
+      {main && (
+        <button type="button" class="icon-button" aria-label="Schedule" title="Send later" onClick={schedule}>
+          <Icon name="clock" />
+        </button>
+      )}
       <button class="icon-button" aria-label={editing ? 'Save' : 'Send'} disabled={busy.value}>
         <Icon name="send" />
       </button>

@@ -55,6 +55,10 @@ pub enum ServerMsg {
         channel_id: String,
         level: Level,
     },
+    /// The user saved something for later or dealt with it. `reminder` is to be shown now.
+    LaterChanged {
+        reminder: Option<String>,
+    },
     /// Someone changed their picture, came or went, or is new to this user.
     PersonChanged {
         person: Person,

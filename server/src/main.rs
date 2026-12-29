@@ -6,6 +6,7 @@ mod error;
 mod events;
 mod files;
 mod guild;
+mod later;
 mod mention;
 mod preview;
 mod profile;
@@ -38,6 +39,7 @@ pub struct App {
     pub bus: Bus,
     pub sfu: SfuHandle,
     pub push: push::Push,
+    pub alarm: later::Alarm,
     pub presence: profile::Presences,
     pub previews: preview::Previews,
     /// Largest file that can be attached to a message, in bytes.
@@ -85,6 +87,7 @@ async fn main() -> anyhow::Result<()> {
     chat::prepare(&db, original).await?;
     preview::prepare(&db).await?;
     files::prepare(&db).await?;
+    later::prepare(&db).await?;
 
     let push = push::Push::new(&db).await?;
 
@@ -96,6 +99,7 @@ async fn main() -> anyhow::Result<()> {
         bus,
         sfu,
         push,
+        alarm: later::Alarm::default(),
         presence: profile::Presences::default(),
         previews: preview::Previews::new()?,
         max_upload: config.max_upload,
@@ -105,6 +109,7 @@ async fn main() -> anyhow::Result<()> {
     };
 
     tokio::spawn(profile::watch(app.clone()));
+    tokio::spawn(later::watch(app.clone()));
 
     let api = Router::new()
         .route("/health", get(|| async { "ok" }))
@@ -150,6 +155,16 @@ async fn main() -> anyhow::Result<()> {
         )
         .route("/channels/{id}/pins", get(chat::list_pins))
         .route("/search", get(search::search))
+        .route("/later", get(later::list))
+        .route(
+            "/messages/{id}/saved",
+            put(later::save).delete(later::unsave),
+        )
+        .route("/channels/{id}/scheduled", post(later::schedule))
+        .route(
+            "/scheduled/{id}",
+            patch(later::reschedule).delete(later::unschedule),
+        )
         .route("/people", get(direct::list_people))
         .route("/chats", post(direct::open))
         .route(

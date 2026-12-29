@@ -20,25 +20,38 @@ pub enum Error {
     Internal(anyhow::Error),
 }
 
+impl Error {
+    /// What went wrong, for people.
+    pub fn reason(&self) -> &'static str {
+        match self {
+            Error::Invalid(m)
+            | Error::Unauthorized(m)
+            | Error::Forbidden(m)
+            | Error::NotFound(m)
+            | Error::Conflict(m)
+            | Error::TooMany(m)
+            | Error::TooLarge(m) => m,
+            Error::Internal(_) => "Something went wrong on the server",
+        }
+    }
+}
+
 impl IntoResponse for Error {
     fn into_response(self) -> Response {
-        let (status, message) = match self {
-            Error::Invalid(m) => (StatusCode::BAD_REQUEST, m),
-            Error::Unauthorized(m) => (StatusCode::UNAUTHORIZED, m),
-            Error::Forbidden(m) => (StatusCode::FORBIDDEN, m),
-            Error::NotFound(m) => (StatusCode::NOT_FOUND, m),
-            Error::Conflict(m) => (StatusCode::CONFLICT, m),
-            Error::TooMany(m) => (StatusCode::TOO_MANY_REQUESTS, m),
-            Error::TooLarge(m) => (StatusCode::PAYLOAD_TOO_LARGE, m),
+        let status = match &self {
+            Error::Invalid(_) => StatusCode::BAD_REQUEST,
+            Error::Unauthorized(_) => StatusCode::UNAUTHORIZED,
+            Error::Forbidden(_) => StatusCode::FORBIDDEN,
+            Error::NotFound(_) => StatusCode::NOT_FOUND,
+            Error::Conflict(_) => StatusCode::CONFLICT,
+            Error::TooMany(_) => StatusCode::TOO_MANY_REQUESTS,
+            Error::TooLarge(_) => StatusCode::PAYLOAD_TOO_LARGE,
             Error::Internal(e) => {
                 tracing::error!("{e:#}");
-                (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "Something went wrong on the server",
-                )
+                StatusCode::INTERNAL_SERVER_ERROR
             }
         };
-        (status, Json(json!({ "error": message }))).into_response()
+        (status, Json(json!({ "error": self.reason() }))).into_response()
     }
 }
 

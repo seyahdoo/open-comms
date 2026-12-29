@@ -5,6 +5,7 @@ import { useEffect, useRef } from 'preact/hooks';
 import { api, type Guild, type Role, type User } from './api';
 import { DirectButton } from './direct';
 import { Icon } from './icons';
+import { LaterButton } from './later';
 import { PingCount } from './mention';
 import { Avatar, hueOf } from './profile';
 import * as store from './store';
@@ -24,6 +25,7 @@ export function GuildRail() {
   return (
     <nav class="guilds" aria-label="Guilds">
       <DirectButton />
+      <LaterButton />
       <ul>
         {store.guilds.value.map((g) => {
           const own = channels.filter((c) => c.guild_id === g.id);

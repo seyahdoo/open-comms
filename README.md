@@ -63,6 +63,14 @@ Files are stored in the database, so whatever backs up the `mongo` volume covers
 size, so keep an eye on the free space. One file can have 50 MB, which `MAX_UPLOAD_MB` in `.env` changes. A
 proxy in front of the app may have a limit of its own.
 
+### Later
+
+The menu of a message can save it for later or remind you of it, and the clock next to the input sends a
+message at a time you choose. All of that is behind the bookmark on the left, where the number counts reminders
+whose time has come and messages that could not be sent. Reminders also arrive as notifications on devices
+that have them turned on. If the server was off at the time, everything happens as soon as it is back.
+Scheduled messages can only have text, no files.
+
 ### Profiles
 
 A click on your name lets you choose a picture. The dot next to people shows whether they are there: green
@@ -229,6 +237,7 @@ docker compose -p open-comms-test down -v
 | `server/src/files.rs` | Files in messages |
 | `server/src/search.rs` | Finds messages |
 | `server/src/profile.rs` | Profile pictures, and who is online |
+| `server/src/later.rs` | Saved messages, reminders and scheduled messages |
 | `server/src/push.rs` | Notifications for devices that do not have the app on screen |
 | `server/src/ws.rs` | The WebSocket that carries live updates and voice signalling |
 | `server/src/sfu.rs` | The voice and screen-share relay |

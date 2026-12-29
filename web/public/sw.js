@@ -5,15 +5,15 @@ addEventListener('install', () => skipWaiting());
 addEventListener('activate', (event) => event.waitUntil(clients.claim()));
 
 addEventListener('push', (event) => {
-  const { title, body, channel_id } = event.data.json();
+  const { title, body, channel_id, tag } = event.data.json();
   // Always show it. Browsers withdraw the permission from apps that stay silent.
   event.waitUntil(
     registration.showNotification(title, {
       body,
       icon: '/icon-192.png',
       badge: '/badge.png',
-      // One notification per channel: a new message replaces the one before.
-      tag: channel_id,
+      // One notification per channel: a new message replaces the one before. Reminders stay.
+      tag,
       renotify: true,
       data: channel_id,
     }),

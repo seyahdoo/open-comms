@@ -607,10 +607,10 @@ test('the owner and admins manage a guild, others cannot', async ({ browser }) =
   await expect(message(bob.page, `rude ${id}`)).toBeVisible();
   await ada.context.request.post(`/api/channels/${text}/messages`, { data: { body: `kind ${id}` } });
   await openMenu(cem.page, `kind ${id}`);
-  await expect(cem.page.locator('.menu-list').getByRole('button')).toHaveText(['Pin']);
+  await expect(cem.page.locator('.menu-list').getByRole('button')).toHaveText(['Pin', 'Save for later', 'Remind me']);
   await cem.page.keyboard.press('Escape');
   await openMenu(bob.page, `rude ${id}`);
-  await expect(bob.page.locator('.menu-list').getByRole('button')).toHaveText(['Pin', 'Delete']);
+  await expect(bob.page.locator('.menu-list').getByRole('button')).toHaveText(['Pin', 'Save for later', 'Remind me', 'Delete']);
   await bob.page.keyboard.press('Escape');
   const { messages } = await (await cem.context.request.get(`/api/channels/${text}/messages`)).json();
   const [rude, kind] = messages.slice(-2).map((m: { id: string }) => `/api/messages/${m.id}`);
@@ -1336,6 +1336,104 @@ test('people see pictures, who is there and who is writing', async ({ browser })
   await expect(chat.getByRole('img', { name: 'Offline' })).toBeVisible({ timeout: 25_000 });
   await ada.page.goto('/');
   await expect(chat.getByRole('img', { name: 'Online' })).toBeVisible();
+  expect([...ada.errors, ...bob.errors]).toEqual([]);
+});
+
+test('messages can be kept for later, with a reminder, or be sent later', async ({ browser }) => {
+  const { people, guild } = await newCrew(browser, 'ada', 'bob');
+  const [ada, bob] = people as [Person, Person];
+  const id = unique();
+  await say(ada.page, `keep ${id}`);
+  await say(ada.page, `other ${id}`);
+  const more = async (text: string, item: string) => {
+    const own = message(bob.page, text);
+    await own.hover();
+    await own.getByRole('button', { name: 'More', exact: true }).click();
+    await bob.page.locator('.menu-list').getByRole('button', { name: item }).click();
+  };
+  const button = bob.page.getByRole('button', { name: 'Later', exact: true });
+  const later = bob.page.getByRole('dialog', { name: 'Later' });
+  const saved = later.locator('.later').filter({ hasText: `keep ${id}` });
+
+  await more(`keep ${id}`, 'Save for later');
+  await button.click();
+  await expect(saved).toBeVisible();
+  await expect(saved).toContainText('#general · Crew');
+
+  // Reminders, through the server's clock.
+  await saved.getByRole('button', { name: 'Remind me' }).click();
+  const times = bob.page.getByRole('dialog', { name: 'Remind me' });
+  await times.getByLabel('Another time').fill('2020-01-01T10:00');
+  await times.getByRole('button', { name: 'Set time' }).click();
+  await expect(times.getByRole('alert')).toHaveText('That time has passed');
+  if (process.env.SHOTS) await bob.page.screenshot({ path: `${process.env.SHOTS}/time.png` });
+  await times.getByRole('button', { name: 'Tomorrow at 9:00' }).click();
+  await expect(saved).toContainText('Reminder tomorrow at');
+  const channels = await (await bob.context.request.get('/api/channels')).json();
+  const channel = channels.find((c: any) => c.guild_id === guild && c.kind === 'text').id;
+  const all = await (await bob.context.request.get(`/api/channels/${channel}/messages`)).json();
+  const kept = all.messages.find((m: any) => m.body === `keep ${id}`).id;
+  const remind = (who: Person, at: number) =>
+    who.context.request.put(`/api/messages/${kept}/saved`, { data: { remind_at: at } });
+  expect((await remind(bob, Date.now() + 1500)).status()).toBe(204);
+  await expect(bob.page.getByText(`Reminder: ${ada.name}: keep ${id}`)).toBeVisible();
+  await expect(button.locator('.pings')).toHaveText('1');
+  if (process.env.SHOTS) await bob.page.screenshot({ path: `${process.env.SHOTS}/later.png` });
+  await saved.getByRole('button', { name: 'Done' }).click();
+  await expect(saved).toHaveCount(0);
+  await expect(button.locator('.pings')).toHaveCount(0);
+  await later.getByRole('button', { name: 'Close' }).click();
+
+  // What was saved goes away with the message.
+  await more(`other ${id}`, 'Save for later');
+  const mine = async (who: Person) => (await who.context.request.get('/api/later')).json();
+  await expect.poll(async () => (await mine(bob)).saved.length).toBe(1);
+  const other = all.messages.find((m: any) => m.body === `other ${id}`).id;
+  expect((await ada.context.request.delete(`/api/messages/${other}`)).ok()).toBe(true);
+  expect((await mine(bob)).saved).toEqual([]);
+
+  // Writing now and sending later.
+  const input = ada.page.getByRole('textbox', { name: /^Message #/ });
+  await input.fill(`tomorrow **${id}**`);
+  await ada.page.getByRole('button', { name: 'Schedule' }).click();
+  await ada.page.getByRole('dialog', { name: 'Send later' }).getByRole('button', { name: 'In 3 hours' }).click();
+  await expect(input).toHaveValue('');
+  await ada.page.getByRole('button', { name: 'Later', exact: true }).click();
+  const waiting = ada.page.getByRole('dialog', { name: 'Later' }).locator('.later');
+  await expect(waiting).toContainText(`tomorrow ${id}`);
+  await expect(bob.page.getByText(`tomorrow ${id}`)).toHaveCount(0);
+  if (process.env.SHOTS) await ada.page.screenshot({ path: `${process.env.SHOTS}/scheduled.png` });
+  await waiting.getByRole('button', { name: 'Send now' }).click();
+  await expect(waiting).toHaveCount(0);
+  await expect(bob.page.getByText(`tomorrow ${id}`)).toHaveCount(1);
+
+  const schedule = (who: Person, body: string, wait: number) =>
+    who.context.request.post(`/api/channels/${channel}/scheduled`, { data: { body, send_at: Date.now() + wait } });
+  expect((await schedule(ada, `soon ${id}`, 1500)).status()).toBe(204);
+  await expect(message(bob.page, `soon ${id}`)).toHaveCount(1, { timeout: 10_000 });
+  expect((await schedule(ada, ' ', 1500)).status()).toBe(400);
+  expect((await schedule(ada, 'x', 400 * 86_400_000)).status()).toBe(400);
+
+  // Nobody else can use a channel or a message in this way, or touch what is waiting.
+  const eve = await newUser(browser, 'eve');
+  expect((await schedule(eve, 'x', 1500)).status()).toBe(404);
+  expect((await remind(eve, Date.now())).status()).toBe(404);
+  expect((await schedule(bob, `never ${id}`, 2500)).status()).toBe(204);
+  const [entry] = (await mine(bob)).scheduled;
+  expect((await ada.context.request.delete(`/api/scheduled/${entry.id}`)).status()).toBe(404);
+  expect((await mine(ada)).scheduled).toEqual([]);
+
+  // Someone who may no longer write there gets to know that it was not sent.
+  const users = await (await ada.context.request.get(`/api/guilds/${guild}/members`)).json();
+  const bobId = users.find((u: any) => u.name === bob.name).id;
+  expect((await ada.context.request.delete(`/api/guilds/${guild}/members/${bobId}`)).ok()).toBe(true);
+  await expect(button.locator('.pings')).toHaveText('1', { timeout: 10_000 });
+  await button.click();
+  const failed = later.locator('.later').filter({ hasText: `never ${id}` });
+  await expect(failed).toContainText('Not sent: That channel does not exist');
+  await failed.getByRole('button', { name: 'Delete' }).click();
+  await expect(failed).toHaveCount(0);
+  expect((await mine(ada)).scheduled).toEqual([]);
   expect([...ada.errors, ...bob.errors]).toEqual([]);
 });
 

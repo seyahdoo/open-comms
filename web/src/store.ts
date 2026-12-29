@@ -6,6 +6,7 @@ import {
   ApiError,
   type Channel,
   type Guild,
+  type Later,
   type Level,
   type Message,
   type OwnChannel,
@@ -142,6 +143,7 @@ export const threads = signal<ReadonlyMap<string, Message[]>>(new Map());
 export const rooms = signal<ReadonlyMap<string, Participant[]>>(new Map());
 export const speaking = signal<ReadonlySet<number>>(new Set());
 
+export const later = signal<Later>({ saved: [], scheduled: [] });
 /** Everyone we see somewhere, by name. */
 export const people = signal<ReadonlyMap<string, Person>>(new Map());
 /** Names of those who are writing something, by channel. */
@@ -236,6 +238,7 @@ function signedOut() {
     threads.value = new Map();
     rooms.value = new Map();
     speaking.value = new Set();
+    later.value = { saved: [], scheduled: [] };
     people.value = new Map();
     typing.value = new Map();
   });
@@ -584,6 +587,24 @@ document.addEventListener('visibilitychange', () => {
   markRead();
 });
 
+/** Answers can overtake each other. Only the one to the last question counts. */
+let laterAsked = 0;
+
+export async function loadLater() {
+  const turn = ++laterAsked;
+  await attempt(async () => {
+    const all = await api.later();
+    if (turn === laterAsked) later.value = all;
+  });
+}
+
+export const saveForLater = (id: string, remindAt: Date | null) => attempt(() => api.save(id, remindAt));
+export const unsave = (id: string) => attempt(() => api.unsave(id));
+export const schedule = (channel: string, body: string, at: Date) =>
+  attempt(() => api.schedule(channel, body, at));
+export const reschedule = (id: string, at: Date) => attempt(() => api.reschedule(id, at));
+export const unschedule = (id: string) => attempt(() => api.unschedule(id));
+
 /** Changes that arrive while the list is on its way, which may be older than them. */
 let news: Person[] | null = null;
 
@@ -639,6 +660,10 @@ function onServerMessage(msg: ServerMsg) {
       ]);
       void attempt(() => addGuild(msg.guild));
       void attempt(loadPeople);
+      break;
+    case 'later_changed':
+      if (msg.reminder) notify(msg.reminder);
+      void loadLater();
       break;
     case 'person_changed':
       news?.push(msg.person);
@@ -735,6 +760,7 @@ function onServerMessage(msg: ServerMsg) {
 /** Loads the current state, both at the start and after a lost connection. */
 async function resync() {
   void attempt(loadPeople);
+  void loadLater();
   const worked = await attempt(async () => {
     const [allGuilds, allChannels] = await Promise.all([api.guilds(), api.channels()]);
     batch(() => {

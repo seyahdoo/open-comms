@@ -7,6 +7,7 @@ import * as device from './device';
 import { Conversations, NewChat, NoConversation } from './direct';
 import { codeIn, GuildHeader, GuildRail, Invite, invitedWith, NoGuild } from './guilds';
 import { Icon } from './icons';
+import { TimeDialog } from './later';
 import { NotificationChoice, PingCount } from './mention';
 import { Avatar, PictureChoice } from './profile';
 import { SearchButton } from './search';
@@ -174,6 +175,7 @@ function Sidebar() {
   return (
     <div class="sidebar">
       <GuildRail />
+      <TimeDialog />
       <nav class="guild-side" aria-label="Channels">
         <div class="brand">
           {guild ? (
