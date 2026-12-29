@@ -3,6 +3,7 @@ import type { ComponentChildren } from 'preact';
 import { useEffect, useLayoutEffect, useMemo, useRef } from 'preact/hooks';
 import type { Channel, Message } from './api';
 import { Avatar } from './app';
+import { AttachButton, DropArea, Files, useUploads } from './files';
 import { FormatBar, Formatted, formatKey } from './format';
 import { Icon } from './icons';
 import { useSuggestions } from './mention';
@@ -114,8 +115,9 @@ export function TextChannel({ channel }: { channel: Channel }) {
       )}
       <Composer
         channel={channel}
+        main
         label={`Message ${title}`}
-        onSend={(body) => store.post(channel.id, body)}
+        onSend={(body, files) => store.post(channel.id, body, files)}
       />
     </>
   );
@@ -238,7 +240,7 @@ function MessageRow({ message, children }: { message: Message; children?: Compon
               focus
               channel={channel}
               label="Edit message"
-              text={message.body}
+              editing={message}
               onCancel={() => (editing.value = false)}
               onSend={async (body) => {
                 const saved = body.trim() === message.body || (await store.edit(message, body));
@@ -249,6 +251,7 @@ function MessageRow({ message, children }: { message: Message; children?: Compon
           ) : (
             <Formatted message={message} />
           )}
+          {message.files.length > 0 && <Files files={message.files} />}
           {message.previews.length > 0 && <Previews message={message} />}
           <div class="message-actions">
             <button
@@ -320,8 +323,8 @@ function MessageRow({ message, children }: { message: Message; children?: Compon
             channel={channel}
             label={`Reply to ${message.author_name}`}
             onCancel={() => (replying.value = false)}
-            onSend={async (body) => {
-              const sent = await store.post(message.channel_id, body, message);
+            onSend={async (body, files) => {
+              const sent = await store.post(message.channel_id, body, files, message);
               if (sent) replying.value = false;
               return sent;
             }}
@@ -337,23 +340,26 @@ interface ComposerProps {
   channel: Channel;
   label: string;
   focus?: boolean;
-  /** What the input starts with. */
-  text?: string;
-  onSend: (body: string) => Promise<boolean>;
+  /** Whether this is where files go that are dropped on the page. */
+  main?: boolean;
+  /** The message that is being changed. */
+  editing?: Message;
+  onSend: (body: string, files: string[]) => Promise<boolean>;
   onCancel?: () => void;
 }
 
-function Composer({ channel, label, focus, text, onSend, onCancel }: ComposerProps) {
+function Composer({ channel, label, focus, main, editing, onSend, onCancel }: ComposerProps) {
   const input = useRef<HTMLTextAreaElement>(null);
   const suggestions = useSuggestions(input, channel);
-  const busy = useRef(false);
+  const uploads = useUploads(channel.id);
+  const busy = useSignal(false);
   const formatting = useSignal(false);
 
   // Before painting, so the input never shows up empty or half outside the list.
   useLayoutEffect(() => {
     const el = input.current!;
-    if (text) {
-      el.value = text;
+    if (editing) {
+      el.value = editing.body;
       fit();
     }
     if (focus) {
@@ -370,17 +376,23 @@ function Composer({ channel, label, focus, text, onSend, onCancel }: ComposerPro
 
   async function submit() {
     const el = input.current!;
-    const body = el.value;
-    if (!body.trim() || busy.current) return;
-    busy.current = true;
-    el.value = '';
-    fit();
+    const something = () =>
+      el.value.trim() || uploads.list.value.length || editing?.files.length;
+    if (!something() || busy.value) return;
+    busy.value = true;
     suggestions.close();
-    if (!(await onSend(body)) && !el.value) {
-      el.value = body; // Give the text back when sending failed.
+    const files = await uploads.finish();
+    if (files && something()) {
+      const body = el.value;
+      el.value = '';
       fit();
+      if (await onSend(body, files)) uploads.clear();
+      else if (!el.value) {
+        el.value = body; // Give the text back when sending failed.
+        fit();
+      }
     }
-    busy.current = false;
+    busy.value = false;
   }
 
   return (
@@ -392,7 +404,10 @@ function Composer({ channel, label, focus, text, onSend, onCancel }: ComposerPro
       }}
     >
       {suggestions.list}
+      {uploads.view}
+      {main && <DropArea onAdd={uploads.add} />}
       {formatting.value && <FormatBar input={input} />}
+      {!editing && <AttachButton onAdd={uploads.add} />}
       <button
         type="button"
         class="icon-button"
@@ -414,6 +429,14 @@ function Composer({ channel, label, focus, text, onSend, onCancel }: ComposerPro
           fit();
           suggestions.update();
         }}
+        onPaste={(e) => {
+          const files = [...(e.clipboardData?.files ?? [])];
+          if (!files.length || editing) return;
+          // Text that is copied from office programs comes with a picture of it.
+          if (e.clipboardData!.types.includes('text/plain')) return;
+          e.preventDefault();
+          uploads.add(files);
+        }}
         onClick={suggestions.update}
         onKeyUp={(e) => /^(Arrow(Left|Right)|Home|End)$/.test(e.key) && suggestions.update()}
         onBlur={suggestions.close}
@@ -429,7 +452,7 @@ function Composer({ channel, label, focus, text, onSend, onCancel }: ComposerPro
           }
         }}
       />
-      <button class="icon-button" aria-label={text ? 'Save' : 'Send'}>
+      <button class="icon-button" aria-label={editing ? 'Save' : 'Send'} disabled={busy.value}>
         <Icon name="send" />
       </button>
     </form>

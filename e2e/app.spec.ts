@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { type Browser, type BrowserContext, chromium, expect, type Page, test } from '@playwright/test';
+import { type Browser, type BrowserContext, chromium, expect, type Locator, type Page, test } from '@playwright/test';
 
 const PASSWORD = 'correct horse battery';
 const unique = () => Math.random().toString(36).slice(2, 8);
@@ -1094,6 +1094,125 @@ test('mentions stand out, and every channel can be louder or quieter', async ({ 
   const data = { name: 'Everyone', password: PASSWORD, invite };
   expect((await ada.context.request.post('/api/register', { data })).status()).toBe(400);
   expect([...ada.errors, ...bob.errors, ...cem.errors]).toEqual([]);
+});
+
+/** A file with a picture in it. */
+const picture = async (page: Page, name: string, width: number, height: number) => {
+  const data = await page.evaluate(
+    ([w, h]) => {
+      const canvas = Object.assign(document.createElement('canvas'), { width: w, height: h });
+      const context = canvas.getContext('2d')!;
+      context.fillStyle = 'teal';
+      context.fillRect(0, 0, w!, h! / 2);
+      return canvas.toDataURL('image/png').split(',')[1]!;
+    },
+    [width, height],
+  );
+  return { name, mimeType: 'image/png', buffer: Buffer.from(data, 'base64') };
+};
+
+test('files can be sent, seen by who can see the message, and are deleted with it', async ({ browser }) => {
+  const { people, guild } = await newCrew(browser, 'ada', 'bob');
+  const [ada, bob] = people as [Person, Person];
+  const eve = await newUser(browser, 'eve');
+  const id = unique();
+  const attach = async (page: Page, files: Parameters<Locator['setInputFiles']>[0]) => {
+    const chooser = page.waitForEvent('filechooser');
+    await page.getByRole('button', { name: 'Attach files' }).first().click();
+    await (await chooser).setFiles(files as any);
+  };
+  const waiting = ada.page.getByRole('list', { name: 'Files to send' }).getByRole('listitem');
+
+  // Several at once, more than one piece long, without any text.
+  const large = Buffer.alloc(2_500_000, `${id} `);
+  await attach(ada.page, [
+    await picture(ada.page, 'wide.png', 1600, 400),
+    { name: `Ölçü ${id}.csv`, mimeType: 'text/csv', buffer: large },
+    { name: 'mistake.txt', mimeType: 'text/plain', buffer: Buffer.from('no') },
+  ]);
+  await expect(waiting).toHaveCount(3);
+  await ada.page.getByRole('button', { name: 'Remove mistake.txt' }).click();
+  await expect(waiting).toHaveCount(2);
+  if (process.env.SHOTS) await ada.page.screenshot({ path: `${process.env.SHOTS}/pending.png` });
+  await ada.page.getByRole('button', { name: 'Send' }).click();
+  await expect(waiting).toHaveCount(0);
+
+  const sent = bob.page.locator('article').last();
+  const image = sent.getByRole('button', { name: 'Open wide.png' }).getByRole('img');
+  await expect.poll(() => image.evaluate((i: HTMLImageElement) => i.naturalWidth)).toBe(1600);
+  const box = (await image.boundingBox())!;
+  expect(Math.round(box.width / box.height)).toBe(4);
+  const link = sent.getByRole('link', { name: `Ölçü ${id}.csv` });
+  const download = bob.page.waitForEvent('download');
+  await link.click();
+  expect((await download).suggestedFilename()).toBe(`Ölçü ${id}.csv`);
+  const path = `${(await link.getAttribute('href'))!.split('?')[0]}`;
+  expect((await (await bob.context.request.get(path)).body()).equals(large)).toBe(true);
+  const part = await bob.context.request.get(path, { headers: { Range: 'bytes=1048570-1048589' } });
+  expect(part.status()).toBe(206);
+  expect(part.headers()['content-range']).toBe('bytes 1048570-1048589/2500000');
+  expect((await part.body()).equals(large.subarray(1048570, 1048590))).toBe(true);
+  // Only pictures, video and sound are shown by the browser itself.
+  const headers = (await bob.context.request.get(path)).headers();
+  expect(headers['content-type']).toBe('application/octet-stream');
+  expect(headers['content-disposition']).toMatch(/^attachment/);
+  expect(headers['content-security-policy']).toContain('sandbox');
+
+  await sent.getByRole('button', { name: 'Open wide.png' }).click();
+  await expect(bob.page.getByRole('dialog', { name: 'wide.png' })).toBeVisible();
+  if (process.env.SHOTS) await bob.page.screenshot({ path: `${process.env.SHOTS}/viewer.png` });
+  await bob.page.getByRole('dialog', { name: 'wide.png' }).getByRole('button', { name: 'Close' }).click();
+  if (process.env.SHOTS) await bob.page.screenshot({ path: `${process.env.SHOTS}/files.png` });
+
+  // Pasting and dropping work too.
+  await ada.page.getByRole('textbox', { name: /^Message #/ }).fill(`two more ${id}`);
+  for (const event of ['paste', 'drop']) {
+    await ada.page.evaluate((event) => {
+      const data = new DataTransfer();
+      data.items.add(new File(['x'], `${event}.zip`, { type: 'application/zip' }));
+      const init = { bubbles: true, cancelable: true };
+      const input = document.querySelector('.composer textarea')!;
+      if (event === 'paste') input.dispatchEvent(new ClipboardEvent(event, { ...init, clipboardData: data }));
+      else input.dispatchEvent(new DragEvent(event, { ...init, dataTransfer: data }));
+    }, event);
+    await expect(ada.page.getByRole('button', { name: `Remove ${event}.zip` })).toBeVisible();
+  }
+  await ada.page.getByRole('button', { name: 'Send' }).click();
+  const second = message(bob.page, `two more ${id}`);
+  await expect(second.locator('.file a')).toHaveText(['paste.zip', 'drop.zip']);
+
+  // Nobody else can get at a file, or send it as their own.
+  expect((await eve.context.request.get(path)).status()).toBe(404);
+  const channels = await (await ada.context.request.get('/api/channels')).json();
+  const channel = channels.find((c: any) => c.guild_id === guild && c.kind === 'text').id;
+  const upload = await ada.context.request.post(`/api/channels/${channel}/files?name=own.txt`, {
+    headers: { 'Content-Type': 'text/plain' },
+    data: Buffer.from('own'),
+  });
+  expect(upload.status()).toBe(201);
+  const own = (await upload.json()).id;
+  expect((await bob.context.request.get(`/api/files/${own}`)).status()).toBe(404);
+  expect((await bob.context.request.delete(`/api/files/${own}`)).status()).toBe(204);
+  const send = (who: Person, files: string[]) =>
+    who.context.request.post(`/api/channels/${channel}/messages`, { data: { body: '', files } });
+  expect((await send(bob, [own])).status()).toBe(404);
+  expect((await send(ada, [own, own])).status()).toBe(404);
+  expect((await send(ada, [])).status()).toBe(400);
+  expect((await send(ada, [own])).status()).toBe(201);
+  expect((await send(ada, [own])).status()).toBe(404);
+  expect((await eve.context.request.post(`/api/channels/${channel}/files?name=x`, { data: 'x' })).status()).toBe(404);
+
+  // Deleting the message deletes its files.
+  await ada.page.locator('article').filter({ hasText: `Ölçü ${id}.csv` }).hover();
+  await ada.page
+    .locator('article')
+    .filter({ hasText: `Ölçü ${id}.csv` })
+    .getByRole('button', { name: 'More', exact: true })
+    .click();
+  await ada.page.locator('.menu-list').getByRole('button', { name: 'Delete' }).click();
+  await expect(link).toHaveCount(0);
+  expect((await bob.context.request.get(path)).status()).toBe(404);
+  expect([...ada.errors, ...bob.errors, ...eve.errors]).toEqual([]);
 });
 
 test('links show what is behind them, and authors can remove that', async ({ browser }) => {

@@ -60,6 +60,18 @@ export interface Preview {
   image: string | null;
 }
 
+export interface Attachment {
+  id: string;
+  name: string;
+  /** Such as `image/png`. */
+  kind: string;
+  /** In bytes. */
+  size: number;
+  /** Of pictures, if the browser that sent them could tell. */
+  width: number | null;
+  height: number | null;
+}
+
 export interface Message {
   id: string;
   channel_id: string;
@@ -75,6 +87,7 @@ export interface Message {
   reactions: Reaction[];
   pinned: boolean;
   previews: Preview[];
+  files: Attachment[];
   /** Who is mentioned by name. */
   mentions: User[];
   everyone: boolean;
@@ -112,7 +125,7 @@ export interface TrackInfo {
 }
 
 export type ServerMsg =
-  | { type: 'hello'; session: number; voice: VoiceRoom[] }
+  | { type: 'hello'; session: number; voice: VoiceRoom[]; max_upload: number }
   | { type: 'guild_joined'; guild: Guild; voice: VoiceRoom[] }
   | { type: 'guild_left'; guild_id: string }
   | { type: 'guild_changed'; guild: Guild }
@@ -177,6 +190,38 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
   return response.status === 204 ? (undefined as T) : response.json();
 }
 
+/** `fetch` cannot tell how far an upload is. */
+export function uploadFile(
+  channel: string,
+  file: File,
+  size: { width: number; height: number } | null,
+  signal: AbortSignal,
+  onProgress: (part: number) => void,
+): Promise<Attachment> {
+  const about = new URLSearchParams({ name: file.name });
+  if (size) {
+    about.set('width', String(size.width));
+    about.set('height', String(size.height));
+  }
+  return new Promise((resolve, reject) => {
+    const request = new XMLHttpRequest();
+    request.open('POST', `/api/channels/${channel}/files?${about}`);
+    request.responseType = 'json';
+    request.setRequestHeader('Content-Type', file.type || 'application/octet-stream');
+    request.upload.onprogress = (e) => onProgress(Math.min(0.99, e.loaded / e.total));
+    request.onload = () => {
+      if (request.status === 201) return resolve(request.response);
+      const problem = request.response?.error ?? `The server answered ${request.status}`;
+      reject(new ApiError(`${file.name}: ${problem}`, request.status));
+    };
+    request.onerror = () => reject(new ApiError(`${file.name} could not be uploaded`, 0));
+    request.onabort = () => reject(new ApiError('Cancelled', 0));
+    if (signal.aborted) return request.onabort!(new ProgressEvent('abort'));
+    signal.addEventListener('abort', () => request.abort());
+    request.send(file);
+  });
+}
+
 export const api = {
   me: () => call<User>('GET', '/me'),
   register: (name: string, password: string, invite: string) =>
@@ -238,8 +283,10 @@ export const api = {
   pin: (message: string, on: boolean) =>
     call<void>(on ? 'PUT' : 'DELETE', `/messages/${message}/pin`),
   replies: (root: string) => call<Message[]>('GET', `/messages/${root}/replies`),
-  post: (channel: string, body: string, parent?: string) =>
-    call<Message>('POST', `/channels/${channel}/messages`, { body, parent_id: parent }),
+  post: (channel: string, body: string, files: string[], parent?: string) =>
+    call<Message>('POST', `/channels/${channel}/messages`, { body, files, parent_id: parent }),
+  /** Deletes a file that was uploaded but not sent. */
+  discardFile: (id: string) => call<void>('DELETE', `/files/${id}`),
   edit: (message: string, body: string) => call<void>('PATCH', `/messages/${message}`, { body }),
   remove: (message: string) => call<void>('DELETE', `/messages/${message}`),
   removePreviews: (message: string) => call<void>('DELETE', `/messages/${message}/previews`),

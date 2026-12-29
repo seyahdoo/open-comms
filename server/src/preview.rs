@@ -415,7 +415,7 @@ pub async fn make(
     previews
 }
 
-fn rand_id() -> [u8; 12] {
+pub fn rand_id() -> [u8; 12] {
     let mut id = [0; 12];
     getrandom::fill(&mut id).expect("random numbers");
     id

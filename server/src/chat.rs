@@ -28,6 +28,7 @@ use crate::{
     direct,
     error::{Error, Result, is_duplicate},
     events::{ServerMsg, To},
+    files::{self, Attachment},
     guild::{self, Member},
     mention::{self, Mention},
     preview::{self, Preview},
@@ -141,6 +142,8 @@ struct MessageDoc {
     /// Of the links in it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     previews: Vec<Preview>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    files: Vec<Attachment>,
     /// Who is mentioned by name.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     mentions: Vec<Mention>,
@@ -193,6 +196,7 @@ pub struct Message {
     reactions: Vec<Reaction>,
     pinned: bool,
     previews: Vec<Preview>,
+    files: Vec<Attachment>,
     mentions: Vec<Member>,
     everyone: bool,
     reply_to: Option<String>,
@@ -246,6 +250,7 @@ impl From<MessageDoc> for Message {
             reactions: reactions(&m.reactions),
             pinned: m.pinned_at.is_some(),
             previews: m.previews,
+            files: m.files,
             mentions: m
                 .mentions
                 .into_iter()
@@ -775,6 +780,7 @@ pub async fn erase(db: &Database, id: ObjectId) -> mongodb::error::Result<()> {
     messages(db).delete_many(doc! { "channel_id": id }).await?;
     marks(db).delete_many(doc! { "channel_id": id }).await?;
     preview::forget_channel(db, id).await?;
+    files::forget_channel(db, id).await?;
     Ok(())
 }
 
@@ -944,6 +950,9 @@ pub async fn list_replies(
 pub struct NewMessage {
     body: String,
     parent_id: Option<String>,
+    /// Ids of files that were uploaded before.
+    #[serde(default)]
+    files: Vec<String>,
 }
 
 pub async fn post_message(
@@ -959,7 +968,7 @@ pub async fn post_message(
         ChannelKind::Text | ChannelKind::Group => {}
     }
     let (to, channel_id) = (channel.audience(), channel._id);
-    let body = valid_body(&input.body)?;
+    let body = valid_body(&input.body, !input.files.is_empty())?;
     let (mentions, everyone) = mentions_in(&app.db, &channel, body).await?;
 
     let mut message = MessageDoc {
@@ -977,12 +986,12 @@ pub async fn post_message(
         reactions: Document::new(),
         pinned_at: None,
         previews: Vec::new(),
+        files: Vec::new(),
         mentions,
         everyone,
         reply_to: None,
     };
 
-    let mut root_reply_count = None;
     if let Some(parent) = input.parent_id {
         let parent = messages(&app.db)
             .find_one(doc! {
@@ -998,6 +1007,11 @@ pub async fn post_message(
         message.root_id = Some(root_id);
         message.parent_id = Some(parent._id);
         message.reply_to = Some(parent.author_id);
+    }
+    message.files = files::attach(&app.db, user.id, channel_id, message._id, &input.files).await?;
+
+    let mut root_reply_count = None;
+    if let Some(root_id) = message.root_id {
         // Counting first makes the limit exact even when replies arrive together.
         let root = messages(&app.db)
             .find_one_and_update(
@@ -1005,8 +1019,11 @@ pub async fn post_message(
                 doc! { "$inc": { "reply_count": 1 } },
             )
             .return_document(ReturnDocument::After)
-            .await?
-            .ok_or(Error::Invalid("This thread is full"))?;
+            .await?;
+        let Some(root) = root else {
+            files::detach(&app.db, message._id).await?;
+            return Err(Error::Invalid("This thread is full"));
+        };
         root_reply_count = Some(root.reply_count);
     }
     messages(&app.db).insert_one(&message).await?;
@@ -1157,7 +1174,12 @@ async fn try_notify(
     } else {
         ""
     };
-    let body = shorten(message.body);
+    let body = if message.body.is_empty() {
+        let names: Vec<&str> = message.files.iter().map(|f| f.name.as_str()).collect();
+        shorten(names.join(", "))
+    } else {
+        shorten(message.body)
+    };
     for (to, action) in [
         (mentioned, " mentioned you"),
         (answered, " replied to you"),
@@ -1179,9 +1201,9 @@ async fn try_notify(
     Ok(())
 }
 
-fn valid_body(body: &str) -> Result<&str> {
+fn valid_body(body: &str, has_files: bool) -> Result<&str> {
     let body = body.trim();
-    if body.is_empty() {
+    if body.is_empty() && !has_files {
         return Err(Error::Invalid("Write something first"));
     }
     if body.chars().count() > MAX_BODY {
@@ -1201,16 +1223,17 @@ pub async fn edit_message(
     Path(id): Path<String>,
     Json(input): Json<Edit>,
 ) -> Result<StatusCode> {
-    let body = valid_body(&input.body)?;
     let id = parse_id(&id)?;
     let channel = channel_of(&app, &user, id).await?;
+    let before = messages(&app.db).find_one(doc! { "_id": id }).await?;
+    let has_files = before.as_ref().is_some_and(|m| !m.files.is_empty());
+    let body = valid_body(&input.body, has_files)?;
     // Only for how it looks. Nobody is notified of a change.
     let (mentions, everyone) = mentions_in(&app.db, &channel, body).await?;
     let mentions = bson::serialize_to_bson(&mentions).map_err(|e| Error::Internal(e.into()))?;
     let mut change = doc! {
         "$set": { "body": body, "edited": true, "mentions": mentions, "everyone": everyone },
     };
-    let before = messages(&app.db).find_one(doc! { "_id": id }).await?;
     let new_links = before.is_some_and(|m| preview::links(&m.body) != preview::links(body));
     if new_links {
         change.insert("$unset", doc! { "previews": "" });
@@ -1231,7 +1254,9 @@ pub async fn delete_message(
 ) -> Result<StatusCode> {
     let change = doc! {
         "$set": { "body": "", "reactions": {}, "deleted": true },
-        "$unset": { "pinned_at": "", "previews": "", "mentions": "", "everyone": "" },
+        "$unset": {
+            "pinned_at": "", "previews": "", "files": "", "mentions": "", "everyone": "",
+        },
     };
     let id = parse_id(&id)?;
     let channel = channel_of(&app, &user, id).await?;
@@ -1242,6 +1267,7 @@ pub async fn delete_message(
     let author = (!moderates).then_some(user.id);
     let message = change_message(&app, id, author, change).await?;
     preview::forget_message(&app.db, id).await?;
+    files::forget_message(&app.db, id).await?;
     let root_reply_count = match message.root_id {
         None => None,
         Some(root) => messages(&app.db)

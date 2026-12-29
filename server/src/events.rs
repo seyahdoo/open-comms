@@ -19,6 +19,8 @@ pub enum ServerMsg {
     Hello {
         session: u64,
         voice: Vec<VoiceRoom>,
+        /// Largest file that can be sent, in bytes.
+        max_upload: u64,
     },
     /// This user is now in a guild. Carries who is in its voice channels.
     GuildJoined {

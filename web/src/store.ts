@@ -133,6 +133,9 @@ export const threads = signal<ReadonlyMap<string, Message[]>>(new Map());
 export const rooms = signal<ReadonlyMap<string, Participant[]>>(new Map());
 export const speaking = signal<ReadonlySet<number>>(new Set());
 
+/** Largest file that can be sent, in bytes. */
+export const maxUpload = signal(0);
+
 export const toast = signal<string | null>(null);
 let toastTimer: number | undefined;
 
@@ -465,9 +468,14 @@ export function closeThread(root: string) {
   threads.value = next;
 }
 
-export async function post(channel: string, body: string, parent?: Message): Promise<boolean> {
+export async function post(
+  channel: string,
+  body: string,
+  files: string[],
+  parent?: Message,
+): Promise<boolean> {
   return attempt(async () => {
-    const message = await api.post(channel, body, parent?.id);
+    const message = await api.post(channel, body, files, parent?.id);
     const root = message.root_id;
     if (!root) return hasNewer.value ? showNewest() : addMessage(message);
     // Show a reply right away, together with the rest of its thread.
@@ -566,6 +574,7 @@ function onServerMessage(msg: ServerMsg) {
       batch(() => {
         rooms.value = new Map(msg.voice.map((r) => [r.channel_id, r.participants]));
         speaking.value = new Set();
+        maxUpload.value = msg.max_upload;
       });
       reportVisible();
       void resync();

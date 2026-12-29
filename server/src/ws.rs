@@ -73,6 +73,7 @@ async fn run(app: App, user: User, socket: WebSocket) {
     let hello = ServerMsg::Hello {
         session,
         voice: app.sfu.rooms(user.id, &guilds),
+        max_upload: app.max_upload,
     };
     if sink.send(Message::Text(encode(&hello))).await.is_err() {
         return;

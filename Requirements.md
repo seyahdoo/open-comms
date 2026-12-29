@@ -18,6 +18,7 @@
 - Channels can be private. Only the people in a private channel know that it exists, which is also true for the owner and admins of the guild.
 - Channels have a topic, set by the owner and admins, and pinned messages, which everyone can add.
 - Messages can mention people or everyone in a channel. Everyone chooses for each channel whether to be notified of every message, only of mentions and replies, or of nothing.
+- Messages can have files, which are stored in the database, so that there is one thing to back up. Pictures, videos and sound are shown in place.
 - Messages are formatted with a small part of Markdown. Links show their own address and get a preview, which the server makes.
 - Direct messages between two people and group chats of up to 10, outside of guilds, for people who have a guild in common.
 - No end-to-end encryption; rely on in-transit encryption (TLS/WSS, DTLS-SRTP for WebRTC) for MITM protection.

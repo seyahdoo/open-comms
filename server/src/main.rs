@@ -4,6 +4,7 @@ mod config;
 mod direct;
 mod error;
 mod events;
+mod files;
 mod guild;
 mod mention;
 mod preview;
@@ -36,6 +37,8 @@ pub struct App {
     pub sfu: SfuHandle,
     pub push: push::Push,
     pub previews: preview::Previews,
+    /// Largest file that can be attached to a message, in bytes.
+    pub max_upload: u64,
     /// Caps concurrent password hashing, which is deliberately slow and memory hungry.
     pub hashing: Arc<tokio::sync::Semaphore>,
     pub attempts: Arc<auth::Attempts>,
@@ -44,7 +47,7 @@ pub struct App {
 }
 
 const CSP: &str = "default-src 'self'; connect-src 'self' ws: wss:; media-src 'self' blob: mediastream:; \
-                   img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
+                   img-src 'self' data: blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -78,6 +81,7 @@ async fn main() -> anyhow::Result<()> {
     let original = guild::prepare(&db).await?;
     chat::prepare(&db, original).await?;
     preview::prepare(&db).await?;
+    files::prepare(&db).await?;
 
     let push = push::Push::new(&db).await?;
 
@@ -90,6 +94,7 @@ async fn main() -> anyhow::Result<()> {
         sfu,
         push,
         previews: preview::Previews::new()?,
+        max_upload: config.max_upload,
         hashing: Arc::new(tokio::sync::Semaphore::new(4)),
         attempts: Arc::default(),
         revoked: tokio::sync::broadcast::channel(64).0,
@@ -146,6 +151,8 @@ async fn main() -> anyhow::Result<()> {
         .route("/messages/{id}/pin", put(chat::pin).delete(chat::unpin))
         .route("/messages/{id}/previews", delete(chat::remove_previews))
         .route("/previews/{id}", get(preview::image))
+        .route("/channels/{id}/files", post(files::upload))
+        .route("/files/{id}", get(files::download).delete(files::discard))
         .route(
             "/messages/{id}/reactions/{emoji}",
             put(chat::add_reaction).delete(chat::remove_reaction),
@@ -167,7 +174,11 @@ async fn main() -> anyhow::Result<()> {
     let router = Router::new()
         .nest("/api", api)
         .fallback_service(web)
-        .layer(header_layer(header::CONTENT_SECURITY_POLICY, CSP))
+        // Files have a stricter one.
+        .layer(SetResponseHeaderLayer::if_not_present(
+            header::CONTENT_SECURITY_POLICY,
+            HeaderValue::from_static(CSP),
+        ))
         .layer(header_layer(header::X_CONTENT_TYPE_OPTIONS, "nosniff"))
         .layer(header_layer(header::REFERRER_POLICY, "no-referrer"));
 

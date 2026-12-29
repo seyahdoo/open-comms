@@ -3,6 +3,7 @@
 import type { Message } from './api';
 import { Avatar } from './app';
 import { plain } from './format';
+import { Icon } from './icons';
 import * as store from './store';
 
 interface Props {
@@ -42,6 +43,12 @@ export function FoundMessage({ message, onOpen }: { message: Message; onOpen: ()
           <small>{new Date(message.created_at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}</small>
         </span>
         <span class="body">{plain(message.body)}</span>
+        {message.files.map((f) => (
+          <span key={f.id} class="found-file">
+            <Icon name="file" />
+            <span class="name">{f.name}</span>
+          </span>
+        ))}
       </span>
     </button>
   );

@@ -16,6 +16,7 @@ pub enum Error {
     NotFound(&'static str),
     Conflict(&'static str),
     TooMany(&'static str),
+    TooLarge(&'static str),
     Internal(anyhow::Error),
 }
 
@@ -28,6 +29,7 @@ impl IntoResponse for Error {
             Error::NotFound(m) => (StatusCode::NOT_FOUND, m),
             Error::Conflict(m) => (StatusCode::CONFLICT, m),
             Error::TooMany(m) => (StatusCode::TOO_MANY_REQUESTS, m),
+            Error::TooLarge(m) => (StatusCode::PAYLOAD_TOO_LARGE, m),
             Error::Internal(e) => {
                 tracing::error!("{e:#}");
                 (

@@ -7,7 +7,7 @@ for what it is meant to do.
   members can see what is in a guild.
 - **Direct messages:** between two people or in a group of up to 10, outside of guilds.
 - **Text:** messages, replies to replies (folded away inside the message), emoji reactions, all live. With
-  formatting, and previews of the pages that messages link to.
+  formatting, files and pictures, and previews of the pages that messages link to.
 - **Voice:** relayed by the server, with screen, window and audio sharing.
 - **App:** can be installed on phones and computers, with notifications for new messages and, if wanted, for
   people joining a voice channel.
@@ -52,6 +52,16 @@ replies to you are counted on the channel and its guild. Editing a message notif
 
 The bell on top of a channel or conversation chooses what you are notified of there: every message, only
 mentions and replies to you, or nothing. With "Nothing" it does not show up as unread either.
+
+### Files
+
+A message can have up to 10 files, from the button next to the input, by pasting, or by dropping them on the
+page. Pictures, videos and sound show up in the message, everything else can be downloaded. Only people who
+can see the message can get its files, and they are deleted with it.
+
+Files are stored in the database, so whatever backs up the `mongo` volume covers them too. It grows by their
+size, so keep an eye on the free space. One file can have 50 MB, which `MAX_UPLOAD_MB` in `.env` changes. A
+proxy in front of the app may have a limit of its own.
 
 ### Guilds
 
@@ -204,6 +214,7 @@ docker compose -p open-comms-test down -v
 | `server/src/direct.rs` | Direct messages and group chats, which are channels without a guild |
 | `server/src/mention.rs` | Finds who a message mentions |
 | `server/src/preview.rs` | Previews of the pages that messages link to |
+| `server/src/files.rs` | Files in messages |
 | `server/src/push.rs` | Notifications for devices that do not have the app on screen |
 | `server/src/ws.rs` | The WebSocket that carries live updates and voice signalling |
 | `server/src/sfu.rs` | The voice and screen-share relay |
@@ -228,6 +239,7 @@ conflicting offers to untangle. All media uses a single UDP port.
 - Notifications stop when a login ends, which is after 30 days, until the person signs in again.
 - Earpiece or loudspeaker can be chosen during a call on iPhones with iOS 26 or later, and in Chrome on
   Android. The screen stays on at the ear, because web apps cannot turn it off.
+- Files are passed on as they are. Photos can contain the place where they were taken.
 - Voice can still cut out on phones while the app is in the background.
 - There is no TURN server, so voice fails on networks that block UDP.
 - After 10 wrong passwords a name is locked for 15 minutes. Someone could use that to keep another
