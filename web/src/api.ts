@@ -43,6 +43,17 @@ export interface Reaction {
   user_ids: string[];
 }
 
+/** Of a page that a message links to. */
+export interface Preview {
+  url: string;
+  site: string;
+  /** Empty when the link leads to a picture. */
+  title: string;
+  description: string;
+  /** Id of the picture. */
+  image: string | null;
+}
+
 export interface Message {
   id: string;
   channel_id: string;
@@ -57,6 +68,7 @@ export interface Message {
   reply_count: number;
   reactions: Reaction[];
   pinned: boolean;
+  previews: Preview[];
 }
 
 export interface Page {
@@ -212,6 +224,7 @@ export const api = {
     call<Message>('POST', `/channels/${channel}/messages`, { body, parent_id: parent }),
   edit: (message: string, body: string) => call<void>('PATCH', `/messages/${message}`, { body }),
   remove: (message: string) => call<void>('DELETE', `/messages/${message}`),
+  removePreviews: (message: string) => call<void>('DELETE', `/messages/${message}/previews`),
   react: (message: string, emoji: string, on: boolean) =>
     call<void>(on ? 'PUT' : 'DELETE', `/messages/${message}/reactions/${encodeURIComponent(emoji)}`),
 };

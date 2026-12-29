@@ -29,6 +29,7 @@ use crate::{
     error::{Error, Result, is_duplicate},
     events::{ServerMsg, To},
     guild::{self, Member},
+    preview::{self, Preview},
     push::{KEEP_MESSAGE, Notification, shorten},
     sfu::Command,
 };
@@ -122,6 +123,9 @@ struct MessageDoc {
     /// Since when it has been pinned to its channel.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pinned_at: Option<DateTime>,
+    /// Of the links in it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    previews: Vec<Preview>,
 }
 
 #[derive(Clone, Serialize)]
@@ -161,6 +165,7 @@ pub struct Message {
     reply_count: i64,
     reactions: Vec<Reaction>,
     pinned: bool,
+    previews: Vec<Preview>,
 }
 
 #[derive(Clone, Serialize)]
@@ -210,6 +215,7 @@ impl From<MessageDoc> for Message {
             reply_count: m.reply_count,
             reactions: reactions(&m.reactions),
             pinned: m.pinned_at.is_some(),
+            previews: m.previews,
         }
     }
 }
@@ -645,6 +651,7 @@ pub async fn erase(db: &Database, id: ObjectId) -> mongodb::error::Result<()> {
     channels(db).delete_one(doc! { "_id": id }).await?;
     messages(db).delete_many(doc! { "channel_id": id }).await?;
     marks(db).delete_many(doc! { "channel_id": id }).await?;
+    preview::forget_channel(db, id).await?;
     Ok(())
 }
 
@@ -787,11 +794,7 @@ async fn set_pinned(
         .return_document(ReturnDocument::After)
         .await?
         .ok_or(Error::NotFound("That message does not exist"))?;
-    let event = ServerMsg::MessageChanged {
-        message: message.into(),
-        root_reply_count: None,
-    };
-    app.bus.send(channel.audience(), &event);
+    show_message(app, channel.audience(), message);
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -849,6 +852,7 @@ pub async fn post_message(
         reply_count: 0,
         reactions: Document::new(),
         pinned_at: None,
+        previews: Vec::new(),
     };
 
     let mut root_reply_count = None;
@@ -886,6 +890,7 @@ pub async fn post_message(
         .await?;
     set_read(&app.db, user.id, channel_id, message._id).await?;
 
+    add_previews(&app, to.clone(), &message);
     // In the background, so that slow push services do not hold up the sender.
     tokio::spawn(notify(
         app.clone(),
@@ -902,6 +907,72 @@ pub async fn post_message(
     };
     app.bus.send(to, &event);
     Ok((StatusCode::CREATED, Json(message)))
+}
+
+/// Adds previews of the links in a message once they are there.
+fn add_previews(app: &App, to: To, message: &MessageDoc) {
+    let links = preview::links(&message.body);
+    if links.is_empty() {
+        return;
+    }
+    let (app, id, channel) = (app.clone(), message._id, message.channel_id);
+    let body = message.body.clone();
+    tokio::spawn(async move {
+        let previews = preview::make(&app, channel, id, &links).await;
+        if previews.is_empty() {
+            return;
+        }
+        if let Err(e) = store_previews(&app, to, id, body, previews).await {
+            tracing::warn!("cannot store previews: {e}");
+        }
+    });
+}
+
+async fn store_previews(
+    app: &App,
+    to: To,
+    id: ObjectId,
+    body: String,
+    previews: Vec<Preview>,
+) -> mongodb::error::Result<()> {
+    let previews = bson::serialize_to_bson(&previews)?;
+    // Unless it was changed or deleted in the meantime.
+    let changed = messages(&app.db)
+        .find_one_and_update(
+            doc! { "_id": id, "body": body },
+            doc! { "$set": { "previews": previews } },
+        )
+        .return_document(ReturnDocument::After)
+        .await?;
+    match changed {
+        Some(message) => show_message(app, to, message),
+        None => preview::forget_message(&app.db, id).await?,
+    }
+    Ok(())
+}
+
+/// Shows a change of a message to everyone who can see it.
+fn show_message(app: &App, to: To, message: MessageDoc) {
+    let event = ServerMsg::MessageChanged {
+        message: message.into(),
+        root_reply_count: None,
+    };
+    app.bus.send(to, &event);
+}
+
+/// Takes away the previews below a message.
+pub async fn remove_previews(
+    State(app): State<App>,
+    user: User,
+    Path(id): Path<String>,
+) -> Result<StatusCode> {
+    let id = parse_id(&id)?;
+    let channel = channel_of(&app, &user, id).await?;
+    let change = doc! { "$unset": { "previews": "" } };
+    let message = change_message(&app, id, Some(user.id), change).await?;
+    preview::forget_message(&app.db, id).await?;
+    show_message(&app, channel.audience(), message);
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn notify(
@@ -955,15 +1026,20 @@ pub async fn edit_message(
     Json(input): Json<Edit>,
 ) -> Result<StatusCode> {
     let body = valid_body(&input.body)?;
-    let change = doc! { "$set": { "body": body, "edited": true } };
+    let mut change = doc! { "$set": { "body": body, "edited": true } };
     let id = parse_id(&id)?;
     let channel = channel_of(&app, &user, id).await?;
+    let before = messages(&app.db).find_one(doc! { "_id": id }).await?;
+    let new_links = before.is_some_and(|m| preview::links(&m.body) != preview::links(body));
+    if new_links {
+        change.insert("$unset", doc! { "previews": "" });
+    }
     let message = change_message(&app, id, Some(user.id), change).await?;
-    let event = ServerMsg::MessageChanged {
-        message: message.into(),
-        root_reply_count: None,
-    };
-    app.bus.send(channel.audience(), &event);
+    if new_links {
+        preview::forget_message(&app.db, id).await?;
+        add_previews(&app, channel.audience(), &message);
+    }
+    show_message(&app, channel.audience(), message);
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -974,7 +1050,7 @@ pub async fn delete_message(
 ) -> Result<StatusCode> {
     let change = doc! {
         "$set": { "body": "", "reactions": {}, "deleted": true },
-        "$unset": { "pinned_at": "" },
+        "$unset": { "pinned_at": "", "previews": "" },
     };
     let id = parse_id(&id)?;
     let channel = channel_of(&app, &user, id).await?;
@@ -984,6 +1060,7 @@ pub async fn delete_message(
     };
     let author = (!moderates).then_some(user.id);
     let message = change_message(&app, id, author, change).await?;
+    preview::forget_message(&app.db, id).await?;
     let root_reply_count = match message.root_id {
         None => None,
         Some(root) => messages(&app.db)

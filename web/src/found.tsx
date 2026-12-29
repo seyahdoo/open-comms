@@ -2,6 +2,7 @@
 
 import type { Message } from './api';
 import { Avatar } from './app';
+import { plain } from './format';
 import * as store from './store';
 
 interface Props {
@@ -40,7 +41,7 @@ export function FoundMessage({ message, onOpen }: { message: Message; onOpen: ()
           <strong>{message.author_name}</strong>
           <small>{new Date(message.created_at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}</small>
         </span>
-        <span class="body">{message.body}</span>
+        <span class="body">{plain(message.body)}</span>
       </span>
     </button>
   );

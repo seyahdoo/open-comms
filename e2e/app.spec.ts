@@ -983,8 +983,73 @@ test('markup in messages is shown as text', async ({ browser }) => {
   const text = `<img src=x onerror=alert(1)> ${unique()}`;
   await say(page, text);
   await expect(page.getByText(text)).toBeVisible();
-  await expect(page.locator('.messages img')).toHaveCount(0);
+  await expect(message(page, text).locator('img')).toHaveCount(0);
   expect(errors).toEqual([]);
+});
+
+test('messages can be formatted, by hand or with buttons', async ({ browser }) => {
+  const { page, errors } = await newUser(browser, 'eve');
+  const id = unique();
+  const box = page.getByRole('textbox', { name: /^Message #/ });
+  const last = page.locator('article .body').last();
+
+  await box.fill(
+    `**loud ${id}** and _soft_ and ~~wrong~~, 2 * 3 * 4 in snake_case_name\n` +
+      `- see https://example.org/a_b_c\n- \`<b>**x**</b>\`\n> said before\n\`\`\`\nlet x = '**';\n\`\`\``,
+  );
+  await box.press('Enter');
+  await expect(last.locator('strong')).toHaveText([`loud ${id}`]);
+  await expect(last.locator('em')).toHaveText(['soft']);
+  await expect(last.locator('s')).toHaveText(['wrong']);
+  await expect(last).toContainText('2 * 3 * 4 in snake_case_name');
+  await expect(last.locator('li')).toHaveText(['see https://example.org/a_b_c', '<b>**x**</b>']);
+  await expect(last.locator('li a')).toHaveAttribute('href', 'https://example.org/a_b_c');
+  await expect(last.locator('blockquote')).toHaveText('said before');
+  await expect(last.locator('pre')).toHaveText("let x = '**';");
+  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/format.png` });
+
+  // The buttons mark what is selected, and unmark it again.
+  await page.getByRole('button', { name: 'Formatting' }).click();
+  const bar = page.getByRole('toolbar', { name: 'Formatting' });
+  await box.fill('one two');
+  await box.press('Shift+Control+ArrowLeft');
+  await bar.getByRole('button', { name: 'Bold' }).click();
+  await expect(box).toHaveValue('one **two**');
+  await bar.getByRole('button', { name: 'Bold' }).click();
+  await expect(box).toHaveValue('one two');
+  await box.press('Control+i');
+  await expect(box).toHaveValue('one _two_');
+  await bar.getByRole('button', { name: 'Quote' }).click();
+  await expect(box).toHaveValue('> one _two_');
+  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/format-bar.png` });
+  await box.press('Control+z');
+  await expect(box).toHaveValue('one _two_');
+  expect(errors).toEqual([]);
+});
+
+test('links show what is behind them, and authors can remove that', async ({ browser }) => {
+  const [ada, bob] = await Promise.all([newUser(browser, 'ada'), newUser(browser, 'bob')]);
+  const id = unique();
+  // Addresses inside the server's own network must not be looked up.
+  await say(ada.page, `> ${id}\nhttp://localhost:8080/ http://mongo/ https://example.com/`);
+  const preview = message(bob.page, id).locator('.preview');
+  await expect(preview).toHaveCount(1);
+  await expect(preview).toContainText('Example Domain');
+  await expect(preview.getByRole('link')).toHaveAttribute('href', 'https://example.com/');
+  if (process.env.SHOTS) await bob.page.screenshot({ path: `${process.env.SHOTS}/preview.png` });
+  await expect(preview.getByRole('button')).toHaveCount(0);
+
+  const own = message(ada.page, id);
+  await own.locator('.preview').getByRole('button', { name: 'Remove preview' }).click();
+  await expect(preview).toHaveCount(0);
+
+  // A new link gets a new preview, and goes with the message.
+  await act(ada.page, id, 'Edit');
+  const box = ada.page.getByRole('textbox', { name: 'Edit message' });
+  await box.fill(`> ${id}\nhttps://www.example.com/`);
+  await box.press('Enter');
+  await expect(preview.getByRole('link')).toHaveAttribute('href', 'https://www.example.com/');
+  expect([...ada.errors, ...bob.errors]).toEqual([]);
 });
 
 test('older messages load on demand, and unread channels are marked', async ({ browser }) => {

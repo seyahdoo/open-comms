@@ -3,8 +3,10 @@ import type { ComponentChildren } from 'preact';
 import { useEffect, useLayoutEffect, useMemo, useRef } from 'preact/hooks';
 import type { Channel, Message } from './api';
 import { Avatar } from './app';
+import { FormatBar, Formatted, formatKey } from './format';
 import { Icon } from './icons';
 import { Menu } from './menu';
+import { Previews } from './previews';
 import * as store from './store';
 
 const EMOJI = [...'👍👎😂😍😮😢😡🎉🔥👀🙏👏💯✅❌🚀🤔😎🥳💡☕🐛💜🤝'];
@@ -35,7 +37,13 @@ export function TextChannel({ channel }: { channel: Channel }) {
     }
   }, [messages.at(-1)?.id, messages[0]?.id]);
 
-  // Stay at the newest message when the on-screen keyboard shrinks the list.
+  // Stay at the newest message when something is added to it, such as a preview.
+  useLayoutEffect(() => {
+    const el = list.current!;
+    if (atBottom.current && !store.target.value) el.scrollTop = el.scrollHeight;
+  }, [store.messages.value]);
+
+  // The same when the on-screen keyboard shrinks the list.
   useEffect(() => {
     const el = list.current!;
     const observer = new ResizeObserver(() => {
@@ -231,8 +239,9 @@ function MessageRow({ message, children }: { message: Message; children?: Compon
               }}
             />
           ) : (
-            <p class="body">{linkify(message.body)}</p>
+            <Formatted body={message.body} />
           )}
+          {message.previews.length > 0 && <Previews message={message} />}
           <div class="message-actions">
             <button
               class="icon-button"
@@ -327,6 +336,7 @@ interface ComposerProps {
 function Composer({ label, focus, text, onSend, onCancel }: ComposerProps) {
   const input = useRef<HTMLTextAreaElement>(null);
   const busy = useRef(false);
+  const formatting = useSignal(false);
 
   // Before painting, so the input never shows up empty or half outside the list.
   useLayoutEffect(() => {
@@ -369,6 +379,18 @@ function Composer({ label, focus, text, onSend, onCancel }: ComposerProps) {
         void submit();
       }}
     >
+      {formatting.value && <FormatBar input={input} />}
+      <button
+        type="button"
+        class="icon-button"
+        aria-label="Formatting"
+        title="Formatting"
+        aria-expanded={formatting.value}
+        onPointerDown={(e) => e.preventDefault()}
+        onClick={() => (formatting.value = !formatting.value)}
+      >
+        <Icon name="format" />
+      </button>
       <textarea
         ref={input}
         rows={1}
@@ -378,6 +400,7 @@ function Composer({ label, focus, text, onSend, onCancel }: ComposerProps) {
         onInput={fit}
         onKeyDown={(e) => {
           if (e.key === 'Escape') onCancel?.();
+          if (formatKey(e)) return e.preventDefault();
           // On-screen keyboards have no Shift+Enter, so there Enter makes a new line.
           const touch = matchMedia('(pointer: coarse)').matches;
           if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && !touch) {
@@ -399,17 +422,4 @@ function dayOf(message: Message): string {
     month: 'long',
     day: 'numeric',
   });
-}
-
-/** Splitting on a captured group puts the links at the odd positions. */
-function linkify(body: string): ComponentChildren[] {
-  return body.split(/(https?:\/\/[^\s<>"]*[^\s<>".,:;!?)\]}'])/).map((part, i) =>
-    i % 2 ? (
-      <a key={i} href={part} target="_blank" rel="noopener noreferrer">
-        {part}
-      </a>
-    ) : (
-      part
-    ),
-  );
 }

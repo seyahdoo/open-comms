@@ -5,6 +5,7 @@ mod direct;
 mod error;
 mod events;
 mod guild;
+mod preview;
 mod push;
 mod sfu;
 mod ws;
@@ -33,6 +34,7 @@ pub struct App {
     pub bus: Bus,
     pub sfu: SfuHandle,
     pub push: push::Push,
+    pub previews: preview::Previews,
     /// Caps concurrent password hashing, which is deliberately slow and memory hungry.
     pub hashing: Arc<tokio::sync::Semaphore>,
     pub attempts: Arc<auth::Attempts>,
@@ -74,6 +76,7 @@ async fn main() -> anyhow::Result<()> {
     auth::prepare(&db).await?;
     let original = guild::prepare(&db).await?;
     chat::prepare(&db, original).await?;
+    preview::prepare(&db).await?;
 
     let push = push::Push::new(&db).await?;
 
@@ -85,6 +88,7 @@ async fn main() -> anyhow::Result<()> {
         bus,
         sfu,
         push,
+        previews: preview::Previews::new()?,
         hashing: Arc::new(tokio::sync::Semaphore::new(4)),
         attempts: Arc::default(),
         revoked: tokio::sync::broadcast::channel(64).0,
@@ -138,6 +142,8 @@ async fn main() -> anyhow::Result<()> {
         )
         .route("/messages/{id}/replies", get(chat::list_replies))
         .route("/messages/{id}/pin", put(chat::pin).delete(chat::unpin))
+        .route("/messages/{id}/previews", delete(chat::remove_previews))
+        .route("/previews/{id}", get(preview::image))
         .route(
             "/messages/{id}/reactions/{emoji}",
             put(chat::add_reaction).delete(chat::remove_reaction),

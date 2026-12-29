@@ -2,7 +2,7 @@
 
 import { useSignal } from '@preact/signals';
 import type { ComponentChildren } from 'preact';
-import { useEffect, useRef } from 'preact/hooks';
+import { useLayoutEffect, useRef } from 'preact/hooks';
 import { Icon } from './icons';
 
 interface MenuProps {
@@ -17,7 +17,8 @@ export function Menu({ label, icon, children }: MenuProps) {
   const root = useRef<HTMLDivElement>(null);
   const list = useRef<HTMLDivElement>(null);
 
-  useEffect(() => {
+  // Right away, so that even a quick Escape closes it.
+  useLayoutEffect(() => {
     if (!open.value) return;
     list.current?.scrollIntoView({ block: 'nearest' });
     const onPointerDown = (e: PointerEvent) => {

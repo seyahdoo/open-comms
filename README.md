@@ -6,7 +6,8 @@ for what it is meant to do.
 - **Guilds:** groups with their own channels and members, like Slack workspaces and Discord servers. Only
   members can see what is in a guild.
 - **Direct messages:** between two people or in a group of up to 10, outside of guilds.
-- **Text:** messages, replies to replies (folded away inside the message), emoji reactions, all live.
+- **Text:** messages, replies to replies (folded away inside the message), emoji reactions, all live. With
+  formatting, and previews of the pages that messages link to.
 - **Voice:** relayed by the server, with screen, window and audio sharing.
 - **App:** can be installed on phones and computers, with notifications for new messages and, if wanted, for
   people joining a voice channel.
@@ -29,6 +30,20 @@ the address you have the app open at, so make it at an address that the other pe
 
 `docker compose stop` stops it, and `docker compose down` removes the containers. Both keep the data.
 `docker compose down -v` also deletes the data.
+
+### Formatting
+
+| Write | To get |
+| --- | --- |
+| `**bold**`, `*italic*` or `_italic_`, `~~strikethrough~~` | what they say; Ctrl+B and Ctrl+I work too |
+| `` `code` `` | code, in which nothing else counts as formatting |
+| ```` ``` ```` on the lines before and after | several lines of code |
+| `> ` at the start of a line | a quote |
+| `- ` or `1. ` at the start of a line | a list |
+
+The first three links in a message get a preview. The server loads the pages for that, so readers do not
+reveal themselves to other sites, but those sites do see a request from the server. It only asks public
+IPv4 addresses, never machines in its own network. The author can remove the previews of a message.
 
 ### Guilds
 
@@ -179,6 +194,7 @@ docker compose -p open-comms-test down -v
 | `server/src/guild.rs` | Guilds and who is in them |
 | `server/src/chat.rs` | Channels, messages, replies, reactions |
 | `server/src/direct.rs` | Direct messages and group chats, which are channels without a guild |
+| `server/src/preview.rs` | Previews of the pages that messages link to |
 | `server/src/push.rs` | Notifications for devices that do not have the app on screen |
 | `server/src/ws.rs` | The WebSocket that carries live updates and voice signalling |
 | `server/src/sfu.rs` | The voice and screen-share relay |

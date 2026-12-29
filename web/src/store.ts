@@ -432,6 +432,10 @@ export async function remove(message: Message) {
   await attempt(() => api.remove(message.id));
 }
 
+export async function removePreviews(message: Message) {
+  await attempt(() => api.removePreviews(message.id));
+}
+
 export async function togglePin(message: Message) {
   await attempt(() => api.pin(message.id, !message.pinned));
 }

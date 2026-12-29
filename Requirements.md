@@ -17,6 +17,7 @@
 - Every guild has one owner, who can appoint admins and hand the guild over. The owner and admins manage channels, invites and members, and can delete everyone's messages; they can let all members invite. Everything else is open to all members.
 - Channels can be private. Only the people in a private channel know that it exists, which is also true for the owner and admins of the guild.
 - Channels have a topic, set by the owner and admins, and pinned messages, which everyone can add.
+- Messages are formatted with a small part of Markdown. Links show their own address and get a preview, which the server makes.
 - Direct messages between two people and group chats of up to 10, outside of guilds, for people who have a guild in common.
 - No end-to-end encryption; rely on in-transit encryption (TLS/WSS, DTLS-SRTP for WebRTC) for MITM protection.
 - Media uses WebRTC with server-side relay/SFU behavior.
