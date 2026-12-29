@@ -13,7 +13,7 @@
 //! A single task owns all state, which keeps this file free of locks.
 
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     net::SocketAddr,
     sync::{Arc, RwLock},
     time::{Duration, Instant},
@@ -80,6 +80,11 @@ pub enum Command {
     LeaveGuild {
         session: Session,
         guild_id: ObjectId,
+    },
+    /// Only these people may be in calls of this guild. All others leave.
+    Restrict {
+        guild_id: ObjectId,
+        allowed: HashSet<ObjectId>,
     },
     /// Other people can see a private channel now. Those who no longer can leave the call.
     SetAudience {
@@ -577,6 +582,18 @@ impl Sfu {
                     .map(|(&session, _)| session)
                     .collect();
                 for session in present {
+                    self.leave(session);
+                }
+            }
+            Command::Restrict { guild_id, allowed } => {
+                let peers = self.peers.iter();
+                let out: Vec<Session> = peers
+                    .filter(|(_, peer)| {
+                        peer.guild_id == Some(guild_id) && !allowed.contains(&peer.user.id)
+                    })
+                    .map(|(&session, _)| session)
+                    .collect();
+                for session in out {
                     self.leave(session);
                 }
             }

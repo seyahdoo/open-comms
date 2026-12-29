@@ -11,8 +11,28 @@ export interface Guild {
   owner_id: string | null;
   /** May still list the owner, whose own role counts. */
   admin_ids: string[];
-  /** Whether ordinary members can invite others too. */
-  members_invite: boolean;
+  /** What every member may do. The owner and admins may do everything. */
+  everyone: Permission[];
+  groups: Group[];
+}
+
+export type Permission =
+  | 'write'
+  | 'voice'
+  | 'pin'
+  | 'mention_everyone'
+  | 'invite'
+  | 'delete_messages'
+  | 'manage_channels'
+  | 'remove_people'
+  | 'manage_guild';
+
+/** Some of the people in a guild, and what they may do on top of what everyone may. */
+export interface Group {
+  id: string;
+  name: string;
+  permissions: Permission[];
+  member_ids: string[];
 }
 
 export type Role = 'member' | 'admin' | 'owner';
@@ -275,8 +295,19 @@ export const api = {
   guilds: () => call<Guild[]>('GET', '/guilds'),
   createGuild: (name: string) => call<Guild>('POST', '/guilds', { name }),
   joinGuild: (invite: string) => call<Guild>('POST', '/guilds/join', { invite }),
-  updateGuild: (guild: string, change: { name?: string; members_invite?: boolean }) =>
+  updateGuild: (guild: string, change: { name?: string; everyone?: Permission[] }) =>
     call<void>('PATCH', `/guilds/${guild}`, change),
+  createGroup: (guild: string, name: string) =>
+    call<{ id: string }>('POST', `/guilds/${guild}/groups`, { name }),
+  updateGroup: (
+    guild: string,
+    group: string,
+    change: { name?: string; permissions?: Permission[] },
+  ) => call<void>('PATCH', `/guilds/${guild}/groups/${group}`, change),
+  deleteGroup: (guild: string, group: string) =>
+    call<void>('DELETE', `/guilds/${guild}/groups/${group}`),
+  setInGroup: (guild: string, group: string, member: string, on: boolean) =>
+    call<void>(on ? 'PUT' : 'DELETE', `/guilds/${guild}/groups/${group}/members/${member}`),
   leaveGuild: (guild: string) => call<void>('DELETE', `/guilds/${guild}/members/me`),
   guildMembers: (guild: string) => call<User[]>('GET', `/guilds/${guild}/members`),
   /** Everyone who can see a channel. */

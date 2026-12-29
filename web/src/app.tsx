@@ -198,7 +198,7 @@ function Sidebar() {
         <VoiceBar />
         <div class="account">
           <Account />
-          {guild && (guild.members_invite || store.managing.value) && <Invite key={guild.id} guild={guild} />}
+          {guild && store.allows(guild, store.me.value?.id, 'invite') && <Invite key={guild.id} guild={guild} />}
           <button class="link" onClick={store.signOut}>
             Sign out
           </button>
@@ -360,6 +360,8 @@ function Account() {
 function ChannelList(props: { guild: string; kind: 'text' | 'voice'; title: string }) {
   const { guild, kind, title } = props;
   const adding = useSignal(false);
+  const home = store.guild.value;
+  const manages = !!home && store.allows(home, store.me.value?.id, 'manage_channels');
 
   async function add(e: SubmitEvent) {
     e.preventDefault();
@@ -374,7 +376,7 @@ function ChannelList(props: { guild: string; kind: 'text' | 'voice'; title: stri
     <section>
       <h2>
         {title}
-        {store.managing.value && (
+        {manages && (
           <button
             class="icon-button"
             aria-label={`Add ${kind} channel`}
@@ -385,7 +387,7 @@ function ChannelList(props: { guild: string; kind: 'text' | 'voice'; title: stri
           </button>
         )}
       </h2>
-      {adding.value && (
+      {manages && adding.value && (
         <form class="add-channel" onSubmit={add}>
           <input
             name="name"

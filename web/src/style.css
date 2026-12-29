@@ -430,6 +430,78 @@ dialog h2 {
   padding-left: 38px;
 }
 
+.group-names {
+  max-width: 45%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.groups {
+  display: grid;
+  gap: 8px;
+}
+
+.groups h3 {
+  margin: 0;
+  font-size: 13px;
+}
+
+.group-button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 6px 4px;
+  text-align: left;
+}
+
+.group-button .name {
+  flex: 1;
+}
+
+.group-details {
+  display: grid;
+  justify-items: start;
+  gap: 10px;
+  padding: 4px 0 14px 12px;
+  border-left: 2px solid var(--line);
+}
+
+.group-details .choices {
+  width: 100%;
+  max-height: 200px;
+}
+
+.permissions {
+  display: grid;
+  gap: 8px;
+  padding: 4px;
+}
+
+.permissions .choice {
+  display: grid;
+  font-weight: 400;
+}
+
+.inline-form {
+  display: flex;
+  gap: 8px;
+  width: 100%;
+}
+
+.inline-form input {
+  flex: 1;
+  width: 0;
+}
+
+.read-only {
+  margin: 0 16px;
+  padding: 12px;
+  color: var(--dim);
+  text-align: center;
+}
+
 .guild-settings {
   gap: 20px;
 }

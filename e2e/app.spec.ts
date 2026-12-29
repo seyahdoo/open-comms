@@ -405,7 +405,7 @@ test('a guild has its own channels, and people join it by invite', async ({ brow
 
   await ada.page.getByRole('button', { name: `Guild: ${name}` }).click();
   const settings = ada.page.getByRole('dialog', { name: 'Guild' });
-  await expect(settings.getByRole('listitem')).toHaveText([ada.name, bob.name, cem.name].map((n) => new RegExp(n)));
+  await expect(settings.locator('.members > li')).toHaveText([ada.name, bob.name, cem.name].map((n) => new RegExp(n)));
   if (process.env.SHOTS) await ada.page.screenshot({ path: `${process.env.SHOTS}/guild-settings.png` });
   await settings.getByLabel('Guild name').fill(renamed);
   await settings.getByRole('button', { name: 'Rename' }).click();
@@ -555,7 +555,8 @@ test('the owner and admins manage a guild, others cannot', async ({ browser }) =
     request.get(`${base}/invites`),
     request.delete(`${base}/invites`),
     request.patch(base, { data: { name: 'x' } }),
-    request.patch(base, { data: { members_invite: true } }),
+    request.patch(base, { data: { everyone: ['invite'] } }),
+    request.post(`${base}/groups`, { data: { name: 'x', permissions: ['manage_guild'] } }),
     request.post('/api/channels', { data: { guild_id: guild, name: 'x', kind: 'text' } }),
     request.patch(`/api/channels/${text}`, { data: { name: 'x' } }),
     request.delete(`/api/channels/${text}`),
@@ -573,23 +574,24 @@ test('the owner and admins manage a guild, others cannot', async ({ browser }) =
   await expect(bob.page.getByRole('button', { name: 'Channel settings' })).toHaveCount(0);
   await bob.page.getByRole('button', { name: `Guild: ${name}` }).click();
   const bobs = bob.page.getByRole('dialog', { name: 'Guild' });
-  await expect(bobs.getByRole('listitem')).toHaveCount(3);
+  await expect(bobs.locator('.members > li')).toHaveCount(3);
   await expect(bobs.getByRole('button', { name: /Manage|Rename/ })).toHaveCount(0);
   await bobs.getByRole('button', { name: 'Close' }).click();
 
   // What the owner allows shows up right away.
   await ada.page.getByRole('button', { name: `Guild: ${name}` }).click();
   const settings = ada.page.getByRole('dialog', { name: 'Guild' });
-  await settings.getByLabel('All members can invite people').check();
+  await settings.getByRole('button', { name: 'Group: Everyone' }).click();
+  await settings.getByLabel('Invite people').check();
   await expect(invite).toBeVisible();
   const fromCem = await inviteTo(cem.context, guild);
-  await settings.getByLabel('All members can invite people').uncheck();
+  await settings.getByLabel('Invite people').uncheck();
   await expect(invite).toHaveCount(0);
   expect((await cem.context.request.post(`${base}/invites`)).status()).toBe(403);
   await settings.getByRole('button', { name: `Manage ${bob.name}` }).click();
   if (process.env.SHOTS) await ada.page.screenshot({ path: `${process.env.SHOTS}/roles.png` });
   await settings.getByRole('button', { name: 'Make admin' }).click();
-  await expect(settings.getByRole('listitem').filter({ hasText: bob.name })).toContainText('Admin');
+  await expect(settings.locator('.members > li').filter({ hasText: bob.name })).toContainText('Admin');
   await expect(add).toBeVisible();
   await expect(invite).toBeVisible();
 
@@ -646,7 +648,7 @@ test('the owner and admins manage a guild, others cannot', async ({ browser }) =
   await bobs.getByRole('button', { name: `Manage ${cem.name}` }).click();
   await expect(bobs.getByRole('button', { name: 'Make admin' })).toHaveCount(0);
   await bobs.getByRole('button', { name: 'Remove from guild' }).click();
-  await expect(bobs.getByRole('listitem')).toHaveCount(2);
+  await expect(bobs.locator('.members > li')).toHaveCount(2);
   await expect(cem.page.getByRole('alert')).toHaveText(`You are no longer in ${name}`);
   await expect(cem.page.getByRole('button', { name, exact: true })).toHaveCount(0);
   const join = (code: string) =>
@@ -665,7 +667,7 @@ test('the owner and admins manage a guild, others cannot', async ({ browser }) =
   // The owner has to hand the guild over before leaving, and can do so only once.
   expect((await ada.context.request.delete(`${base}/members/me`)).status()).toBe(400);
   await settings.getByRole('button', { name: 'Make owner' }).click();
-  await expect(bobs.getByRole('listitem').filter({ hasText: bob.name })).toContainText('Owner');
+  await expect(bobs.locator('.members > li').filter({ hasText: bob.name })).toContainText('Owner');
   expect((await role(ada, bob, 'admin')).status()).toBe(403);
   expect((await kick(ada, bob)).status()).toBe(403);
   expect((await ada.context.request.delete(`${base}/members/me`)).status()).toBe(204);
@@ -923,6 +925,133 @@ test('only the people in a private channel know of it', async ({ browser }) => {
   expect(heard.join()).toContain('hello');
   for (const secret of [text, voice, `party ${id}`, den]) expect(heard.join()).not.toContain(secret);
   expect([...ada.errors, ...bob.errors, ...eve.errors]).toEqual([]);
+});
+
+test('groups give their members more, and everyone can be given less', async ({ browser }) => {
+  const { people, guild } = await newCrew(browser, 'ada', 'bob', 'cem');
+  const [ada, bob, cem] = people as [Person, Person, Person];
+  const [adaId, bobId, cemId] = [await idOf(ada), await idOf(bob), await idOf(cem)];
+  const id = unique();
+  const base = `/api/guilds/${guild}`;
+  const { request } = bob.context;
+  const owner = ada.context.request;
+  const all = await (await owner.get('/api/channels')).json();
+  const text = all.find((c: any) => c.guild_id === guild && c.kind === 'text').id;
+
+  // Ada makes a group and puts Bob in it. What it allows shows up for him right away.
+  await ada.page.getByRole('button', { name: /^Guild: / }).click();
+  const settings = ada.page.getByRole('dialog', { name: 'Guild' });
+  await settings.getByLabel('New group').fill('Helpers');
+  await settings.getByRole('button', { name: 'Add group' }).click();
+  await settings.getByLabel('Add, change and delete channels').check();
+  await settings.getByLabel('Delete other people’s messages').check();
+  await settings.getByLabel('Remove members').check();
+  const add = bob.page.getByRole('button', { name: 'Add text channel' });
+  await expect(add).toHaveCount(0);
+  await settings.getByRole('group', { name: 'Members of Helpers' }).getByLabel(bob.name).check();
+  await expect(add).toBeVisible();
+  await expect(settings.locator('.members > li').filter({ hasText: bob.name })).toContainText('Helpers');
+  if (process.env.SHOTS) await ada.page.screenshot({ path: `${process.env.SHOTS}/groups.png` });
+  await expect(cem.page.getByRole('button', { name: 'Add text channel' })).toHaveCount(0);
+
+  await add.click();
+  await bob.page.getByRole('textbox', { name: 'Channel name' }).fill(`desk-${id}`);
+  await bob.page.getByRole('button', { name: 'Add', exact: true }).click();
+  await expect(bob.page.getByRole('heading', { name: `desk-${id}` })).toBeVisible();
+  const post = (who: Person, body: string, files?: string[]) =>
+    who.context.request.post(`/api/channels/${text}/messages`, { data: { body, files } });
+  const rude = (await (await post(cem, `rude ${id}`)).json()).id;
+  expect((await request.delete(`/api/messages/${rude}`)).status()).toBe(204);
+
+  // Nobody can give themselves more, or remove those above them.
+  const [group] = (await (await request.get('/api/guilds')).json()).find((g: any) => g.id === guild).groups;
+  const groups = `${base}/groups`;
+  for (const attempt of [
+    request.post(groups, { data: { name: 'x' } }),
+    request.patch(`${groups}/${group.id}`, { data: { permissions: ['invite'] } }),
+    request.delete(`${groups}/${group.id}`),
+    request.put(`${groups}/${group.id}/members/${cemId}`),
+    request.delete(`${groups}/${group.id}/members/${bobId}`),
+    request.patch(base, { data: { everyone: ['invite'] } }),
+    request.patch(base, { data: { name: 'x' } }),
+    request.post(`${base}/invites`),
+    request.get(`${base}/invites`),
+    request.put(`${base}/members/${bobId}/role`, { data: { role: 'admin' } }),
+    request.delete(`${base}/members/${adaId}`),
+  ]) {
+    expect((await attempt).status()).toBe(403);
+  }
+  const helper = `${groups}/${group.id}/members`;
+  expect((await owner.put(`${helper}/${cemId}`)).status()).toBe(204);
+  expect((await request.delete(`${base}/members/${cemId}`)).status()).toBe(403);
+  expect((await owner.delete(`${helper}/${cemId}`)).status()).toBe(204);
+
+  // Names are unique, and what does not exist is said to be missing.
+  expect((await owner.post(groups, { data: { name: ' helpers ' } })).status()).toBe(409);
+  expect((await owner.post(groups, { data: { name: 'Everyone' } })).status()).toBe(409);
+  const second = (await (await owner.post(groups, { data: { name: 'Guests' } })).json()).id;
+  expect((await owner.patch(`${groups}/${second}`, { data: { name: 'HELPERS' } })).status()).toBe(409);
+  expect((await owner.patch(`${groups}/${second}`, { data: { name: 'GUESTS' } })).status()).toBe(204);
+  expect((await owner.put(`${groups}/${second}/members/${await idOf({ context: inviter! })}`)).status()).toBe(404);
+  expect((await owner.delete(`${groups}/${second}`)).status()).toBe(204);
+  expect((await owner.put(`${groups}/${second}/members/${bobId}`)).status()).toBe(404);
+
+  // Without the permission to write, everything that writes is gone. Groups can give it back.
+  await settings.getByRole('button', { name: 'Group: Helpers' }).click();
+  await settings.getByRole('button', { name: 'Group: Everyone' }).click();
+  const mine = (await (await post(cem, `mine ${id}`)).json()).id;
+  await expect(cem.page.getByText(`mine ${id}`)).toBeVisible();
+  const everyone = await post(cem, 'hi @everyone');
+  expect((await everyone.json()).everyone).toBe(true);
+  await settings.getByLabel('Mention everyone').uncheck();
+  await settings.getByLabel('Pin messages').uncheck();
+  await expect
+    .poll(async () => (await (await post(cem, 'hi @everyone')).json()).everyone)
+    .toBe(false);
+  await openMenu(cem.page, `mine ${id}`);
+  await expect(cem.page.locator('.menu-list').getByRole('button')).toHaveText(['Edit', 'Save for later', 'Remind me', 'Delete']);
+  await cem.page.keyboard.press('Escape');
+  await settings.getByLabel('Write messages').uncheck();
+  await expect(cem.page.getByText('You can read here, but not write.')).toBeVisible();
+  await expect(cem.page.getByRole('textbox', { name: /^Message/ })).toHaveCount(0);
+  await expect(cem.page.getByRole('button', { name: 'Reply' })).toHaveCount(0);
+  if (process.env.SHOTS) await cem.page.screenshot({ path: `${process.env.SHOTS}/read-only.png` });
+  const asCem = cem.context.request;
+  for (const attempt of [
+    post(cem, 'x'),
+    asCem.patch(`/api/messages/${mine}`, { data: { body: 'x' } }),
+    asCem.put(`/api/messages/${mine}/pin`),
+    asCem.post(`/api/channels/${text}/files?name=a.txt`, { data: 'x' }),
+    asCem.post(`/api/channels/${text}/scheduled`, { data: { body: 'x', send_at: Date.now() + 60_000 } }),
+  ]) {
+    expect((await attempt).status()).toBe(403);
+  }
+  expect((await post(bob, 'x')).status()).toBe(403);
+  await owner.patch(`${groups}/${group.id}`, { data: { permissions: ['write'] } });
+  expect((await post(bob, 'back')).status()).toBe(201);
+  await expect(add).toHaveCount(0);
+
+  // Whoever may no longer be in calls leaves the one they are in, and cannot come back.
+  await joinVoice(cem.page);
+  await joinVoice(bob.page);
+  await expect(bob.page.locator('.people li')).toHaveCount(2);
+  await owner.patch(`${groups}/${group.id}`, { data: { permissions: ['voice'] } });
+  await settings.getByLabel('Join calls').uncheck();
+  await expect(cem.page.locator('.voice-status')).toHaveCount(0);
+  await expect(bob.page.locator('.people li')).toHaveText([new RegExp(bob.name)]);
+  await expect(cem.page.getByRole('button', { name: 'Join voice' })).toHaveCount(0);
+  await expect(cem.page.getByText('You are not allowed to join calls in this guild.')).toBeVisible();
+  expect((await owner.delete(`${helper}/${bobId}`)).status()).toBe(204);
+  await expect(bob.page.locator('.voice-status')).toHaveCount(0);
+
+  // Nobody comes back into the groups they were in.
+  await owner.put(`${helper}/${bobId}`);
+  expect((await request.delete(`${base}/members/me`)).status()).toBe(204);
+  const invite = await inviteTo(ada.context, guild);
+  const back = await (await request.post('/api/guilds/join', { data: { invite } })).json();
+  expect(back.groups[0].member_ids).toEqual([]);
+  expect(back.everyone).toEqual([]);
+  expect([...ada.errors, ...bob.errors, ...cem.errors]).toEqual([]);
 });
 
 test('topics and pinned messages are there for everyone, and lead back in time', async ({ browser }) => {

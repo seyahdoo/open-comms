@@ -3,17 +3,18 @@
 //! Which guilds a person is in is stored with their account. People who are not in a guild
 //! cannot find out what is in it, or that it exists.
 //!
-//! Every guild has one owner, who appoints admins. Both manage its channels, invites and
-//! members. Everything else is open to all members.
+//! Every guild has one owner, who appoints admins. Both can do everything in it. What the others
+//! can do is the sum of what everyone may and what the groups they are in may, see
+//! `Permission`. Only the owner and admins change groups, so nobody can give themselves more.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use axum::{
     Json,
     extract::{Path, State},
     http::StatusCode,
 };
-use bson::{DateTime, Document, doc, oid::ObjectId};
+use bson::{Bson, DateTime, Document, doc, oid::ObjectId};
 use futures_util::TryStreamExt;
 use mongodb::{Collection, Database, IndexModel, options::ReturnDocument};
 use serde::{Deserialize, Serialize};
@@ -24,8 +25,69 @@ use crate::{
     chat,
     error::{Error, Result},
     events::{Event, ServerMsg, To},
+    mention::EVERYONE,
     profile,
+    sfu::Command,
 };
+
+const MAX_GROUPS: i32 = 25;
+
+/// Something that people can be allowed to do in a guild.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Permission {
+    /// Write and change messages, with files.
+    Write,
+    /// Be in calls.
+    Voice,
+    /// Pin and unpin messages.
+    Pin,
+    /// Notify all who can see a channel with `@everyone`.
+    MentionEveryone,
+    Invite,
+    /// Delete what others wrote.
+    DeleteMessages,
+    /// Add, change and delete channels.
+    ManageChannels,
+    /// Remove those who may not do so themselves.
+    RemovePeople,
+    /// Rename the guild and cancel open invites.
+    ManageGuild,
+}
+
+type Permissions = BTreeSet<Permission>;
+
+impl Permission {
+    /// What everyone can do in a new guild, and could do before there were permissions.
+    fn usual() -> Permissions {
+        [Self::Write, Self::Voice, Self::Pin, Self::MentionEveryone].into()
+    }
+
+    fn refusal(self) -> Error {
+        Error::Forbidden(match self {
+            Self::Write => "You are not allowed to write in this guild",
+            Self::Voice => "You are not allowed to join calls in this guild",
+            Self::Pin => "You are not allowed to pin messages in this guild",
+            Self::MentionEveryone => "You are not allowed to mention everyone in this guild",
+            Self::Invite => "You are not allowed to invite people to this guild",
+            Self::DeleteMessages => "You can only delete your own messages",
+            Self::ManageChannels => "You are not allowed to manage the channels of this guild",
+            Self::RemovePeople => "You are not allowed to remove people from this guild",
+            Self::ManageGuild => "You are not allowed to change this guild",
+        })
+    }
+}
+
+/// Some of the people in a guild, and what they may do on top of what everyone may.
+#[derive(Clone, Serialize, Deserialize)]
+struct GroupDoc {
+    _id: ObjectId,
+    name: String,
+    /// Unique in the guild.
+    name_key: String,
+    permissions: Permissions,
+    members: Vec<ObjectId>,
+}
 
 #[derive(Serialize, Deserialize)]
 struct GuildDoc {
@@ -39,9 +101,14 @@ struct GuildDoc {
     /// May still list the owner, whose own role counts.
     #[serde(default)]
     admins: Vec<ObjectId>,
-    /// Whether ordinary members can invite others too.
-    #[serde(default)]
+    /// Only for guilds without `everyone`: whether ordinary members can invite others too.
+    #[serde(default, skip_serializing)]
     members_invite: bool,
+    /// What every member may do. Missing in guilds from before there were permissions, until
+    /// it is changed there.
+    everyone: Option<Permissions>,
+    #[serde(default)]
+    groups: Vec<GroupDoc>,
     created_at: DateTime,
     /// The guild that holds everything from before there were guilds. Invites made on the
     /// command line lead to it.
@@ -78,6 +145,32 @@ impl GuildDoc {
             _ => Error::Forbidden("Only the owner and admins of this guild can do that"),
         })
     }
+
+    fn everyone(&self) -> Permissions {
+        self.everyone.clone().unwrap_or_else(|| {
+            let mut usual = Permission::usual();
+            if self.members_invite {
+                usual.insert(Permission::Invite);
+            }
+            usual
+        })
+    }
+
+    fn allows(&self, member: ObjectId, what: Permission) -> bool {
+        self.role_of(member) >= Role::Admin
+            || self.everyone().contains(&what)
+            || self
+                .groups
+                .iter()
+                .any(|g| g.members.contains(&member) && g.permissions.contains(&what))
+    }
+
+    fn check(&self, member: ObjectId, what: Permission) -> Result<()> {
+        if self.allows(member, what) {
+            return Ok(());
+        }
+        Err(what.refusal())
+    }
 }
 
 /// The part of an account that others in the guild may see.
@@ -99,7 +192,28 @@ pub struct Guild {
     name: String,
     owner_id: Option<String>,
     admin_ids: Vec<String>,
-    members_invite: bool,
+    /// What every member may do.
+    everyone: Permissions,
+    groups: Vec<Group>,
+}
+
+#[derive(Clone, Serialize)]
+pub struct Group {
+    id: String,
+    name: String,
+    permissions: Permissions,
+    member_ids: Vec<String>,
+}
+
+impl From<GroupDoc> for Group {
+    fn from(g: GroupDoc) -> Self {
+        Self {
+            id: g._id.to_hex(),
+            name: g.name,
+            permissions: g.permissions,
+            member_ids: g.members.iter().map(|id| id.to_hex()).collect(),
+        }
+    }
 }
 
 #[derive(Clone, Serialize)]
@@ -120,11 +234,12 @@ impl From<MemberDoc> for Member {
 impl From<GuildDoc> for Guild {
     fn from(g: GuildDoc) -> Self {
         Self {
+            everyone: g.everyone(),
             id: g._id.to_hex(),
             name: g.name,
             owner_id: g.owner.map(|id| id.to_hex()),
             admin_ids: g.admins.iter().map(|id| id.to_hex()).collect(),
-            members_invite: g.members_invite,
+            groups: g.groups.into_iter().map(Group::from).collect(),
         }
     }
 }
@@ -202,6 +317,8 @@ fn new_guild(name: &str, created_by: Option<ObjectId>) -> GuildDoc {
         owner: created_by,
         admins: Vec::new(),
         members_invite: false,
+        everyone: Some(Permission::usual()),
+        groups: Vec::new(),
         created_at: DateTime::now(),
         original: false,
     }
@@ -242,15 +359,33 @@ async fn open_as(app: &App, user: &User, id: &str, role: Role) -> Result<GuildDo
     Ok(guild)
 }
 
-/// The id of a guild, provided the user may manage its channels.
-pub async fn open_as_admin(app: &App, user: &User, id: &str) -> Result<ObjectId> {
-    Ok(open_as(app, user, id, Role::Admin).await?._id)
+/// Finds a guild that the user is in, provided they may do this there.
+async fn open_to(app: &App, user: &User, id: &str, what: Permission) -> Result<GuildDoc> {
+    let guild = open_as(app, user, id, Role::Member).await?;
+    guild.check(user.id, what)?;
+    Ok(guild)
 }
 
-/// Whether one of these people manages the guild.
-pub async fn has_admin(db: &Database, id: ObjectId, people: &[ObjectId]) -> Result<bool> {
+/// The id of a guild, provided the user may manage its channels.
+pub async fn open_for_channels(app: &App, user: &User, id: &str) -> Result<ObjectId> {
+    let guild = open_to(app, user, id, Permission::ManageChannels).await?;
+    Ok(guild._id)
+}
+
+/// Whether one of these people, who are all in the guild, may do this there.
+pub async fn allows(
+    db: &Database,
+    id: ObjectId,
+    people: &[ObjectId],
+    what: Permission,
+) -> Result<bool> {
     let guild = find(db, id).await?;
-    Ok(people.iter().any(|p| guild.role_of(*p) >= Role::Admin))
+    Ok(people.iter().any(|p| guild.allows(*p, what)))
+}
+
+/// Checks that someone who is in the guild may do this there.
+pub async fn check(db: &Database, id: ObjectId, person: ObjectId, what: Permission) -> Result<()> {
+    find(db, id).await?.check(person, what)
 }
 
 /// Everyone else in a guild that the user is in.
@@ -343,16 +478,44 @@ async fn change(app: &App, filter: Document, update: Document) -> Result<Option<
         .find_one_and_update(filter, update)
         .return_document(ReturnDocument::After)
         .await?;
+    Ok(changed.map(|guild| show(app, guild)))
+}
+
+fn show(app: &App, guild: GuildDoc) -> Guild {
+    let id = guild._id;
+    let shown = Guild::from(guild);
+    let message = ServerMsg::GuildChanged {
+        guild: shown.clone(),
+    };
+    app.bus.send(To::Guild(id), &message);
+    shown
+}
+
+/// The same for changes that may take permissions away. Whoever may no longer be in calls
+/// leaves the one they are in.
+async fn change_permissions(
+    app: &App,
+    filter: Document,
+    update: Document,
+) -> Result<Option<Guild>> {
+    let changed = guilds(&app.db)
+        .find_one_and_update(filter, update)
+        .return_document(ReturnDocument::After)
+        .await?;
     let Some(guild) = changed else {
         return Ok(None);
     };
-    let id = guild._id;
-    let guild = Guild::from(guild);
-    let message = ServerMsg::GuildChanged {
-        guild: guild.clone(),
-    };
-    app.bus.send(To::Guild(id), &message);
-    Ok(Some(guild))
+    let (guild_id, everyone) = (guild._id, guild.everyone());
+    if !everyone.contains(&Permission::Voice) {
+        let people = members(&app.db, guild_id).await?.into_iter().map(|m| m._id);
+        app.sfu.send(Command::Restrict {
+            guild_id,
+            allowed: people
+                .filter(|id| guild.allows(*id, Permission::Voice))
+                .collect(),
+        });
+    }
+    Ok(Some(show(app, guild)))
 }
 
 pub async fn create(
@@ -371,7 +534,8 @@ pub async fn create(
 #[derive(Deserialize)]
 pub struct Settings {
     name: Option<String>,
-    members_invite: Option<bool>,
+    /// What every member may do. Only the owner and admins can change this.
+    everyone: Option<Permissions>,
 }
 
 pub async fn update(
@@ -380,18 +544,168 @@ pub async fn update(
     Path(id): Path<String>,
     Json(input): Json<Settings>,
 ) -> Result<StatusCode> {
-    let guild = open_as(&app, &user, &id, Role::Admin).await?;
+    let guild = open_as(&app, &user, &id, Role::Member).await?;
     let mut set = Document::new();
     if let Some(name) = &input.name {
+        guild.check(user.id, Permission::ManageGuild)?;
         set.insert("name", valid_name(name)?);
     }
-    if let Some(allowed) = input.members_invite {
-        set.insert("members_invite", allowed);
+    if let Some(everyone) = &input.everyone {
+        guild.require(user.id, Role::Admin)?;
+        set.insert("everyone", to_bson(everyone)?);
     }
     if set.is_empty() {
         return Err(Error::Invalid("There is nothing to change"));
     }
-    change(&app, doc! { "_id": guild._id }, doc! { "$set": set }).await?;
+    change_permissions(&app, doc! { "_id": guild._id }, doc! { "$set": set }).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+fn to_bson(value: &impl Serialize) -> Result<Bson> {
+    bson::serialize_to_bson(value).map_err(|e| Error::Internal(e.into()))
+}
+
+#[derive(Deserialize)]
+pub struct NewGroup {
+    name: String,
+    #[serde(default)]
+    permissions: Permissions,
+}
+
+#[derive(Serialize)]
+pub struct GroupId {
+    id: String,
+}
+
+const NO_GROUP: Error = Error::NotFound("That group does not exist");
+const GROUP_NAME_TAKEN: Error = Error::Conflict("There is already a group with that name");
+
+/// The name of a group, and the same in the form that is unique in a guild.
+fn group_name(name: &str) -> Result<(&str, String)> {
+    let name = name.trim();
+    if !(1..=40).contains(&name.chars().count()) || name.chars().any(char::is_control) {
+        return Err(Error::Invalid("Use a group name of 1 to 40 characters"));
+    }
+    let key = name.to_lowercase();
+    if key == EVERYONE {
+        return Err(GROUP_NAME_TAKEN);
+    }
+    Ok((name, key))
+}
+
+pub async fn create_group(
+    State(app): State<App>,
+    user: User,
+    Path(id): Path<String>,
+    Json(input): Json<NewGroup>,
+) -> Result<(StatusCode, Json<GroupId>)> {
+    let guild = open_as(&app, &user, &id, Role::Admin).await?;
+    let (name, name_key) = group_name(&input.name)?;
+    if guild.groups.len() >= MAX_GROUPS as usize {
+        return Err(Error::Invalid("A guild can have up to 25 groups"));
+    }
+    let group = GroupDoc {
+        _id: ObjectId::new(),
+        name: name.to_owned(),
+        name_key,
+        permissions: input.permissions,
+        members: Vec::new(),
+    };
+    // The filter also counts groups that others are adding at this moment.
+    let last = format!("groups.{}", MAX_GROUPS - 1);
+    let mut filter = doc! { "_id": guild._id, "groups.name_key": { "$ne": &group.name_key } };
+    filter.insert(last, doc! { "$exists": false });
+    let update = doc! { "$push": { "groups": to_bson(&group)? } };
+    change(&app, filter, update)
+        .await?
+        .ok_or(GROUP_NAME_TAKEN)?;
+    let id = group._id.to_hex();
+    Ok((StatusCode::CREATED, Json(GroupId { id })))
+}
+
+/// Finds a group in a guild where the user manages the groups.
+async fn open_group(app: &App, user: &User, id: &str, group: &str) -> Result<(GuildDoc, ObjectId)> {
+    let guild = open_as(app, user, id, Role::Admin).await?;
+    let group = ObjectId::parse_str(group).map_err(|_| NO_GROUP)?;
+    if !guild.groups.iter().any(|g| g._id == group) {
+        return Err(NO_GROUP);
+    }
+    Ok((guild, group))
+}
+
+#[derive(Deserialize)]
+pub struct GroupChange {
+    name: Option<String>,
+    permissions: Option<Permissions>,
+}
+
+pub async fn update_group(
+    State(app): State<App>,
+    user: User,
+    Path((id, group)): Path<(String, String)>,
+    Json(input): Json<GroupChange>,
+) -> Result<StatusCode> {
+    let (guild, group) = open_group(&app, &user, &id, &group).await?;
+    let mut set = Document::new();
+    // `$` stands for the group that the filter finds.
+    let filter = doc! { "_id": guild._id, "groups._id": group };
+    if let Some(name) = &input.name {
+        let (name, key) = group_name(name)?;
+        let same = |g: &GroupDoc| g._id != group && g.name_key == key;
+        if guild.groups.iter().any(same) {
+            return Err(GROUP_NAME_TAKEN);
+        }
+        set.insert("groups.$.name", name);
+        set.insert("groups.$.name_key", key);
+    }
+    if let Some(permissions) = &input.permissions {
+        set.insert("groups.$.permissions", to_bson(permissions)?);
+    }
+    if set.is_empty() {
+        return Err(Error::Invalid("There is nothing to change"));
+    }
+    change_permissions(&app, filter, doc! { "$set": set })
+        .await?
+        .ok_or(NO_GROUP)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn delete_group(
+    State(app): State<App>,
+    user: User,
+    Path((id, group)): Path<(String, String)>,
+) -> Result<StatusCode> {
+    let (guild, group) = open_group(&app, &user, &id, &group).await?;
+    let update = doc! { "$pull": { "groups": { "_id": group } } };
+    change_permissions(&app, doc! { "_id": guild._id }, update).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn add_to_group(
+    State(app): State<App>,
+    user: User,
+    Path((id, group, member)): Path<(String, String, String)>,
+) -> Result<StatusCode> {
+    let (guild, group) = open_group(&app, &user, &id, &group).await?;
+    let member = member_of(&app, &guild, &member).await?;
+    let filter = doc! { "_id": guild._id, "groups._id": group };
+    let update = doc! { "$addToSet": { "groups.$.members": member } };
+    change(&app, filter, update).await?.ok_or(NO_GROUP)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn remove_from_group(
+    State(app): State<App>,
+    user: User,
+    Path((id, group, member)): Path<(String, String, String)>,
+) -> Result<StatusCode> {
+    let (guild, group) = open_group(&app, &user, &id, &group).await?;
+    let member = member_of(&app, &guild, &member).await?;
+    let filter = doc! { "_id": guild._id, "groups._id": group };
+    let update = doc! { "$pull": { "groups.$.members": member } };
+    change_permissions(&app, filter, update)
+        .await?
+        .ok_or(NO_GROUP)?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -408,13 +722,18 @@ pub async fn list_members(
     Ok(Json(found.collect()))
 }
 
-/// Finds another member, for something that the user wants to do to them.
-async fn other_member(app: &App, user: &User, guild: &GuildDoc, id: &str) -> Result<ObjectId> {
+async fn member_of(app: &App, guild: &GuildDoc, id: &str) -> Result<ObjectId> {
     let missing = || Error::NotFound("That person is not in this guild");
     let id = ObjectId::parse_str(id).map_err(|_| missing())?;
     if !is_member(&app.db, id, guild._id).await? {
         return Err(missing());
     }
+    Ok(id)
+}
+
+/// Finds another member, for something that the user wants to do to them.
+async fn other_member(app: &App, user: &User, guild: &GuildDoc, id: &str) -> Result<ObjectId> {
+    let id = member_of(app, guild, id).await?;
     if id == user.id {
         return Err(Error::Invalid("You cannot do this to yourself"));
     }
@@ -441,7 +760,7 @@ pub async fn set_role(
         Role::Member => doc! { "$pull": { "admins": member } },
     };
     // The filter keeps someone who has just handed over the guild from doing it again.
-    change(&app, doc! { "_id": guild._id, "owner": user.id }, update)
+    change_permissions(&app, doc! { "_id": guild._id, "owner": user.id }, update)
         .await?
         .ok_or(OWNER_ONLY)?;
     Ok(StatusCode::NO_CONTENT)
@@ -452,10 +771,16 @@ pub async fn remove_member(
     user: User,
     Path((id, member)): Path<(String, String)>,
 ) -> Result<StatusCode> {
-    let guild = open_as(&app, &user, &id, Role::Admin).await?;
+    let guild = open_to(&app, &user, &id, Permission::RemovePeople).await?;
     let member = other_member(&app, &user, &guild, &member).await?;
-    if guild.role_of(member) >= guild.role_of(user.id) {
+    let own = guild.role_of(user.id);
+    if own != Role::Owner && guild.role_of(member) >= Role::Admin {
         return Err(Error::Forbidden("Only the owner can remove an admin"));
+    }
+    if own == Role::Member && guild.allows(member, Permission::RemovePeople) {
+        return Err(Error::Forbidden(
+            "Only the owner and admins can remove someone who may remove people too",
+        ));
     }
     drop_member(&app, &guild, member).await?;
     // Otherwise they could come back with an invite they made before.
@@ -495,13 +820,16 @@ async fn drop_member(app: &App, guild: &GuildDoc, member: ObjectId) -> Result<()
     app.bus.publish(Event::Left { user: member, id });
     chat::drop_from_guild(app, id, member).await?;
     // They are an ordinary member if they ever come back.
+    let mut gone = Document::new();
     if guild.admins.contains(&member) {
-        change(
-            app,
-            doc! { "_id": id },
-            doc! { "$pull": { "admins": member } },
-        )
-        .await?;
+        gone.insert("admins", member);
+    }
+    // Guilds from before there were groups have no list of them, which `$[]` needs.
+    if guild.groups.iter().any(|g| g.members.contains(&member)) {
+        gone.insert("groups.$[].members", member);
+    }
+    if !gone.is_empty() {
+        change(app, doc! { "_id": id }, doc! { "$pull": gone }).await?;
     }
     Ok(())
 }
@@ -511,16 +839,12 @@ pub struct InviteJson {
     code: String,
 }
 
-/// For the owner and admins and, if they allow it, for everyone in the guild.
 pub async fn create_invite(
     State(app): State<App>,
     user: User,
     Path(id): Path<String>,
 ) -> Result<(StatusCode, Json<InviteJson>)> {
-    let guild = open_as(&app, &user, &id, Role::Member).await?;
-    if !guild.members_invite {
-        guild.require(user.id, Role::Admin)?;
-    }
+    let guild = open_to(&app, &user, &id, Permission::Invite).await?;
     let code = auth::new_invite(&app.db, Some(user.id), Some(guild._id))
         .await
         .map_err(Error::Internal)?;
@@ -537,7 +861,7 @@ pub async fn count_invites(
     user: User,
     Path(id): Path<String>,
 ) -> Result<Json<OpenInvites>> {
-    let guild = open_as(&app, &user, &id, Role::Admin).await?;
+    let guild = open_to(&app, &user, &id, Permission::ManageGuild).await?;
     let count = auth::count_invites(&app.db, guild._id, guild.original).await?;
     Ok(Json(OpenInvites { count }))
 }
@@ -547,7 +871,7 @@ pub async fn cancel_invites(
     user: User,
     Path(id): Path<String>,
 ) -> Result<StatusCode> {
-    let guild = open_as(&app, &user, &id, Role::Admin).await?;
+    let guild = open_to(&app, &user, &id, Permission::ManageGuild).await?;
     auth::cancel_invites(&app.db, guild._id, guild.original, None).await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -629,4 +953,53 @@ pub async fn make_owner(db: &Database, name: &str) -> anyhow::Result<()> {
         person.name, guild.name
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn permissions_add_up() {
+        let [owner, admin, helper, member] = [(); 4].map(|_| ObjectId::new());
+        let mut guild = new_guild("Chess", Some(owner));
+        guild.admins.push(admin);
+        guild.groups.push(GroupDoc {
+            _id: ObjectId::new(),
+            name: "Helpers".to_owned(),
+            name_key: "helpers".to_owned(),
+            permissions: [Permission::DeleteMessages, Permission::Write].into(),
+            members: vec![helper],
+        });
+        let who = |guild: &GuildDoc, what| {
+            [owner, admin, helper, member].map(|person| guild.allows(person, what))
+        };
+        assert_eq!(who(&guild, Permission::Write), [true; 4]);
+        assert_eq!(
+            who(&guild, Permission::DeleteMessages),
+            [true, true, true, false]
+        );
+        assert_eq!(who(&guild, Permission::Invite), [true, true, false, false]);
+        guild.everyone = Some(Permissions::new());
+        assert_eq!(who(&guild, Permission::Write), [true, true, true, false]);
+    }
+
+    #[test]
+    fn guilds_from_before_there_were_permissions_stay_as_they_were() {
+        let mut old = doc! {
+            "_id": ObjectId::new(), "name": "Chess", "created_by": null,
+            "created_at": DateTime::now(), "members_invite": true,
+        };
+        let read = |doc: &Document| bson::deserialize_from_document::<GuildDoc>(doc.clone());
+        let mut all = Permission::usual();
+        assert!(read(&old).unwrap().groups.is_empty());
+        old.insert("members_invite", false);
+        assert_eq!(read(&old).unwrap().everyone(), all);
+        old.insert("members_invite", true);
+        all.insert(Permission::Invite);
+        assert_eq!(read(&old).unwrap().everyone(), all);
+        // What was chosen later counts.
+        old.insert("everyone", vec!["write"]);
+        assert_eq!(read(&old).unwrap().everyone(), [Permission::Write].into());
+    }
 }

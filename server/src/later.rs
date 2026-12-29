@@ -238,7 +238,7 @@ pub async fn schedule(
     Json(input): Json<Schedule>,
 ) -> Result<StatusCode> {
     let channel = open_channel_as(&app, user.id, parse_id(&channel)?).await?;
-    chat::check_can_write(&app, &channel).await?;
+    chat::check_can_write(&app, &channel, user.id).await?;
     let send_at = time(input.send_at)?;
     let scheduled = all_scheduled(&app.db);
     if scheduled

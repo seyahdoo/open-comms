@@ -11,8 +11,8 @@ for what it is meant to do.
 - **Voice and video:** relayed by the server, with cameras, and screen, window and audio sharing.
 - **App:** can be installed on phones and computers, with notifications for new messages and, if wanted, for
   people joining a voice channel.
-- **Accounts:** by invite only, with a name and a password. Everyone in a guild can use all of its channels; only
-  the author can edit a message. The owner and admins of a guild manage it.
+- **Accounts:** by invite only, with a name and a password. Only the author can edit a message. The owner and
+  admins of a guild manage it, and choose what everyone and what groups of people may do.
 
 ## Run
 
@@ -24,7 +24,7 @@ You need Docker.
 3. `docker compose exec app open-comms invite` prints an invite code for the first account.
 4. Open http://localhost:8080, choose "I have an invite" and enter the code.
 
-The owner and admins of a guild can invite others to it, with "Invite" at the bottom of the channel list. A
+The owner and admins of a guild, and those they allow to, can invite others to it, with "Invite" at the bottom of the channel list. A
 link lets one person in, with a new account or the one they have, and works for 7 days. It starts with
 the address you have the app open at, so make it at an address that the other person can reach.
 
@@ -90,21 +90,30 @@ the guild above the channels to see its members or leave it, and to manage it.
 
 | | Member | Admin | Owner |
 | --- | --- | --- | --- |
-| Read, write, talk, share the screen | yes | yes | yes |
-| Invite people | if allowed in the guild's settings | yes | yes |
-| Pin messages | yes | yes | yes |
-| Delete other people's messages | | yes | yes |
-| Add, change and delete channels | | yes | yes |
-| Rename the guild, cancel open invites | | yes | yes |
-| Remove people | | only members | yes |
+| Read, react | yes | yes | yes |
+| Write messages | unless turned off | yes | yes |
+| Join calls | unless turned off | yes | yes |
+| Pin messages | unless turned off | yes | yes |
+| Mention everyone | unless turned off | yes | yes |
+| Invite people | if allowed | yes | yes |
+| Delete other people's messages | if allowed | yes | yes |
+| Add, change and delete channels | if allowed | yes | yes |
+| Remove people | if allowed, but nobody who may do so too | only members | yes |
+| Rename the guild, cancel open invites | if allowed | yes | yes |
+| Choose permissions and groups | | yes | yes |
 | Appoint admins, hand the guild over | | | yes |
+
+What members may do is chosen under "Permissions" in the guild's window. "Everyone" holds what all members may
+do. Groups, such as "Moderators", allow the people in them more. Someone in several groups may do what any
+of them allows; a group cannot take away what everyone may do. Changes count at once, also for a call that
+someone is in. Permissions are the same in all channels of a guild, and do not open private channels.
 
 Whoever creates a guild owns it. Removing someone also cancels the invites they made. Deleting a channel
 deletes its messages for good.
 
 A channel can be private, which is chosen when it is added. Then only the people in it can see it or know
 that it exists; that also goes for the owner and admins of the guild. It starts with whoever added it.
-The owner and admins who are in it can add and remove people, and once none of them is in it any more,
+Those in it who may manage channels can add and remove people, and once none of them is in it any more,
 everyone in it can. New people can read what was written before. When the last person leaves, it is
 deleted.
 
@@ -243,6 +252,7 @@ docker compose -p open-comms-test down -v
 | `server/src/sfu.rs` | The relay for voice, video and shared screens |
 | `web/src/store.ts` | Client state and actions |
 | `web/src/guilds.tsx` | The list of guilds, their settings and invites |
+| `web/src/groups.tsx` | What everyone and the groups in a guild may do |
 | `web/src/channel.tsx` | The settings, members and pinned messages of a channel |
 | `web/src/direct.tsx` | Direct messages and group chats |
 | `web/src/device.ts` | Installing the app, and turning on notifications |

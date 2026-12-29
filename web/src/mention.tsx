@@ -30,7 +30,8 @@ export function useSuggestions(input: RefObject<HTMLTextAreaElement | null>, cha
     names.value = [];
     const people = await api.members(channel).catch(() => []);
     const others = people.filter((p) => p.id !== store.me.value?.id);
-    names.value = [...others.map((p) => p.name), EVERYONE];
+    names.value = others.map((p) => p.name);
+    if (store.may(channel, 'mention_everyone')) names.value = [...names.value, EVERYONE];
   }
 
   function close() {

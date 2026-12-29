@@ -4,6 +4,7 @@ import { signal, useSignal } from '@preact/signals';
 import { useEffect, useRef } from 'preact/hooks';
 import { api, type Guild, type Role, type User } from './api';
 import { DirectButton } from './direct';
+import { canRemove, GroupNames, Groups } from './groups';
 import { Icon } from './icons';
 import { LaterButton } from './later';
 import { PingCount } from './mention';
@@ -174,6 +175,7 @@ export function GuildHeader({ guild }: { guild: Guild }) {
   const me = store.me.value!.id;
   const role = store.roleIn(guild, me);
   const managing = role !== 'member';
+  const canRename = store.allows(guild, me, 'manage_guild');
 
   async function run(action: () => Promise<void>) {
     error.value = '';
@@ -186,7 +188,7 @@ export function GuildHeader({ guild }: { guild: Guild }) {
 
   async function load() {
     members.value = await api.guildMembers(guild.id);
-    if (managing) invites.value = (await api.openInvites(guild.id)).count;
+    if (canRename) invites.value = (await api.openInvites(guild.id)).count;
   }
 
   function open() {
@@ -244,7 +246,7 @@ export function GuildHeader({ guild }: { guild: Guild }) {
       <dialog ref={dialog} aria-label="Guild">
         <div class="forms guild-settings">
           <h1>{guild.name}</h1>
-          {managing && (
+          {canRename && (
             <form onSubmit={rename}>
               <label>
                 Guild name
@@ -258,17 +260,6 @@ export function GuildHeader({ guild }: { guild: Guild }) {
                 />
               </label>
               <button class="primary">Rename</button>
-              <label class="choice">
-                <input
-                  type="checkbox"
-                  checked={guild.members_invite}
-                  onChange={(e) => {
-                    const members_invite = e.currentTarget.checked;
-                    void run(() => api.updateGuild(guild.id, { members_invite }));
-                  }}
-                />
-                All members can invite people
-              </label>
               {invites.value > 0 && (
                 <p>
                   {invites.value} open {invites.value === 1 ? 'invite' : 'invites'}{' '}
@@ -293,12 +284,12 @@ export function GuildHeader({ guild }: { guild: Guild }) {
             <ul class="members">
               {members.value.map((m) => {
                 const theirs = store.roleIn(guild, m.id);
-                const canChange =
-                  m.id !== me && (role === 'owner' || (role === 'admin' && theirs === 'member'));
+                const canChange = canRemove(guild, m.id);
                 return (
                   <li key={m.id}>
                     <Avatar name={m.name} presence />
                     <span class="name">{m.name}</span>
+                    <GroupNames guild={guild} member={m.id} />
                     {theirs !== 'member' && <small>{theirs === 'owner' ? 'Owner' : 'Admin'}</small>}
                     {m.id !== me && (
                       <button class="link" aria-label={`Message ${m.name}`} onClick={() => write(m)}>
@@ -340,6 +331,7 @@ export function GuildHeader({ guild }: { guild: Guild }) {
               })}
             </ul>
           </section>
+          {managing && <Groups guild={guild} members={members.value} run={run} />}
           {error.value && (
             <p class="error" role="alert">
               {error.value}
