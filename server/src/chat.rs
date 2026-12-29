@@ -22,7 +22,7 @@ use crate::{
     auth::User,
     error::{Error, Result, is_duplicate},
     events::ServerMsg,
-    push::Notification,
+    push::{KEEP_MESSAGE, Notification, shorten},
 };
 
 const PAGE: usize = 50;
@@ -191,12 +191,15 @@ fn new_channel(name: &str, kind: ChannelKind) -> ChannelDoc {
     }
 }
 
-pub async fn is_voice_channel(db: &Database, id: &str) -> Result<bool> {
+/// The name of a voice channel, if there is one with this id.
+pub async fn voice_channel(db: &Database, id: &str) -> Result<Option<String>> {
     let Ok(id) = ObjectId::parse_str(id) else {
-        return Ok(false);
+        return Ok(None);
     };
     let found = channels(db).find_one(doc! { "_id": id }).await?;
-    Ok(found.is_some_and(|c| c.kind == ChannelKind::Voice))
+    Ok(found
+        .filter(|c| c.kind == ChannelKind::Voice)
+        .map(|c| c.name))
 }
 
 pub async fn list_channels(State(app): State<App>, _: User) -> Result<Json<Vec<Channel>>> {
@@ -399,16 +402,10 @@ async fn notify(
         title: format!("{author}{action} in #{channel}"),
         body: shorten(body),
         channel_id: channel_id.to_hex(),
+        keep: KEEP_MESSAGE,
     };
-    app.push.send(&app.db, author_id, &notification).await;
-}
-
-/// A push may be at most 4 KB, and nobody reads more than this in a notification.
-fn shorten(body: String) -> String {
-    match body.char_indices().nth(300) {
-        Some((end, _)) => format!("{}…", &body[..end]),
-        None => body,
-    }
+    let to = doc! { "user_id": { "$ne": author_id } };
+    app.push.send(&app.db, to, &notification).await;
 }
 
 fn valid_body(body: &str) -> Result<&str> {

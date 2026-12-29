@@ -34,6 +34,10 @@ export const notifications = signal<'unsupported' | 'install' | 'off' | 'on'>('u
 /** While turning them on or off, which can take some seconds. */
 export const busy = signal(false);
 
+/** Whether this device also gets a notification when someone joins a voice channel. */
+const VOICE_JOINS = 'notify-voice-joins';
+export const voiceJoins = signal(localStorage.getItem(VOICE_JOINS) === 'on');
+
 let worker: Promise<ServiceWorkerRegistration> | undefined;
 
 /** Runs once, when the page opens. */
@@ -75,6 +79,18 @@ export async function turnOn() {
   notifications.value = 'on';
 }
 
+export async function setVoiceJoins(on: boolean) {
+  const before = voiceJoins.value;
+  voiceJoins.value = on;
+  try {
+    await subscribe((await worker!).pushManager);
+  } catch (e) {
+    voiceJoins.value = before;
+    throw e;
+  }
+  localStorage.setItem(VOICE_JOINS, on ? 'on' : 'off');
+}
+
 export async function turnOff() {
   await api.unsubscribe();
   await dropSubscription();
@@ -98,7 +114,7 @@ async function subscribe(pushManager: PushManager) {
   subscription ??= await inTime(
     pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key }),
   );
-  await api.subscribe(subscription.toJSON());
+  await api.subscribe(subscription.toJSON(), voiceJoins.value);
 }
 
 /** Browsers wait forever when their push service cannot be reached. */

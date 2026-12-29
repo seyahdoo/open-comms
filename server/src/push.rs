@@ -23,7 +23,7 @@ use axum::{
     http::{HeaderMap, StatusCode, header},
 };
 use base64::{Engine, prelude::BASE64_URL_SAFE_NO_PAD as BASE64};
-use bson::{DateTime, doc, oid::ObjectId, spec::BinarySubtype};
+use bson::{DateTime, Document, doc, oid::ObjectId, spec::BinarySubtype};
 use futures_util::{StreamExt, TryStreamExt};
 use mongodb::Database;
 use reqwest::{Client, Url};
@@ -35,10 +35,15 @@ use crate::{
     App,
     auth::{self, User},
     error::{Error, Result},
+    events::Participant,
 };
 
 /// How long a push service keeps trying to reach a device that is off.
-const KEEP_SECONDS: u32 = 24 * 60 * 60;
+pub const KEEP_MESSAGE: Duration = Duration::from_secs(24 * 60 * 60);
+/// Later than this, the person who joined may well be gone again.
+const KEEP_VOICE: Duration = Duration::from_secs(10 * 60);
+/// Someone who leaves a voice channel and comes back is not announced again this soon.
+const VOICE_PAUSE: Duration = Duration::from_secs(5 * 60);
 /// Push services accept signatures for up to a day, and Apple wants them to be reused.
 const SIGNATURE_VALID: Duration = Duration::from_secs(20 * 60 * 60);
 const SIGNATURE_REUSE: Duration = Duration::from_secs(10 * 60 * 60);
@@ -54,6 +59,9 @@ pub struct Subscription {
     /// The address that the app was open at. Push services want to know who is sending.
     #[serde(default)]
     contact: String,
+    /// Whether this device also wants to know when someone joins a voice channel.
+    #[serde(default)]
+    voice: bool,
 }
 
 #[derive(Serialize)]
@@ -61,6 +69,8 @@ pub struct Notification {
     pub title: String,
     pub body: String,
     pub channel_id: String,
+    #[serde(skip)]
+    pub keep: Duration,
 }
 
 #[derive(Clone)]
@@ -73,6 +83,8 @@ struct Inner {
     signed: Mutex<HashMap<(String, String), (String, Instant)>>,
     /// WebSockets of windows that are on screen, by login session.
     visible: Mutex<HashMap<String, HashSet<u64>>>,
+    /// When a user was last announced in a voice channel.
+    announced: Mutex<HashMap<(ObjectId, String), Instant>>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -111,6 +123,7 @@ impl Push {
                 .build()?,
             signed: Mutex::default(),
             visible: Mutex::default(),
+            announced: Mutex::default(),
         })))
     }
 
@@ -131,15 +144,64 @@ impl Push {
         all.contains_key(login)
     }
 
-    /// Notifies every device that asked for it, except the author's and those showing the app.
-    pub async fn send(&self, db: &Database, author: ObjectId, notification: &Notification) {
-        let devices = auth::sessions(db)
-            .find(doc! {
-                "push": { "$exists": true },
-                "user_id": { "$ne": author },
-                "expires_at": { "$gt": DateTime::now() },
-            })
-            .await;
+    /// Tells the devices that want to know that someone joined a voice channel.
+    /// `present` are the people who were there already. They need no notification.
+    pub async fn voice_joined(
+        &self,
+        db: &Database,
+        user: &User,
+        channel_id: String,
+        channel: &str,
+        present: &[Participant],
+    ) {
+        let own_id = user.id.to_hex();
+        // Joining with a second device is no news.
+        if present.iter().any(|p| p.user_id == own_id) || !self.announce(user.id, &channel_id) {
+            return;
+        }
+        let mut names: Vec<&str> = present.iter().map(|p| p.name.as_str()).collect();
+        names.sort_unstable();
+        names.dedup();
+        let notification = Notification {
+            title: format!("{} joined {channel}", user.name),
+            body: if names.is_empty() {
+                "Nobody else is there yet".to_owned()
+            } else {
+                shorten(format!("Also there: {}", names.join(", ")))
+            },
+            channel_id,
+            keep: KEEP_VOICE,
+        };
+        let mut skip = vec![user.id];
+        skip.extend(
+            present
+                .iter()
+                .filter_map(|p| ObjectId::parse_str(&p.user_id).ok()),
+        );
+        let to = doc! { "push.voice": true, "user_id": { "$nin": skip } };
+        self.send(db, to, &notification).await;
+    }
+
+    /// Returns false when this user was announced in this channel a moment ago.
+    fn announce(&self, user: ObjectId, channel_id: &str) -> bool {
+        let mut announced = self.0.announced.lock().expect("announced lock");
+        announced.retain(|_, at| at.elapsed() < VOICE_PAUSE);
+        let id = (user, channel_id.to_owned());
+        if announced.contains_key(&id) {
+            return false;
+        }
+        announced.insert(id, Instant::now());
+        true
+    }
+
+    /// Notifies the devices that asked for it and match `to`, except those showing the app.
+    pub async fn send(&self, db: &Database, to: Document, notification: &Notification) {
+        let mut filter = doc! {
+            "push": { "$exists": true },
+            "expires_at": { "$gt": DateTime::now() },
+        };
+        filter.extend(to);
+        let devices = auth::sessions(db).find(filter).await;
         let devices: Vec<_> = match devices {
             Ok(found) => match found.try_collect().await {
                 Ok(devices) => devices,
@@ -158,8 +220,7 @@ impl Push {
                     if self.is_visible(&device._id) {
                         return;
                     }
-                    let topic = &notification.channel_id;
-                    match self.deliver(&subscription, payload, topic).await {
+                    match self.deliver(&subscription, payload, notification).await {
                         Ok(true) => {}
                         Ok(false) => {
                             debug!("a device no longer wants notifications");
@@ -177,7 +238,7 @@ impl Push {
         &self,
         to: &Subscription,
         payload: &[u8],
-        topic: &str,
+        notification: &Notification,
     ) -> anyhow::Result<bool> {
         let url =
             push_service(&to.endpoint).ok_or_else(|| anyhow::anyhow!("unknown push service"))?;
@@ -196,10 +257,10 @@ impl Push {
             .header("Authorization", self.authorization(&service, &to.contact)?)
             .header("Content-Encoding", "aes128gcm")
             .header("Content-Type", "application/octet-stream")
-            .header("TTL", KEEP_SECONDS)
+            .header("TTL", notification.keep.as_secs())
             .header("Urgency", "high")
-            // A device that was off gets only the newest message of each channel.
-            .header("Topic", topic)
+            // A device that was off gets only the newest notification of each channel.
+            .header("Topic", &notification.channel_id)
             .body(body)
             .send()
             .await
@@ -260,6 +321,8 @@ pub async fn public_key(State(app): State<App>, _: User) -> Json<PublicKey> {
 pub struct NewSubscription {
     endpoint: String,
     keys: Keys,
+    #[serde(default)]
+    voice: bool,
 }
 
 #[derive(Deserialize)]
@@ -289,6 +352,7 @@ pub async fn subscribe(
         p256dh: input.keys.p256dh,
         auth: input.keys.auth,
         contact: format!("https://{}", host.unwrap_or("localhost")),
+        voice: input.voice,
     };
     // An earlier login on this device may still have it, which would notify twice.
     auth::sessions(&app.db)
@@ -327,6 +391,14 @@ async fn forget(db: &Database, endpoint: &str) {
         .await;
     if let Err(e) = result {
         warn!("cannot remove a push subscription: {e}");
+    }
+}
+
+/// A push may be at most 4 KB, and nobody reads more than this in a notification.
+pub fn shorten(body: String) -> String {
+    match body.char_indices().nth(300) {
+        Some((end, _)) => format!("{}…", &body[..end]),
+        None => body,
     }
 }
 

@@ -62,6 +62,9 @@ pub enum ClientMsg {
         sdp: String,
         mids: PublishMids,
         muted: bool,
+        /// The client was cut off and comes back by itself, which is no news to others.
+        #[serde(default)]
+        rejoin: bool,
     },
     VoiceAnswer {
         epoch: u32,

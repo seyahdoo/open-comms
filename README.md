@@ -5,7 +5,8 @@ for what it is meant to do.
 
 - **Text:** messages, replies to replies (folded away inside the message), emoji reactions, all live.
 - **Voice:** relayed by the server, with screen, window and audio sharing.
-- **App:** can be installed on phones and computers, with notifications for new messages.
+- **App:** can be installed on phones and computers, with notifications for new messages and, if wanted, for
+  people joining a voice channel.
 - **Accounts:** by invite only, with a name and a password. Everyone who is signed in can use every channel; only the
   author can edit or delete a message.
 
@@ -39,6 +40,10 @@ A device with notifications on gets one for every message by someone else, unles
 screen. They go through the push service of the browser's maker (Google, Apple, Mozilla or Microsoft),
 which sees when something is sent and to which device, but not what: the text is encrypted. The server
 must be able to reach these services over HTTPS.
+
+With notifications on, the bell opens their settings. There, a device can also ask for a notification when
+someone joins a voice channel. People who are in that channel already do not get one, and neither does
+anyone when a person comes back within 5 minutes or after a lost connection.
 
 ### Forgotten password
 
