@@ -461,6 +461,7 @@ test('voice and messages recover from a lost connection', async ({ browser }) =>
 
 // Goes through Google's real push service, so it needs internet access.
 test('a device gets notifications while the app is not on screen', async ({ browser }, info) => {
+  test.setTimeout(180_000);
   const bob = await newUser(browser, 'bob');
   const invite = await newInvite(browser);
   // Chrome has no push in the private profiles that the other tests use.
@@ -475,8 +476,20 @@ test('a device gets notifications while the app is not on screen', async ({ brow
   await page.getByLabel('Name').fill(`ada-${unique()}`);
   await page.getByLabel('Password').fill(PASSWORD);
   await page.getByRole('button', { name: 'Create account' }).click();
+  const settings = page.getByRole('dialog', { name: 'Notifications' });
+  await expect(page.getByRole('button', { name: 'general' })).toBeVisible();
+  // A new browser profile first registers with Google, which can take longer than the app waits.
+  await page.evaluate(async () => {
+    const { key } = await (await fetch('/api/push')).json();
+    const { pushManager } = await navigator.serviceWorker.ready;
+    await pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
+  });
   await page.getByRole('button', { name: 'Turn on notifications' }).click();
-  await expect(page.getByRole('button', { name: 'Turn off notifications' })).toBeVisible();
+  const voiceJoins = settings.getByLabel('Also when someone joins a voice channel');
+  await expect(voiceJoins).not.toBeChecked();
+  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/notifications.png` });
+  await settings.getByRole('button', { name: 'Done' }).click();
+  await expect(settings).toBeHidden();
   // Without errors, browsers offer to install the app.
   const devtools = await context.newCDPSession(page);
   expect(await devtools.send('Page.getInstallabilityErrors')).toEqual({ installabilityErrors: [] });
@@ -513,6 +526,60 @@ test('a device gets notifications while the app is not on screen', async ({ brow
   });
   await expect(page.getByRole('heading', { name })).toBeVisible();
   expect(await shown()).toEqual([]);
+
+  // People joining voice channels are only announced to devices that ask for it.
+  const [quiet, loud] = [`quiet-${unique()}`, `loud-${unique()}`];
+  for (const name of [quiet, loud]) {
+    await bob.context.request.post('/api/channels', { data: { name, kind: 'voice' } });
+  }
+  await joinVoice(bob.page, quiet);
+  await page.waitForTimeout(3000);
+  expect(await shown()).toEqual([]);
+
+  await page.getByRole('button', { name: 'Notification settings' }).click();
+  const saved = page.waitForResponse((r) => r.url().endsWith('/api/push') && r.request().method() === 'PUT');
+  await voiceJoins.check();
+  expect((await saved).status()).toBe(204);
+  await settings.getByRole('button', { name: 'Done' }).click();
+  await joinVoice(bob.page, loud);
+  await expect.poll(shown).toEqual([`${bob.name} joined ${loud}: Nobody else is there yet`]);
+
+  // Not again when the connection was lost, or when coming back soon.
+  const clear = () =>
+    page.evaluate(async () => {
+      const worker = await navigator.serviceWorker.ready;
+      (await worker.getNotifications()).forEach((n) => n.close());
+    });
+  await clear();
+  await bob.page.evaluate(() => {
+    for (const pc of (window as any).connections as RTCPeerConnection[]) {
+      if (pc.connectionState === 'closed') continue;
+      Object.defineProperty(pc, 'connectionState', { value: 'failed' });
+      pc.dispatchEvent(new Event('connectionstatechange'));
+    }
+  });
+  await expect(bob.page.locator('.voice-status strong')).toHaveText('Reconnecting…');
+  await expect(bob.page.locator('.voice-status strong')).toHaveText('Connected');
+  await bob.page.getByRole('main').getByRole('button', { name: 'Leave voice' }).click();
+  await joinVoice(bob.page, loud);
+  await page.waitForTimeout(3000);
+  expect(await shown()).toEqual([]);
+
+  // The next one hears who is there already. The choice survives opening the app again.
+  await page.reload();
+  await page.getByRole('button', { name: 'Notification settings' }).click();
+  await expect(voiceJoins).toBeChecked();
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'hidden', { value: true });
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await page.waitForTimeout(500);
+  const cem = await newUser(browser, 'cem');
+  await joinVoice(cem.page, loud);
+  await expect.poll(shown).toEqual([`${cem.name} joined ${loud}: Also there: ${bob.name}`]);
+  await clear();
+  await settings.getByRole('button', { name: 'Turn off notifications' }).click();
+  await expect(page.getByRole('button', { name: 'Turn on notifications' })).toBeVisible();
 });
 
 test('an iPhone is told to add the app to the Home Screen first', async ({ browser }) => {

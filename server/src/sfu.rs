@@ -96,6 +96,11 @@ impl SfuHandle {
             })
             .collect()
     }
+
+    pub fn participants(&self, channel_id: &str) -> Vec<Participant> {
+        let rooms = self.rooms.read().expect("rooms lock");
+        rooms.get(channel_id).cloned().unwrap_or_default()
+    }
 }
 
 pub async fn start(port: u16, addrs: Vec<SocketAddr>, bus: Bus) -> anyhow::Result<SfuHandle> {

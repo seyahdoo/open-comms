@@ -33,6 +33,8 @@ let publisher: RTCPeerConnection | null = null;
 let receiver: { pc: RTCPeerConnection; epoch: number } | null = null;
 let slots: Record<Source, RTCRtpTransceiver> | null = null;
 let attempts = 0;
+/** Whether the server knows that we joined. After that, connecting again is no news to others. */
+let joined = false;
 let retryTimer: number | undefined;
 /** Goes up on every join and leave, so slower steps notice they are outdated. */
 let generation = 0;
@@ -56,6 +58,7 @@ export async function join(id: string) {
   microphone = stream;
   listenOnly.value = !stream;
   attempts = 0;
+  joined = false;
   await negotiate();
 }
 
@@ -196,7 +199,7 @@ async function negotiate() {
   await publishDisplay();
   await pc.setLocalDescription();
   if (publisher !== pc || current !== generation) return;
-  send({
+  const sent = send({
     type: 'voice_join',
     channel_id: id,
     sdp: pc.localDescription!.sdp,
@@ -206,7 +209,9 @@ async function negotiate() {
       screen_audio: slots.screen_audio.mid!,
     },
     muted: muted.value,
+    rejoin: joined,
   });
+  if (sent) joined = true;
   // When this was not sent, `onConnected` starts over once the socket is back.
 }
 

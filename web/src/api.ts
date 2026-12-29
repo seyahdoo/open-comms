@@ -77,6 +77,7 @@ export type ClientMsg =
       sdp: string;
       mids: Record<Source, string>;
       muted: boolean;
+      rejoin: boolean;
     }
   | { type: 'voice_answer'; epoch: number; sdp: string }
   | { type: 'voice_update'; muted: boolean; sharing: boolean }
@@ -121,7 +122,8 @@ export const api = {
   logout: () => call<void>('POST', '/logout'),
 
   pushKey: () => call<{ key: string }>('GET', '/push'),
-  subscribe: (subscription: PushSubscriptionJSON) => call<void>('PUT', '/push', subscription),
+  subscribe: (subscription: PushSubscriptionJSON, voice: boolean) =>
+    call<void>('PUT', '/push', { ...subscription, voice }),
   unsubscribe: () => call<void>('DELETE', '/push'),
 
   channels: () => call<Channel[]>('GET', '/channels'),

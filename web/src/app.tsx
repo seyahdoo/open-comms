@@ -182,15 +182,25 @@ function Sidebar() {
 /** Installing the app and turning on notifications, as far as this browser can. */
 function DeviceButtons() {
   const dialog = useRef<HTMLDialogElement>(null);
+  const settings = useRef<HTMLDialogElement>(null);
   const state = device.notifications.value;
   const on = state === 'on';
-  const label = on ? 'Turn off notifications' : 'Turn on notifications';
+  const label = on ? 'Notification settings' : 'Turn on notifications';
 
-  async function toggle() {
-    if (state === 'install') return dialog.current?.showModal();
+  async function change(action: () => Promise<void>): Promise<boolean> {
     device.busy.value = true;
-    await store.attempt(on ? device.turnOff : device.turnOn);
+    const worked = await store.attempt(action);
     device.busy.value = false;
+    return worked;
+  }
+
+  async function openSettings() {
+    if (state === 'install') return dialog.current?.showModal();
+    if (on || (await change(device.turnOn))) settings.current?.showModal();
+  }
+
+  async function turnOff() {
+    if (await change(device.turnOff)) settings.current?.close();
   }
 
   return (
@@ -211,11 +221,33 @@ function DeviceButtons() {
           aria-label={label}
           title={label}
           disabled={device.busy.value}
-          onClick={toggle}
+          onClick={openSettings}
         >
           <Icon name={on ? 'bell' : 'bellOff'} />
         </button>
       )}
+      <dialog ref={settings} aria-label="Notifications">
+        <form method="dialog">
+          <h1>Notifications</h1>
+          <p>This device gets one for every new message while the app is not on screen.</p>
+          <label class="choice">
+            <input
+              type="checkbox"
+              checked={device.voiceJoins.value}
+              disabled={device.busy.value}
+              onChange={(e) => {
+                const wanted = e.currentTarget.checked;
+                void change(() => device.setVoiceJoins(wanted));
+              }}
+            />
+            Also when someone joins a voice channel
+          </label>
+          <button class="primary">Done</button>
+          <button type="button" class="link" disabled={device.busy.value} onClick={turnOff}>
+            Turn off notifications
+          </button>
+        </form>
+      </dialog>
       <dialog ref={dialog} aria-label="Install app">
         <form method="dialog">
           <h1>Add to your Home Screen</h1>

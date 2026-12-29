@@ -139,11 +139,23 @@ async fn handle(
             sdp,
             mids,
             muted,
+            rejoin,
         } => {
-            if !matches!(chat::is_voice_channel(&app.db, &channel_id).await, Ok(true)) {
+            let Ok(Some(channel)) = chat::voice_channel(&app.db, &channel_id).await else {
                 let message = "That voice channel does not exist".to_owned();
                 let _ = direct.send(ServerMsg::VoiceError { message });
                 return;
+            };
+            if !rejoin {
+                // Taken before joining, so it holds only the others.
+                let present = app.sfu.participants(&channel_id);
+                let (app, user, id) = (app.clone(), user.clone(), channel_id.clone());
+                // In the background, so that slow push services do not hold up the call.
+                tokio::spawn(async move {
+                    app.push
+                        .voice_joined(&app.db, &user, id, &channel, &present)
+                        .await;
+                });
             }
             Command::Join {
                 session,
