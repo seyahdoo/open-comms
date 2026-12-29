@@ -85,6 +85,9 @@ async fn main() -> anyhow::Result<()> {
     auth::prepare(&db).await?;
     let original = guild::prepare(&db).await?;
     chat::prepare(&db, original).await?;
+    chat::replace_private_channels(&db)
+        .await
+        .map_err(|e| anyhow::anyhow!("replacing private channels: {e:?}"))?;
     preview::prepare(&db).await?;
     files::prepare(&db).await?;
     later::prepare(&db).await?;
@@ -159,10 +162,6 @@ async fn main() -> anyhow::Result<()> {
         .route("/channels/{id}/rules", put(chat::set_rules))
         .route("/channels/{id}/members", post(direct::add_people))
         .route("/channels/{id}/members/me", delete(direct::leave))
-        .route(
-            "/channels/{id}/members/{user}",
-            delete(direct::remove_person),
-        )
         .route("/channels/{id}/pins", get(chat::list_pins))
         .route("/search", get(search::search))
         .route("/later", get(later::list))

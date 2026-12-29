@@ -217,15 +217,19 @@ function PermissionChoices({ chosen, implied = [], onChange }: ChoicesProps) {
   );
 }
 
-/** What can be chosen for a single channel, as the end of "Who may". */
+/** What can be chosen for a single channel. */
 const IN_CHANNEL: Record<'text' | 'voice', [Permission, string][]> = {
   text: [
-    ['write', 'write messages'],
-    ['pin', 'pin messages'],
-    ['mention_everyone', 'mention everyone'],
-    ['delete_messages', 'delete other people’s messages'],
+    ['view', 'Who sees this channel'],
+    ['write', 'Who may write messages'],
+    ['pin', 'Who may pin messages'],
+    ['mention_everyone', 'Who may mention everyone'],
+    ['delete_messages', 'Who may delete other people’s messages'],
   ],
-  voice: [['voice', 'join calls']],
+  voice: [
+    ['view', 'Who sees this channel'],
+    ['voice', 'Who may join calls'],
+  ],
 };
 
 /** Where a channel differs from its guild. Only for the owner and admins. */
@@ -244,12 +248,12 @@ export function ChannelRules({ channel, run }: { channel: Channel; run: Props['r
     <section class="groups">
       <h2>Permissions</h2>
       <p>
-        <small>The owner and admins can always do everything.</small>
+        <small>The owner and admins can always do everything in the channels they see.</small>
       </p>
       {IN_CHANNEL[channel.kind].map(([permission, label]) => (
         <RuleChoice
           key={permission}
-          label={`Who may ${label}`}
+          label={label}
           guild={guild}
           permission={permission}
           rule={channel.rules.find((r) => r.permission === permission)}
@@ -279,7 +283,10 @@ function RuleChoice({ label, guild, permission, rule: current, onChange }: RuleP
   /** What was just chosen, until the server has shown the change to everyone. */
   const wanted = useSignal<Rule | null>(null);
   const rule = busy.value ? wanted.value : current;
-  const chosen = !rule ? 'guild' : rule.everyone ? 'everyone' : 'groups';
+  const viewing = permission === 'view';
+  const usual = viewing ? 'everyone' : 'guild';
+  const chosen = !rule ? usual : rule.everyone ? 'everyone' : 'groups';
+  const none = !guild.groups.some((g) => rule?.group_ids.includes(g.id));
 
   async function change(next: Rule | null) {
     wanted.value = next;
@@ -302,17 +309,28 @@ function RuleChoice({ label, guild, permission, rule: current, onChange }: RuleP
           disabled={busy.value}
           onChange={(e) => {
             const who = e.currentTarget.value;
-            const next = { permission, everyone: who === 'everyone', group_ids: [] };
-            void change(who === 'guild' ? null : next);
+            const next = { permission, everyone: who === 'everyone', group_ids: [], admins: true };
+            void change(who === usual ? null : next);
           }}
         >
-          <option value="guild">Same as in the guild</option>
-          <option value="everyone">Everyone</option>
+          {!viewing && <option value="guild">Same as in the guild</option>}
+          <option value="everyone">{viewing ? 'Everyone in the guild' : 'Everyone'}</option>
           <option value="groups">Only some groups</option>
         </select>
       </label>
       {chosen === 'groups' && (
         <div class="permissions" role="group" aria-label={label}>
+          {viewing && (
+            <label class="choice">
+              <input
+                type="checkbox"
+                disabled={busy.value || none}
+                checked={rule!.admins || none}
+                onChange={(e) => void change({ ...rule!, admins: e.currentTarget.checked })}
+              />
+              <span>Owner and admins</span>
+            </label>
+          )}
           {guild.groups.map((g) => (
             <label class="choice" key={g.id}>
               <input
@@ -324,7 +342,7 @@ function RuleChoice({ label, guild, permission, rule: current, onChange }: RuleP
               <span class="name">{g.name}</span>
             </label>
           ))}
-          {!guild.groups.some((g) => rule!.group_ids.includes(g.id)) && (
+          {none && (
             <small>
               For now, only the owner and admins.
               {!guild.groups.length && ' You can make groups in the guild’s window.'}

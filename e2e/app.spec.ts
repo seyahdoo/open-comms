@@ -827,104 +827,135 @@ async function newCrew(browser: Browser, ...names: string[]) {
   return { people, guild, name };
 }
 
-test('only the people in a private channel know of it', async ({ browser }) => {
+test('a channel can be for some groups only, and others do not know of it', async ({ browser }) => {
   const { people, guild } = await newCrew(browser, 'ada', 'bob', 'eve');
   const [ada, bob, eve] = people as [Person, Person, Person];
   const id = unique();
+  const owner = ada.context.request;
+  const { request } = eve.context;
+  const [adaId, bobId, eveId] = [await idOf(ada), await idOf(bob), await idOf(eve)];
+  const groups = `/api/guilds/${guild}/groups`;
+  const crew = (await (await owner.post(groups, { data: { name: 'Planners' } })).json()).id;
+  const create = async (kind: string) =>
+    (await (await owner.post('/api/channels', { data: { guild_id: guild, name: `new-${kind}`, kind } })).json()).id;
+  const [text, voice] = [await create('text'), await create('voice')];
   const told: string[] = [];
   eve.page.on('websocket', (ws) => ws.on('framereceived', (f) => told.push(String(f.payload))));
   await eve.page.reload();
-  await expect(eve.page.getByRole('button', { name: 'general' })).toBeVisible();
+  await expect(eve.page.getByRole('button', { name: 'new-text' })).toBeVisible();
 
-  const add = async (kind: 'text' | 'voice', name: string) => {
-    await ada.page.getByRole('button', { name: `Add ${kind} channel` }).click();
-    await ada.page.getByRole('textbox', { name: 'Channel name' }).fill(name);
-    await ada.page.getByLabel('Private').check();
-    if (process.env.SHOTS) await ada.page.screenshot({ path: `${process.env.SHOTS}/add-private.png` });
-    await ada.page.getByRole('button', { name: 'Add', exact: true }).click();
-    await expect(ada.page.getByRole('heading', { name })).toBeVisible();
-  };
-  const invitePerson = async (name: string) => {
+  // Ada hides both, and they are gone for the others at once.
+  const settings = ada.page.getByRole('dialog', { name: 'Channel settings' });
+  const sees = settings.getByRole('combobox', { name: 'Who sees this channel' });
+  const hide = async (old: string, name: string) => {
+    await ada.page.getByRole('button', { name: old }).click();
     await ada.page.getByRole('button', { name: 'Channel settings' }).click();
-    const settings = ada.page.getByRole('dialog', { name: 'Channel settings' });
-    await settings.getByRole('button', { name: 'Add people' }).click();
-    const dialog = ada.page.getByRole('dialog', { name: 'Add people' });
-    await dialog.getByLabel(name).check();
-    await dialog.getByRole('button', { name: 'Add', exact: true }).click();
-    await expect(settings.getByRole('listitem')).toHaveCount(2);
-    if (process.env.SHOTS) await ada.page.screenshot({ path: `${process.env.SHOTS}/private.png` });
-    await settings.getByRole('button', { name: 'Close' }).click();
+    await sees.selectOption('Only some groups');
+    await expect(settings.getByRole('heading', { name: 'People who see this (1)' })).toBeVisible();
+    await expect(eve.page.getByRole('button', { name: old })).toHaveCount(0);
+    await expect(bob.page.getByRole('button', { name: old })).toHaveCount(0);
+    await settings.getByLabel('Planners').check();
+    told.length = 0;
+    await settings.getByRole('textbox', { name: 'Name' }).fill(name);
+    await settings.getByRole('button', { name: 'Save' }).click();
+    await expect(settings).toBeHidden();
   };
-  const plans = `plans-${id}`;
-  await add('text', plans);
+  const [plans, den] = [`plans-${id}`, `den-${id}`];
+  await hide('new-text', plans);
+  await hide('new-voice', den);
+  await ada.page.getByRole('button', { name: plans }).click();
   await say(ada.page, `party ${id}`);
-  await invitePerson(bob.name);
+  await joinVoice(ada.page, den);
+
+  // Whoever comes into the group sees them, with what was written before and who is in the call.
+  await expect(bob.page.getByRole('button', { name: plans })).toHaveCount(0);
+  expect((await owner.put(`${groups}/${crew}/members/${bobId}`)).status()).toBe(204);
   await bob.page.getByRole('button', { name: plans }).click();
   await expect(bob.page.getByText(`party ${id}`)).toBeVisible();
-
-  // Someone who is added while a call is going on sees who is in it.
-  const den = `den-${id}`;
-  await add('voice', den);
-  await joinVoice(ada.page, den);
-  await invitePerson(bob.name);
   await expect(bob.page.locator('.occupants li')).toHaveText([new RegExp(ada.name)]);
   await joinVoice(bob.page, den);
   await expect(ada.page.locator('.people li')).toHaveCount(2);
   await expectNewSound(ada.page, 1);
+  await ada.page.getByRole('button', { name: plans }).click();
+  await ada.page.getByRole('button', { name: 'Channel settings' }).click();
+  await expect(settings.getByRole('heading', { name: 'People who see this (2)' })).toBeVisible();
+  if (process.env.SHOTS) await ada.page.screenshot({ path: `${process.env.SHOTS}/who-sees.png` });
 
-  const all = await (await ada.context.request.get('/api/channels')).json();
-  const [text, voice] = [plans, den].map((name) => all.find((c: any) => c.name === name).id);
-  const { messages } = await (await ada.context.request.get(`/api/channels/${text}/messages`)).json();
-  const { request } = eve.context;
-  const [adaId, bobId, eveId] = [await idOf(ada), await idOf(bob), await idOf(eve)];
-  for (const attempt of [
-    request.get(`/api/channels/${text}/messages`),
-    request.get(`/api/channels/${text}/pins`),
-    request.post(`/api/channels/${text}/messages`, { data: { body: 'x' } }),
-    request.get(`/api/messages/${messages[0].id}/replies`),
-    request.put(`/api/messages/${messages[0].id}/pin`),
-    request.patch(`/api/channels/${text}`, { data: { topic: 'x' } }),
-    request.delete(`/api/channels/${text}`),
-    request.post(`/api/channels/${text}/members`, { data: { people: [bobId] } }),
-    request.delete(`/api/channels/${text}/members/${bobId}`),
-    request.delete(`/api/channels/${text}/members/me`),
-  ]) {
-    expect((await attempt).status()).toBe(404);
-  }
-  expect(await (await request.get('/api/channels')).text()).not.toContain(id);
-  // Bob is in it, but does not manage it.
-  const asBob = bob.context.request;
-  expect((await asBob.delete(`/api/channels/${text}/members/${adaId}`)).status()).toBe(403);
-  const eveToo = { data: { people: [eveId] } };
-  expect((await asBob.post(`/api/channels/${text}/members`, eveToo)).status()).toBe(403);
-  expect((await asBob.patch(`/api/channels/${text}`, { data: { topic: 'x' } })).status()).toBe(403);
-  // An admin who is not in it does not see it either, and does not learn of it from the name.
-  const role = { data: { role: 'admin' } };
-  await ada.context.request.put(`/api/guilds/${guild}/members/${eveId}/role`, role);
-  expect((await request.get(`/api/channels/${text}/messages`)).status()).toBe(404);
-  expect((await request.delete(`/api/channels/${text}`)).status()).toBe(404);
-  const same = { data: { guild_id: guild, name: plans, kind: 'text' } };
-  const twin = await request.post('/api/channels', same);
+  const { messages } = await (await owner.get(`/api/channels/${text}/messages`)).json();
+  const expectHidden = async (who: Person, secret = id) => {
+    const asThem = who.context.request;
+    for (const attempt of [
+      asThem.get(`/api/channels/${text}/messages`),
+      asThem.get(`/api/channels/${text}/pins`),
+      asThem.post(`/api/channels/${text}/messages`, { data: { body: 'x' } }),
+      asThem.get(`/api/messages/${messages[0].id}/replies`),
+      asThem.put(`/api/messages/${messages[0].id}/pin`),
+      asThem.patch(`/api/channels/${text}`, { data: { topic: 'x' } }),
+      asThem.put(`/api/channels/${text}/rules`, { data: [] }),
+      asThem.delete(`/api/channels/${text}`),
+    ]) {
+      expect((await attempt).status()).toBe(404);
+    }
+    expect(await (await asThem.get('/api/channels')).text()).not.toContain(secret);
+  };
+  await expectHidden(eve);
+  expect(told.join()).not.toContain(id);
+  // The name gives nothing away either, also not when someone wants the same.
+  await owner.patch(`/api/guilds/${guild}`, { data: { everyone: ['write', 'voice', 'manage_channels'] } });
+  const twin = await request.post('/api/channels', { data: { guild_id: guild, name: plans, kind: 'text' } });
   expect(twin.status()).toBe(201);
+  // But then it cannot be opened to everyone under that name.
+  expect((await owner.put(`/api/channels/${text}/rules`, { data: [] })).status()).toBe(409);
   await request.delete(`/api/channels/${(await twin.json()).id}`);
 
-  // Whoever is taken out loses it at once, together with the call.
-  await ada.page.getByRole('button', { name: 'Channel settings' }).click();
-  await ada.page.getByRole('button', { name: `Remove ${bob.name}` }).click();
-  await ada.page.getByRole('button', { name: 'Close' }).click();
+  // The owner and admins see it, unless that is turned off. Nobody can lock themselves out.
+  await expect(settings.getByLabel('Owner and admins')).toBeChecked();
+  await settings.getByLabel('Owner and admins').click();
+  await expect(settings.getByRole('alert')).toContainText('You would no longer see this channel yourself');
+  await expect(settings.getByLabel('Owner and admins')).toBeChecked();
+  await owner.put(`${groups}/${crew}/members/${adaId}`);
+  await settings.getByLabel('Owner and admins').uncheck();
+  const promote = { data: { role: 'admin' } };
+  expect((await owner.put(`/api/guilds/${guild}/members/${eveId}/role`, promote)).status()).toBe(204);
+  await expectHidden(eve, plans);
+  await settings.getByLabel('Owner and admins').check();
+  await expect(eve.page.getByRole('button', { name: plans })).toBeVisible();
+  expect((await owner.put(`/api/guilds/${guild}/members/${eveId}/role`, { data: { role: 'member' } })).status()).toBe(204);
+  await expect(eve.page.getByRole('button', { name: plans })).toHaveCount(0);
+  await expectHidden(eve);
+
+  // Whoever leaves the group loses it at once, together with the call.
+  expect((await owner.delete(`${groups}/${crew}/members/${bobId}`)).status()).toBe(204);
   await expect(bob.page.getByRole('button', { name: den })).toHaveCount(0);
   await expect(bob.page.locator('.voice-status')).toHaveCount(0);
-  await expect(ada.page.locator('.people li')).toHaveCount(1);
-  expect((await ada.context.request.delete(`/api/guilds/${guild}/members/${bobId}`)).status()).toBe(204);
-  expect((await asBob.get(`/api/channels/${text}/messages`)).status()).toBe(404);
+  await expectHidden(bob);
+  // Also whoever leaves the guild, and does not have it back after coming back.
+  await owner.put(`${groups}/${crew}/members/${bobId}`);
+  await expect(bob.page.getByRole('button', { name: plans })).toBeVisible();
+  expect((await owner.delete(`/api/guilds/${guild}/members/${bobId}`)).status()).toBe(204);
   const invite = await inviteTo(ada.context, guild);
-  await asBob.post('/api/guilds/join', { data: { invite } });
-  expect((await asBob.get(`/api/channels/${text}/messages`)).status()).toBe(404);
+  await bob.context.request.post('/api/guilds/join', { data: { invite } });
+  await expectHidden(bob);
 
-  const heard = told.filter((t) => !t.includes(`"name":"${plans}","kind":"text","private":false`));
-  expect(heard.join()).toContain('hello');
-  for (const secret of [text, voice, `party ${id}`, den]) expect(heard.join()).not.toContain(secret);
-  expect([...ada.errors, ...bob.errors, ...eve.errors]).toEqual([]);
+  // Without its groups it is left to the owner and admins. Opening it shows it to everyone.
+  expect((await owner.delete(`${groups}/${crew}`)).status()).toBe(204);
+  expect((await owner.get(`/api/channels/${text}/messages`)).status()).toBe(200);
+  await expectHidden(eve);
+  await sees.selectOption('Everyone in the guild');
+  await expect(eve.page.getByRole('button', { name: plans })).toBeVisible();
+
+  // One channel has to stay for everyone, and guild-wide permissions have no say in this.
+  const all = (await (await owner.get('/api/channels')).json()).filter((c: any) => c.guild_id === guild);
+  const onlyAdmins = [{ permission: 'view', everyone: false, group_ids: [] }];
+  const outcomes = [];
+  for (const c of all) {
+    outcomes.push((await owner.put(`/api/channels/${c.id}/rules`, { data: onlyAdmins })).status());
+  }
+  expect(outcomes.filter((status) => status === 400)).toHaveLength(1);
+  expect((await owner.patch(`/api/guilds/${guild}`, { data: { everyone: ['view'] } })).status()).toBe(400);
+  const old = { data: { guild_id: guild, name: 'x', kind: 'text', private: true } };
+  expect((await owner.post('/api/channels', old)).status()).toBe(400);
+  expect([...ada.errors, ...bob.errors, ...eve.errors].filter((e) => !e.includes('/rules'))).toEqual([]);
 });
 
 test('groups give their members more, and everyone can be given less', async ({ browser }) => {
@@ -1131,7 +1162,7 @@ test('a channel can have permissions of its own', async ({ browser }) => {
   await expect(bob.page.locator('.voice-status')).toHaveCount(0);
   expect(await post(bob, news, 'x')).toBe(403);
   const after = (await (await owner.get('/api/channels')).json()).find((c: any) => c.id === news);
-  expect(after.rules).toEqual([{ permission: 'write', everyone: false, group_ids: [] }]);
+  expect(after.rules).toEqual([{ permission: 'write', everyone: false, group_ids: [], admins: true }]);
   await settings.getByRole('combobox', { name: 'Who may write messages' }).selectOption('Everyone');
   await expect.poll(() => post(bob, news, 'back')).toBe(201);
   expect([...ada.errors, ...bob.errors, ...cem.errors]).toEqual([]);

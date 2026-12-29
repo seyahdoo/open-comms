@@ -25,7 +25,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::{
-    App,
+    App, chat,
     error::{Error, Result, is_duplicate},
     guild, mention,
     push::Subscription,
@@ -224,6 +224,7 @@ pub async fn register(
         });
     }
     guild::own_if_first(&app.db, user._id, guild_id).await?;
+    chat::update_audiences(&app, guild_id).await?;
     start_session(&app, &headers, StatusCode::CREATED, user._id, user.name).await
 }
 

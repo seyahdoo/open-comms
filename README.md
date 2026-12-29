@@ -111,16 +111,19 @@ someone is in.
 The settings of a channel can choose who may write, pin, mention everyone or delete messages there, or join
 its calls: the same people as in the rest of the guild, everyone, or only some groups. For an announcements
 channel, let only some groups write, or nobody but the owner and admins by choosing no group. Only the
-owner and admins choose this. Being in a group does not open private channels.
+owner and admins choose this.
 
 Whoever creates a guild owns it. Removing someone also cancels the invites they made. Deleting a channel
 deletes its messages for good.
 
-A channel can be private, which is chosen when it is added. Then only the people in it can see it or know
-that it exists; that also goes for the owner and admins of the guild. It starts with whoever added it.
-Those in it who may manage channels can add and remove people, and once none of them is in it any more,
-everyone in it can. New people can read what was written before. When the last person leaves, it is
-deleted.
+The same settings choose who sees the channel: everyone in the guild, or only some groups. Others cannot find
+out that it exists. The people in the groups can read what was written before. The owner and admins see it
+too, unless that is turned off; then they have to be in one of the groups. They can put themselves in one,
+so this does not keep secrets from them. If all groups of a channel are deleted, only the owner and admins see
+it. Everyone in a guild can see its groups and who is in them. At least one channel is for everyone.
+
+This replaces private channels. When a server is updated, the people in each private channel become a group,
+named "Private 1" and so on, and the same people see the channel as before.
 
 A new server starts with one guild, "Open Comms", which is also where invites from the command line lead.
 On a server from before there were guilds, it holds all channels and everybody who had an account.

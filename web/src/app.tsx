@@ -366,8 +366,7 @@ function ChannelList(props: { guild: string; kind: 'text' | 'voice'; title: stri
   async function add(e: SubmitEvent) {
     e.preventDefault();
     const data = new FormData(e.currentTarget as HTMLFormElement);
-    const closed = data.get('private') !== null;
-    if (await store.createChannel(guild, String(data.get('name')), kind, closed)) {
+    if (await store.createChannel(guild, String(data.get('name')), kind)) {
       adding.value = false;
     }
   }
@@ -399,10 +398,6 @@ function ChannelList(props: { guild: string; kind: 'text' | 'voice'; title: stri
             onKeyDown={(e) => e.key === 'Escape' && (adding.value = false)}
           />
           <button class="primary">Add</button>
-          <label class="choice" title="Only the people you add can see it">
-            <input type="checkbox" name="private" />
-            Private
-          </label>
         </form>
       )}
       <ul>

@@ -21,6 +21,7 @@ use mongodb::{
     options::{IndexOptions, ReturnDocument},
 };
 use serde::{Deserialize, Serialize};
+use tokio::sync::Mutex;
 
 use crate::{
     App,
@@ -29,7 +30,7 @@ use crate::{
     error::{Error, Result, is_duplicate},
     events::{ServerMsg, To},
     files::{self, Attachment},
-    guild::{self, Member, Permission, Rule},
+    guild::{self, Crowd, Member, Permission, Rule},
     later,
     mention::{self, Mention},
     preview::{self, Preview},
@@ -64,10 +65,14 @@ pub struct ChannelDoc {
     /// Unique per guild and kind.
     pub name_key: String,
     pub kind: ChannelKind,
-    /// Whether only `members` can see this channel, out of the people in its guild.
+    /// Who sees a channel of a guild, when that is not everyone in it.
+    #[serde(default)]
+    pub view: Option<Rule>,
+    /// Whether only `members` can see this channel, out of the people in its guild. Follows
+    /// from `view`, see `store_audiences`.
     #[serde(default)]
     pub private: bool,
-    /// Who is in a conversation or a private channel.
+    /// Who is in a conversation, or sees a private channel.
     #[serde(default)]
     pub members: Vec<ObjectId>,
     /// What the channel is about.
@@ -189,6 +194,13 @@ pub struct ChannelRule {
     permission: Permission,
     everyone: bool,
     group_ids: Vec<String>,
+    /// Only counts for who sees the channel. The owner and admins may do all else anyway.
+    #[serde(default = "yes")]
+    admins: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 /// A channel as one person sees it.
@@ -256,10 +268,12 @@ impl Channel {
             rules: doc
                 .rules
                 .iter()
+                .chain(&doc.view)
                 .map(|r| ChannelRule {
                     permission: r.permission,
                     everyone: r.everyone,
                     group_ids: r.groups.iter().map(|id| id.to_hex()).collect(),
+                    admins: r.admins,
                 })
                 .collect(),
         }
@@ -379,6 +393,129 @@ pub async fn prepare(db: &Database, original: ObjectId) -> mongodb::error::Resul
     Ok(())
 }
 
+/// Private channels were a thing of their own before groups decided who sees a channel. The
+/// people in each become a group, so that exactly the same people see it as before.
+pub async fn replace_private_channels(db: &Database) -> Result<()> {
+    let old: Vec<ChannelDoc> = channels(db)
+        .find(doc! { "guild_id": { "$ne": null }, "private": true, "view": null })
+        .sort(doc! { "_id": 1 })
+        .await?
+        .try_collect()
+        .await?;
+    // Channels with the same people share a group.
+    let mut groups: HashMap<(ObjectId, Vec<ObjectId>), ObjectId> = HashMap::new();
+    for channel in old {
+        let Some(guild) = channel.guild_id else {
+            continue;
+        };
+        let mut people = channel.members.clone();
+        people.sort_unstable();
+        let key = (guild, people);
+        let group = match groups.get(&key) {
+            Some(group) => *group,
+            None => {
+                let group = guild::add_private_group(db, guild, &key.1).await?;
+                groups.insert(key.clone(), group);
+                group
+            }
+        };
+        let mut view = Rule {
+            permission: Permission::View,
+            everyone: false,
+            groups: vec![group],
+            admins: true,
+        };
+        let seen_by = Crowd::load(db, guild).await?.who_may(&view);
+        view.admins = seen_by.iter().all(|id| key.1.contains(id));
+        channels(db)
+            .update_one(
+                doc! { "_id": channel._id },
+                doc! { "$set": { "view": to_bson(&view)? } },
+            )
+            .await?;
+    }
+    Ok(())
+}
+
+fn to_bson(value: &impl Serialize) -> Result<Bson> {
+    bson::serialize_to_bson(value).map_err(|e| Error::Internal(e.into()))
+}
+
+/// Works out again who sees the channels that not everyone in a guild sees. Returns those where
+/// that has changed, as they were before and are now.
+pub async fn store_audiences(
+    db: &Database,
+    guild: ObjectId,
+) -> Result<Vec<(ChannelDoc, ChannelDoc)>> {
+    // One at a time, so that the last one has seen all changes.
+    static TURN: Mutex<()> = Mutex::const_new(());
+    let _turn = TURN.lock().await;
+    let limited: Vec<ChannelDoc> = channels(db)
+        .find(doc! { "guild_id": guild, "view": { "$ne": null } })
+        .await?
+        .try_collect()
+        .await?;
+    let mut changed = Vec::new();
+    if limited.is_empty() {
+        return Ok(changed);
+    }
+    let crowd = Crowd::load(db, guild).await?;
+    for before in limited {
+        let Some(view) = &before.view else { continue };
+        let now = crowd.who_may(view);
+        if same_people(&now, &before.members) {
+            continue;
+        }
+        // Unless someone chooses differently at this moment, which works it out itself.
+        let after = channels(db)
+            .find_one_and_update(
+                doc! { "_id": before._id, "view": to_bson(view)? },
+                doc! { "$set": { "members": now } },
+            )
+            .return_document(ReturnDocument::After)
+            .await?;
+        if let Some(after) = after {
+            changed.push((before, after));
+        }
+    }
+    Ok(changed)
+}
+
+fn same_people(a: &[ObjectId], b: &[ObjectId]) -> bool {
+    a.len() == b.len() && a.iter().all(|id| b.contains(id))
+}
+
+/// To be called after every change of who is in a guild or its groups, or manages it. Channels
+/// show up for those who see them now, and are gone for those who no longer do.
+pub async fn update_audiences(app: &App, guild: ObjectId) -> Result<()> {
+    for (before, after) in store_audiences(&app.db, guild).await? {
+        show_audience(app, &before.members, &after).await?;
+    }
+    Ok(())
+}
+
+/// Shows a channel to those who see it now, and takes it from the others who saw it before.
+async fn show_audience(app: &App, before: &[ObjectId], channel: &ChannelDoc) -> Result<()> {
+    let channel_id = channel._id.to_hex();
+    if channel.private {
+        let gone: Vec<ObjectId> = before
+            .iter()
+            .copied()
+            .filter(|id| !channel.members.contains(id))
+            .collect();
+        let message = ServerMsg::ChannelDeleted {
+            channel_id: channel_id.clone(),
+        };
+        app.bus.send(To::People(gone.into()), &message);
+    }
+    show_changed(app, channel).await?;
+    app.sfu.send(Command::SetAudience {
+        channel_id,
+        to: channel.audience(),
+    });
+    Ok(())
+}
+
 /// What every new guild starts with.
 pub async fn add_first_channels(db: &Database, guild: ObjectId) -> mongodb::error::Result<()> {
     channels(db)
@@ -397,6 +534,7 @@ fn new_channel(guild_id: ObjectId, name: &str, kind: ChannelKind) -> ChannelDoc 
         name: name.to_owned(),
         name_key: name.to_lowercase(),
         kind,
+        view: None,
         private: false,
         members: Vec::new(),
         topic: String::new(),
@@ -661,7 +799,7 @@ pub struct NewChannel {
     guild_id: String,
     name: String,
     kind: ChannelKind,
-    /// Whether only the people who are added to it can see it. Starts with whoever makes it.
+    /// Asked for by apps from when there were private channels, which are still open somewhere.
     #[serde(default)]
     private: bool,
 }
@@ -675,12 +813,13 @@ pub async fn create_channel(
     if !matches!(input.kind, ChannelKind::Text | ChannelKind::Voice) {
         return Err(Error::Invalid("Guilds have text and voice channels"));
     }
-    let mut channel = new_channel(guild_id, valid_name(&input.name)?, input.kind);
     if input.private {
-        channel.private = true;
-        channel.members = vec![user.id];
-        channel.name_key = private_key(channel._id);
+        // It would be visible to everyone.
+        return Err(Error::Invalid(
+            "Reload the app. Who sees a channel is now chosen in its settings",
+        ));
     }
+    let channel = new_channel(guild_id, valid_name(&input.name)?, input.kind);
     let added = channels(&app.db).insert_one(&channel).await;
     added.map_err(name_taken)?;
     let to = channel.audience();
@@ -692,7 +831,7 @@ pub async fn create_channel(
     Ok((StatusCode::CREATED, Json(channel)))
 }
 
-/// Private channels may have the same name as others. An error would give away that they exist.
+/// Channels that not everyone sees may have the same name as others. An error would give away that they exist.
 fn private_key(id: ObjectId) -> String {
     format!("private {}", id.to_hex())
 }
@@ -718,10 +857,6 @@ pub async fn managed_channel(app: &App, user: &User, id: &str) -> Result<Channel
     let channel = open_channel(app, user, parse_id(id)?).await?;
     let manage = Permission::ManageChannels;
     match (channel.guild_id, channel.kind) {
-        // Once nobody who may is left in a private channel, those who are have to do it.
-        (Some(guild), _)
-            if channel.private
-                && !guild::allows(&app.db, guild, &[], &channel.members, manage).await? => {}
         (Some(_), _) => check_allowed(app, &channel, user.id, manage).await?,
         // Everyone in there can name it.
         (None, ChannelKind::Group) => {}
@@ -791,10 +926,13 @@ pub async fn set_rules(
     let mut rules: Vec<Rule> = Vec::new();
     for rule in input {
         let fits = match channel.kind {
-            ChannelKind::Voice => rule.permission == Permission::Voice,
+            ChannelKind::Voice => {
+                matches!(rule.permission, Permission::View | Permission::Voice)
+            }
             _ => matches!(
                 rule.permission,
-                Permission::Write
+                Permission::View
+                    | Permission::Write
                     | Permission::Pin
                     | Permission::MentionEveryone
                     | Permission::DeleteMessages
@@ -817,21 +955,50 @@ pub async fn set_rules(
             permission: rule.permission,
             everyone: rule.everyone,
             groups: chosen,
+            admins: rule.admins || rule.permission != Permission::View,
         });
     }
-    let rules = bson::serialize_to_bson(&rules).map_err(|e| Error::Internal(e.into()))?;
+    let view = rules
+        .iter()
+        .position(|r| r.permission == Permission::View)
+        .map(|at| rules.remove(at))
+        .filter(|view| !view.everyone);
+    let crowd = Crowd::load(&app.db, guild).await?;
+    let mut set = Document::new();
+    if let Some(view) = &view {
+        check_not_last(&app.db, &channel).await?;
+        let members = crowd.who_may(view);
+        if !members.contains(&user.id) {
+            return Err(Error::Invalid(
+                "You would no longer see this channel yourself. Choose a group you are in too",
+            ));
+        }
+        set.insert("members", members);
+        set.insert("name_key", private_key(channel._id));
+    } else {
+        set.insert("members", Bson::Array(Vec::new()));
+        set.insert("name_key", channel.name.to_lowercase());
+    }
+    set.insert("private", view.is_some());
+    set.insert("view", to_bson(&view)?);
+    set.insert("rules", to_bson(&rules)?);
     let changed = channels(&app.db)
-        .find_one_and_update(
-            doc! { "_id": channel._id },
-            doc! { "$set": { "rules": rules } },
-        )
+        .find_one_and_update(doc! { "_id": channel._id }, doc! { "$set": set })
         .return_document(ReturnDocument::After)
-        .await?;
-    if let Some(channel) = changed {
-        if channel.kind == ChannelKind::Voice {
+        .await
+        .map_err(name_taken)?;
+    if let Some(after) = changed {
+        if after.kind == ChannelKind::Voice {
             guild::end_forbidden_calls(&app, guild).await?;
         }
-        show_changed(&app, &channel).await?;
+        let before = if channel.private {
+            &channel.members
+        } else {
+            crowd.everyone()
+        };
+        show_audience(&app, before, &after).await?;
+        // Someone may have changed the groups in the meantime.
+        update_audiences(&app, guild).await?;
     }
     Ok(StatusCode::NO_CONTENT)
 }
@@ -864,6 +1031,12 @@ pub async fn forget_group(
             doc! { "$pull": { "rules.$[].groups": group } },
         )
         .await?;
+    channels(db)
+        .update_many(
+            doc! { "guild_id": guild, "view.groups": group },
+            doc! { "$pull": { "view.groups": group } },
+        )
+        .await?;
     Ok(())
 }
 
@@ -876,7 +1049,7 @@ pub async fn show_changed(app: &App, channel: &ChannelDoc) -> Result<()> {
     Ok(())
 }
 
-/// Takes someone out of a conversation or a private channel, and out of a call in it.
+/// Takes someone out of a group chat.
 pub async fn drop_person(
     app: &App,
     channel: ObjectId,
@@ -902,19 +1075,6 @@ pub async fn drop_person(
     Ok(left)
 }
 
-/// Takes someone who is no longer in a guild out of its private channels.
-pub async fn drop_from_guild(app: &App, guild: ObjectId, person: ObjectId) -> Result<()> {
-    let own: Vec<ChannelDoc> = channels(&app.db)
-        .find(doc! { "guild_id": guild, "private": true, "members": person })
-        .await?
-        .try_collect()
-        .await?;
-    for channel in own {
-        drop_person(app, channel._id, person).await?;
-    }
-    Ok(())
-}
-
 /// Deletes a channel for good, with all its messages. A call in it ends.
 pub async fn delete_channel(
     State(app): State<App>,
@@ -925,13 +1085,7 @@ pub async fn delete_channel(
     if channel.guild_id.is_none() {
         return Err(Error::Invalid("Conversations cannot be deleted"));
     }
-    let public = doc! { "guild_id": channel.guild_id, "private": { "$ne": true } };
-    // The app shows a guild through its channels, so there has to be one that everyone sees.
-    if !channel.private && channels(&app.db).count_documents(public).await? <= 1 {
-        return Err(Error::Invalid(
-            "A guild needs at least one channel that is not private",
-        ));
-    }
+    check_not_last(&app.db, &channel).await?;
     erase(&app.db, channel._id).await?;
     let channel_id = channel._id.to_hex();
     app.sfu.send(Command::Close {
@@ -940,6 +1094,17 @@ pub async fn delete_channel(
     let message = ServerMsg::ChannelDeleted { channel_id };
     app.bus.send(channel.audience(), &message);
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// The app shows a guild through its channels, so there has to be one that everyone sees.
+async fn check_not_last(db: &Database, channel: &ChannelDoc) -> Result<()> {
+    let public = doc! { "guild_id": channel.guild_id, "private": { "$ne": true } };
+    if !channel.private && channels(db).count_documents(public).await? <= 1 {
+        return Err(Error::Invalid(
+            "A guild needs at least one channel that everyone sees",
+        ));
+    }
+    Ok(())
 }
 
 /// Deletes everything that is stored about a channel.
