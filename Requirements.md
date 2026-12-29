@@ -14,7 +14,7 @@
 
 ## Product decisions
 - Guilds, like Slack workspaces and Discord servers: every guild has its own channels and members. People can create guilds, be in several, and join one by invite. Only members can see what is in a guild.
-- Every guild has one owner, who can appoint admins and hand the guild over. The owner and admins manage channels, invites and members; they can let all members invite. Everything else is open to all members.
+- Every guild has one owner, who can appoint admins and hand the guild over. The owner and admins manage channels, invites and members, and can delete everyone's messages; they can let all members invite. Everything else is open to all members.
 - Channels can be private. Only the people in a private channel know that it exists, which is also true for the owner and admins of the guild.
 - Channels have a topic, set by the owner and admins, and pinned messages, which everyone can add.
 - Direct messages between two people and group chats of up to 10, outside of guilds, for people who have a guild in common.

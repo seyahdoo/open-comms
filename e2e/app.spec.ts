@@ -602,6 +602,24 @@ test('the owner and admins manage a guild, others cannot', async ({ browser }) =
   await channel.getByRole('button', { name: 'Save' }).click();
   await expect(cem.page.getByRole('heading', { name: `talk-${id}` })).toBeVisible();
 
+  // Admins can delete what others wrote, but not change it. Members can do neither.
+  await say(cem.page, `rude ${id}`);
+  await expect(message(bob.page, `rude ${id}`)).toBeVisible();
+  await ada.context.request.post(`/api/channels/${text}/messages`, { data: { body: `kind ${id}` } });
+  await openMenu(cem.page, `kind ${id}`);
+  await expect(cem.page.locator('.menu-list').getByRole('button')).toHaveText(['Pin']);
+  await cem.page.keyboard.press('Escape');
+  await openMenu(bob.page, `rude ${id}`);
+  await expect(bob.page.locator('.menu-list').getByRole('button')).toHaveText(['Pin', 'Delete']);
+  await bob.page.keyboard.press('Escape');
+  const { messages } = await (await cem.context.request.get(`/api/channels/${text}/messages`)).json();
+  const [rude, kind] = messages.slice(-2).map((m: { id: string }) => `/api/messages/${m.id}`);
+  expect((await cem.context.request.delete(kind)).status()).toBe(403);
+  expect((await bob.context.request.patch(rude, { data: { body: 'x' } })).status()).toBe(403);
+  await act(bob.page, `rude ${id}`, 'Delete');
+  await expect(cem.page.getByText(`rude ${id}`)).toHaveCount(0);
+  await expect(cem.page.getByText(`kind ${id}`)).toBeVisible();
+
   // Deleting a channel ends the call in it.
   await joinVoice(cem.page);
   await bob.page.getByRole('button', { name: 'Lounge', exact: true }).click();

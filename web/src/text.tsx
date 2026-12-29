@@ -171,6 +171,10 @@ function MessageRow({ message, children }: { message: Message; children?: Compon
   const sent = new Date(message.created_at);
   const row = useRef<HTMLElement>(null);
   const isTarget = store.target.value === message.id;
+  const deleteQuestion =
+    message.author_id === mine
+      ? 'Delete this message?'
+      : `Delete this message by ${message.author_name} for everyone?`;
 
   useEffect(() => {
     if (!isTarget) return;
@@ -258,10 +262,10 @@ function MessageRow({ message, children }: { message: Message; children?: Compon
                 <Icon name="pin" />
                 {message.pinned ? 'Unpin' : 'Pin'}
               </button>
-              {message.author_id === mine && (
+              {(message.author_id === mine || store.managing.value) && (
                 <button
                   class="error"
-                  onClick={() => confirm('Delete this message?') && store.remove(message)}
+                  onClick={() => confirm(deleteQuestion) && store.remove(message)}
                 >
                   <Icon name="trash" />
                   Delete

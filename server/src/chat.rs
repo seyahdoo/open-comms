@@ -956,7 +956,9 @@ pub async fn edit_message(
 ) -> Result<StatusCode> {
     let body = valid_body(&input.body)?;
     let change = doc! { "$set": { "body": body, "edited": true } };
-    let (channel, message) = change_own(&app, &user, &id, change).await?;
+    let id = parse_id(&id)?;
+    let channel = channel_of(&app, &user, id).await?;
+    let message = change_message(&app, id, Some(user.id), change).await?;
     let event = ServerMsg::MessageChanged {
         message: message.into(),
         root_reply_count: None,
@@ -974,7 +976,14 @@ pub async fn delete_message(
         "$set": { "body": "", "reactions": {}, "deleted": true },
         "$unset": { "pinned_at": "" },
     };
-    let (channel, message) = change_own(&app, &user, &id, change).await?;
+    let id = parse_id(&id)?;
+    let channel = channel_of(&app, &user, id).await?;
+    let moderates = match channel.guild_id {
+        Some(guild) => guild::has_admin(&app.db, guild, &[user.id]).await?,
+        None => false, // Conversations outside of guilds have no admins.
+    };
+    let author = (!moderates).then_some(user.id);
+    let message = change_message(&app, id, author, change).await?;
     let root_reply_count = match message.root_id {
         None => None,
         Some(root) => messages(&app.db)
@@ -991,25 +1000,23 @@ pub async fn delete_message(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// Updates a message, provided the user wrote it and has not deleted it. Also returns the
-/// channel that it is in.
-async fn change_own(
+/// Updates a message, unless it is deleted or by someone else than `author`.
+async fn change_message(
     app: &App,
-    user: &User,
-    id: &str,
+    id: ObjectId,
+    author: Option<ObjectId>,
     update: Document,
-) -> Result<(ChannelDoc, MessageDoc)> {
-    let id = parse_id(id)?;
-    let channel = channel_of(app, user, id).await?;
+) -> Result<MessageDoc> {
+    let mut filter = doc! { "_id": id, "deleted": { "$ne": true } };
+    if let Some(author) = author {
+        filter.insert("author_id", author);
+    }
     let changed = messages(&app.db)
-        .find_one_and_update(
-            doc! { "_id": id, "author_id": user.id, "deleted": { "$ne": true } },
-            update,
-        )
+        .find_one_and_update(filter, update)
         .return_document(ReturnDocument::After)
         .await?;
     if let Some(message) = changed {
-        return Ok((channel, message));
+        return Ok(message);
     }
     Err(
         match messages(&app.db).find_one(doc! { "_id": id }).await? {

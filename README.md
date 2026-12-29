@@ -11,7 +11,7 @@ for what it is meant to do.
 - **App:** can be installed on phones and computers, with notifications for new messages and, if wanted, for
   people joining a voice channel.
 - **Accounts:** by invite only, with a name and a password. Everyone in a guild can use all of its channels; only
-  the author can edit or delete a message. The owner and admins of a guild manage it.
+  the author can edit a message. The owner and admins of a guild manage it.
 
 ## Run
 
@@ -40,6 +40,7 @@ the guild above the channels to see its members or leave it, and to manage it.
 | Read, write, talk, share the screen | yes | yes | yes |
 | Invite people | if allowed in the guild's settings | yes | yes |
 | Pin messages | yes | yes | yes |
+| Delete other people's messages | | yes | yes |
 | Add, change and delete channels | | yes | yes |
 | Rename the guild, cancel open invites | | yes | yes |
 | Remove people | | only members | yes |
@@ -208,4 +209,3 @@ conflicting offers to untangle. All media uses a single UDP port.
   person from signing in, though not to sign them out.
 - Guilds cannot be deleted. When the last member leaves a guild, its messages stay in the database, but
   nobody can open it any more.
-- The owner and admins cannot delete other people's messages, except with the whole channel.
