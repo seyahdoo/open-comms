@@ -142,6 +142,15 @@ a {
   box-shadow: 0 0 0 2px var(--side), 0 0 0 4px var(--speaking);
 }
 
+select {
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--raised);
+  color: inherit;
+  font: inherit;
+}
+
 input,
 textarea {
   width: 100%;
@@ -1179,6 +1188,30 @@ dialog.viewer {
 
 .viewer-bar .name {
   flex: 1;
+}
+
+.found-message .place {
+  display: block;
+  color: var(--dim);
+  font-size: 12px;
+}
+
+dialog.search {
+  margin-top: 6vh;
+}
+
+.search-form {
+  display: flex;
+  gap: 8px;
+}
+
+.search-form input {
+  flex: 1;
+  width: 0;
+}
+
+.search-form select {
+  max-width: 40%;
 }
 
 .found-file {

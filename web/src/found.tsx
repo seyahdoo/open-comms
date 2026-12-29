@@ -10,24 +10,27 @@ interface Props {
   messages: Message[];
   /** What to say when there are none. */
   empty: string;
+  /** Whether to say where each was written. */
+  places?: boolean;
   /** Runs before a message is shown in its channel. */
   onOpen: () => void;
 }
 
-export function FoundMessages({ messages, empty, onOpen }: Props) {
+export function FoundMessages({ messages, empty, places = false, onOpen }: Props) {
   if (!messages.length) return <p>{empty}</p>;
   return (
     <ul class="found">
       {messages.map((m) => (
         <li key={m.id}>
-          <FoundMessage message={m} onOpen={onOpen} />
+          <FoundMessage message={m} place={places} onOpen={onOpen} />
         </li>
       ))}
     </ul>
   );
 }
 
-export function FoundMessage({ message, onOpen }: { message: Message; onOpen: () => void }) {
+export function FoundMessage(props: { message: Message; place: boolean; onOpen: () => void }) {
+  const { message, place, onOpen } = props;
   return (
     <button
       class="found-message"
@@ -42,6 +45,7 @@ export function FoundMessage({ message, onOpen }: { message: Message; onOpen: ()
           <strong>{message.author_name}</strong>
           <small>{new Date(message.created_at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}</small>
         </span>
+        {place && <small class="place">{store.placeOf(message.channel_id)}</small>}
         <span class="body">{plain(message.body)}</span>
         {message.files.map((f) => (
           <span key={f.id} class="found-file">

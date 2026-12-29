@@ -279,6 +279,9 @@ export const api = {
   /** The newest messages of a channel, or those next to the one with this id. */
   messages: (channel: string, side?: 'before' | 'after' | 'around', id?: string) =>
     call<Page>('GET', `/channels/${channel}/messages${side ? `?${side}=${id}` : ''}`),
+  /** The newest messages with all of the words, in what we can see. */
+  search: (search: { text: string; guild?: string; channel?: string; before?: string }) =>
+    call<{ messages: Message[]; has_more: boolean }>('GET', `/search?${new URLSearchParams(search)}`),
   pins: (channel: string) => call<Message[]>('GET', `/channels/${channel}/pins`),
   pin: (message: string, on: boolean) =>
     call<void>(on ? 'PUT' : 'DELETE', `/messages/${message}/pin`),

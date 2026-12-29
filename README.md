@@ -63,6 +63,12 @@ Files are stored in the database, so whatever backs up the `mongo` volume covers
 size, so keep an eye on the free space. One file can have 50 MB, which `MAX_UPLOAD_MB` in `.env` changes. A
 proxy in front of the app may have a limit of its own.
 
+### Search
+
+The magnifying glass on top, or Ctrl+K, finds messages in everything you can see. A message has to contain all
+of the words, in any order; parts of words count too, and so do the names of files. Accents and big letters
+make no difference, so `isik` also finds `IŞIK` and `ışık`.
+
 ### Guilds
 
 The bar on the left lists your guilds, and "+" there creates one or joins one by invite. Click the name of
@@ -215,6 +221,7 @@ docker compose -p open-comms-test down -v
 | `server/src/mention.rs` | Finds who a message mentions |
 | `server/src/preview.rs` | Previews of the pages that messages link to |
 | `server/src/files.rs` | Files in messages |
+| `server/src/search.rs` | Finds messages |
 | `server/src/push.rs` | Notifications for devices that do not have the app on screen |
 | `server/src/ws.rs` | The WebSocket that carries live updates and voice signalling |
 | `server/src/sfu.rs` | The voice and screen-share relay |
@@ -239,6 +246,8 @@ conflicting offers to untangle. All media uses a single UDP port.
 - Notifications stop when a login ends, which is after 30 days, until the person signs in again.
 - Earpiece or loudspeaker can be chosen during a call on iPhones with iOS 26 or later, and in Chrome on
   Android. The screen stays on at the ear, because web apps cannot turn it off.
+- Searching goes through the messages one by one. Among 300,000 of them, common words were found at once and
+  rare ones took 2 seconds. Millions would need a search index.
 - Files are passed on as they are. Photos can contain the place where they were taken.
 - Voice can still cut out on phones while the app is in the background.
 - There is no TURN server, so voice fails on networks that block UDP.

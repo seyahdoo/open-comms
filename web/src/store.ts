@@ -51,6 +51,14 @@ export function titleOf(channel: Channel): string {
   return others.map((m) => m.name).join(', ') || 'Only you';
 }
 
+/** Where a message was written, for lists with messages from several channels. */
+export function placeOf(channelId: string): string {
+  const channel = channels.value.find((c) => c.id === channelId);
+  if (!channel) return '';
+  const home = guilds.value.find((g) => g.id === channel.guild_id);
+  return home ? `#${channel.name} · ${home.name}` : titleOf(channel);
+}
+
 /** Whether we may change a channel and who is in it. The server checks it again. */
 export function manages(channel: Channel): boolean {
   if (channel.kind === 'group') return true;

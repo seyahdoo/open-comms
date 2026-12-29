@@ -116,7 +116,7 @@ pub enum Level {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
-struct MessageDoc {
+pub struct MessageDoc {
     _id: ObjectId,
     channel_id: ObjectId,
     /// Top-level message of the thread; null when this is one.
@@ -287,7 +287,7 @@ pub fn channels(db: &Database) -> Collection<ChannelDoc> {
     db.collection("channels")
 }
 
-fn messages(db: &Database) -> Collection<MessageDoc> {
+pub fn messages(db: &Database) -> Collection<MessageDoc> {
     db.collection("messages")
 }
 
@@ -428,18 +428,22 @@ pub async fn reach(
     Ok((format!(" · {guild}"), people))
 }
 
-/// The channels of all guilds that the user is in, and their conversations.
-pub async fn list_channels(State(app): State<App>, user: User) -> Result<Json<Vec<OwnChannel>>> {
-    let guilds = guild::of_user(&app.db, user.id).await?;
-    let mut all: Vec<ChannelDoc> = channels(&app.db)
+/// Everything that the user can see: the channels of their guilds, and their conversations.
+pub async fn visible(db: &Database, user: ObjectId) -> mongodb::error::Result<Vec<ChannelDoc>> {
+    let guilds = guild::of_user(db, user).await?;
+    channels(db)
         .find(doc! { "$or": [
             { "guild_id": { "$in": guilds }, "private": { "$ne": true } },
-            { "members": user.id },
+            { "members": user },
         ] })
         .sort(doc! { "_id": 1 })
         .await?
         .try_collect()
-        .await?;
+        .await
+}
+
+pub async fn list_channels(State(app): State<App>, user: User) -> Result<Json<Vec<OwnChannel>>> {
+    let mut all = visible(&app.db, user.id).await?;
     // Someone who only thought about writing has not said anything yet.
     all.retain(|c| {
         c.kind != ChannelKind::Direct || c.last_message.is_some() || c.opened_by.contains(&user.id)

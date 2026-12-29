@@ -8,6 +8,7 @@ import { Conversations, NewChat, NoConversation } from './direct';
 import { codeIn, GuildHeader, GuildRail, Invite, invitedWith, NoGuild } from './guilds';
 import { Icon } from './icons';
 import { NotificationChoice, PingCount } from './mention';
+import { SearchButton } from './search';
 import { connected } from './socket';
 import * as sound from './sound';
 import * as store from './store';
@@ -145,6 +146,7 @@ function Main() {
           {channel && <ChannelIcon channel={channel} />}
           <h1>{channel && store.titleOf(channel)}</h1>
           {!connected.value && <span class="offline">Reconnecting…</span>}
+          {store.loaded.value && <SearchButton />}
           {channel && (
             <Fragment key={channel.id}>
               {channel.kind !== 'voice' && <NotificationChoice channel={channel} />}

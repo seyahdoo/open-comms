@@ -1215,6 +1215,63 @@ test('files can be sent, seen by who can see the message, and are deleted with i
   expect([...ada.errors, ...bob.errors, ...eve.errors]).toEqual([]);
 });
 
+test('messages can be found again, but only by who can see them', async ({ browser }) => {
+  const { people, guild } = await newCrew(browser, 'ada', 'bob');
+  const [ada, bob] = people as [Person, Person];
+  const id = unique();
+  await say(ada.page, `Işıklı ŞEHİR **${id}** (100%)`);
+  await say(ada.page, `another ${id}`);
+  await reply(ada.page, `another ${id}`, `deep reply ${id}`);
+  await openChat(ada.page, bob.name);
+  await say(ada.page, `between us ${id}`);
+
+  await bob.page.keyboard.press('Control+k');
+  const dialog = bob.page.getByRole('dialog', { name: 'Search' });
+  const box = dialog.getByRole('searchbox', { name: 'Search messages' });
+  const results = dialog.getByRole('listitem');
+  await box.fill(id);
+  await expect(results).toHaveCount(4);
+  await expect(results.first()).toContainText(ada.name);
+  await box.fill(`${id} isikli sehir`);
+  await expect(results).toHaveCount(1);
+  await expect(results).toContainText('#general · Crew');
+  await box.fill(`(100%) ${id.toUpperCase()}`);
+  await expect(results).toHaveCount(1);
+  await box.fill(`.* ${id}`);
+  await expect(dialog).toContainText('Nothing found');
+  await box.fill(id);
+  await dialog.getByLabel('Where').selectOption({ label: 'general' });
+  await expect(results).toHaveCount(3);
+  if (process.env.SHOTS) await bob.page.screenshot({ path: `${process.env.SHOTS}/search.png` });
+
+  // A reply is shown in its place.
+  await results.filter({ hasText: 'deep reply' }).getByRole('button').click();
+  await expect(dialog).toBeHidden();
+  await expect(message(bob.page, `deep reply ${id}`)).toBeInViewport();
+
+  // Others find nothing, also when they name the guild.
+  const eve = await newUser(browser, 'eve');
+  for (const more of ['', `&guild=${guild}`]) {
+    const answer = await eve.context.request.get(`/api/search?text=${id}${more}`);
+    expect((await answer.json()).messages).toEqual([]);
+  }
+  expect((await eve.context.request.get('/api/search?text=%20')).status()).toBe(400);
+
+  // Older ones come in portions.
+  const channels = await (await ada.context.request.get('/api/channels')).json();
+  const channel = channels.find((c: any) => c.guild_id === guild && c.kind === 'text').id;
+  for (let i = 0; i < 31; i++) {
+    await ada.context.request.post(`/api/channels/${channel}/messages`, { data: { body: `many ${id} ${i}` } });
+  }
+  await bob.page.getByRole('button', { name: 'Search' }).click();
+  await box.fill(`many ${id}`);
+  await expect(results).toHaveCount(30);
+  await dialog.getByRole('button', { name: 'Show older ones' }).click();
+  await expect(results).toHaveCount(31);
+  await expect(results.last()).toContainText(`many ${id} 0`);
+  expect([...ada.errors, ...bob.errors]).toEqual([]);
+});
+
 test('links show what is behind them, and authors can remove that', async ({ browser }) => {
   const [ada, bob] = await Promise.all([newUser(browser, 'ada'), newUser(browser, 'bob')]);
   const id = unique();

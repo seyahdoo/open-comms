@@ -9,6 +9,7 @@ mod guild;
 mod mention;
 mod preview;
 mod push;
+mod search;
 mod sfu;
 mod ws;
 
@@ -137,6 +138,7 @@ async fn main() -> anyhow::Result<()> {
             delete(direct::remove_person),
         )
         .route("/channels/{id}/pins", get(chat::list_pins))
+        .route("/search", get(search::search))
         .route("/people", get(direct::list_people))
         .route("/chats", post(direct::open))
         .route(
