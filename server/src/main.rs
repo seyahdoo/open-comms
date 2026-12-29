@@ -3,6 +3,7 @@ mod chat;
 mod config;
 mod error;
 mod events;
+mod guild;
 mod push;
 mod sfu;
 mod ws;
@@ -13,7 +14,7 @@ use axum::{
     Router,
     extract::DefaultBodyLimit,
     http::{HeaderName, HeaderValue, header},
-    routing::{get, patch, post, put},
+    routing::{delete, get, patch, post, put},
 };
 use mongodb::Database;
 use tower_http::{
@@ -56,8 +57,13 @@ async fn main() -> anyhow::Result<()> {
             ("reset-password", Some(name)) => {
                 auth::reset_password(&config::database().await?, &name).await
             }
+            ("make-owner", Some(name)) => {
+                guild::make_owner(&config::database().await?, &name).await
+            }
             ("invite", None) => auth::print_invite(&config::database().await?).await,
-            _ => anyhow::bail!("usage: open-comms [invite | reset-password NAME]"),
+            _ => {
+                anyhow::bail!("usage: open-comms [invite | reset-password NAME | make-owner NAME]")
+            }
         };
     }
 
@@ -65,7 +71,8 @@ async fn main() -> anyhow::Result<()> {
 
     let db = config::database().await?;
     auth::prepare(&db).await?;
-    chat::prepare(&db).await?;
+    let original = guild::prepare(&db).await?;
+    chat::prepare(&db, original).await?;
 
     let push = push::Push::new(&db).await?;
 
@@ -85,14 +92,30 @@ async fn main() -> anyhow::Result<()> {
     let api = Router::new()
         .route("/health", get(|| async { "ok" }))
         .route("/register", post(auth::register))
-        .route("/invites", post(auth::create_invite))
         .route("/login", post(auth::login))
         .route("/logout", post(auth::logout))
         .route("/me", get(auth::me))
         .route("/password", post(auth::change_password))
+        .route("/guilds", get(guild::list).post(guild::create))
+        .route("/guilds/join", post(guild::join))
+        .route("/guilds/{id}", patch(guild::update))
+        .route("/guilds/{id}/members", get(guild::list_members))
+        .route("/guilds/{id}/members/me", delete(guild::leave))
+        .route("/guilds/{id}/members/{user}", delete(guild::remove_member))
+        .route("/guilds/{id}/members/{user}/role", put(guild::set_role))
+        .route(
+            "/guilds/{id}/invites",
+            get(guild::count_invites)
+                .post(guild::create_invite)
+                .delete(guild::cancel_invites),
+        )
         .route(
             "/channels",
             get(chat::list_channels).post(chat::create_channel),
+        )
+        .route(
+            "/channels/{id}",
+            patch(chat::rename_channel).delete(chat::delete_channel),
         )
         .route(
             "/channels/{id}/messages",

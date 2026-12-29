@@ -3,12 +3,14 @@
 Text and voice channels in the browser, on your own server. See [Requirements.md](Requirements.md)
 for what it is meant to do.
 
+- **Guilds:** groups with their own channels and members, like Slack workspaces and Discord servers. Only
+  members can see what is in a guild.
 - **Text:** messages, replies to replies (folded away inside the message), emoji reactions, all live.
 - **Voice:** relayed by the server, with screen, window and audio sharing.
 - **App:** can be installed on phones and computers, with notifications for new messages and, if wanted, for
   people joining a voice channel.
-- **Accounts:** by invite only, with a name and a password. Everyone who is signed in can use every channel; only the
-  author can edit or delete a message.
+- **Accounts:** by invite only, with a name and a password. Everyone in a guild can use all of its channels; only
+  the author can edit or delete a message. The owner and admins of a guild manage it.
 
 ## Run
 
@@ -20,9 +22,35 @@ You need Docker.
 3. `docker compose exec app open-comms invite` prints an invite code for the first account.
 4. Open http://localhost:8080, choose "I have an invite" and enter the code.
 
-Everyone with an account can invite others with "Invite" at the bottom of the channel list. A link
-creates one account and works for 7 days. It starts with the address you have the app open at, so make
-it at an address that the other person can reach.
+The owner and admins of a guild can invite others to it, with "Invite" at the bottom of the channel list. A
+link lets one person in, with a new account or the one they have, and works for 7 days. It starts with
+the address you have the app open at, so make it at an address that the other person can reach.
+
+### Guilds
+
+The bar on the left lists your guilds, and "+" there creates one or joins one by invite. Click the name of
+the guild above the channels to see its members or leave it, and to manage it.
+
+| | Member | Admin | Owner |
+| --- | --- | --- | --- |
+| Read, write, talk, share the screen | yes | yes | yes |
+| Invite people | if allowed in the guild's settings | yes | yes |
+| Add, rename and delete channels | | yes | yes |
+| Rename the guild, cancel open invites | | yes | yes |
+| Remove people | | only members | yes |
+| Appoint admins, hand the guild over | | | yes |
+
+Whoever creates a guild owns it. Removing someone also cancels the invites they made. Deleting a channel
+deletes its messages for good.
+
+A new server starts with one guild, "Open Comms", which is also where invites from the command line lead.
+On a server from before there were guilds, it holds all channels and everybody who had an account.
+Its owner is the person with the oldest account. They can hand it over in the app, or whoever runs the
+server can choose someone else in the guild:
+
+```
+docker compose exec app open-comms make-owner NAME
+```
 
 `docker compose stop` stops it, and `docker compose down` removes the containers. Both keep the data.
 `docker compose down -v` also deletes the data.
@@ -36,10 +64,10 @@ Both need HTTPS with a proper certificate (or localhost). The buttons are at the
 - **iPhone, iPad:** open the Share menu and choose "Add to Home Screen". Notifications only work in the
   app on the Home Screen, so turn them on there.
 
-A device with notifications on gets one for every message by someone else, unless it has the app on
-screen. They go through the push service of the browser's maker (Google, Apple, Mozilla or Microsoft),
-which sees when something is sent and to which device, but not what: the text is encrypted. The server
-must be able to reach these services over HTTPS.
+A device with notifications on gets one for every message by someone else in your guilds, unless it has
+the app on screen. They go through the push service of the browser's maker (Google, Apple, Mozilla or
+Microsoft), which sees when something is sent and to which device, but not what: the text is encrypted.
+The server must be able to reach these services over HTTPS.
 
 With notifications on, the bell opens their settings. There, a device can also ask for a notification when
 someone joins a voice channel. People who are in that channel already do not get one, and neither does
@@ -131,11 +159,13 @@ docker compose -p open-comms-test down -v
 | Path | What it is |
 | --- | --- |
 | `server/src/auth.rs` | Accounts and login sessions |
+| `server/src/guild.rs` | Guilds and who is in them |
 | `server/src/chat.rs` | Channels, messages, replies, reactions |
 | `server/src/push.rs` | Notifications for devices that do not have the app on screen |
 | `server/src/ws.rs` | The WebSocket that carries live updates and voice signalling |
 | `server/src/sfu.rs` | The voice and screen-share relay |
 | `web/src/store.ts` | Client state and actions |
+| `web/src/guilds.tsx` | The list of guilds, their settings and invites |
 | `web/src/device.ts` | Installing the app, and turning on notifications |
 | `web/public/sw.js` | Shows the notifications, also while the app is closed |
 | `web/src/voice.ts` | The client's side of voice |
@@ -157,4 +187,6 @@ conflicting offers to untangle. All media uses a single UDP port.
 - There is no TURN server, so voice fails on networks that block UDP.
 - After 10 wrong passwords a name is locked for 15 minutes. Someone could use that to keep another
   person from signing in, though not to sign them out.
-- Channels cannot be renamed or deleted yet.
+- Guilds cannot be deleted. When the last member leaves a guild, its messages stay in the database, but
+  nobody can open it any more.
+- The owner and admins cannot delete other people's messages, except with the whole channel.

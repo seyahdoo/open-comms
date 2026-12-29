@@ -19,7 +19,7 @@ use axum::{
     http::{HeaderMap, HeaderValue, StatusCode, header, request::Parts},
     response::{IntoResponse, Response},
 };
-use bson::{DateTime, doc, oid::ObjectId};
+use bson::{Bson, DateTime, Document, doc, oid::ObjectId};
 use mongodb::{Database, IndexModel, options::IndexOptions};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -27,6 +27,7 @@ use sha2::{Digest, Sha256};
 use crate::{
     App,
     error::{Error, Result, is_duplicate},
+    guild,
     push::Subscription,
 };
 
@@ -44,6 +45,9 @@ struct UserDoc {
     name_key: String,
     password: String,
     created_at: DateTime,
+    /// The guilds this person is in. Only guild.rs changes it afterwards.
+    #[serde(default)]
+    guilds: Vec<ObjectId>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -57,12 +61,17 @@ pub struct SessionDoc {
     pub push: Option<Subscription>,
 }
 
-/// Allows creating one account. Like sessions, only the hash of the code is stored.
+/// Lets one person into a guild, with a new or an existing account. Like sessions, only the
+/// hash of the code is stored.
 #[derive(Serialize, Deserialize)]
-struct InviteDoc {
+pub struct InviteDoc {
     _id: String,
     /// Missing when it was made on the command line.
     created_by: Option<ObjectId>,
+    /// Missing when it was made on the command line, or before there were guilds. Then it
+    /// leads to the original one.
+    #[serde(default)]
+    guild_id: Option<ObjectId>,
     expires_at: DateTime,
 }
 
@@ -154,11 +163,6 @@ pub struct Registration {
     invite: String,
 }
 
-#[derive(Serialize)]
-pub struct InviteJson {
-    code: String,
-}
-
 pub async fn prepare(db: &Database) -> mongodb::error::Result<()> {
     users(db)
         .create_index(
@@ -195,16 +199,9 @@ pub async fn register(
     headers: HeaderMap,
     Json(input): Json<Registration>,
 ) -> Result<Response> {
-    let bad_invite = || Error::Forbidden("This invite is not valid. Ask for a new one");
     // Checked first, so that without an invite nobody learns which names exist or
     // makes the server hash passwords.
-    let invite = doc! {
-        "_id": digest(input.invite.trim()),
-        "expires_at": { "$gt": DateTime::now() },
-    };
-    if invites(&app.db).find_one(invite.clone()).await?.is_none() {
-        return Err(bad_invite());
-    }
+    let guild_id = check_invite(&app.db, &input.invite).await?;
     let name = valid_name(&input.name)?.to_owned();
     check_new_password(&input.password)?;
 
@@ -214,20 +211,19 @@ pub async fn register(
         name,
         password: hash_password(&app, input.password).await?,
         created_at: DateTime::now(),
+        guilds: vec![guild_id],
     };
-    // Taking the invite is atomic, so two people cannot both use it.
-    let Some(invite) = invites(&app.db).find_one_and_delete(invite).await? else {
-        return Err(bad_invite());
-    };
+    let invite = take_invite(&app.db, &input.invite).await?;
     if let Err(e) = users(&app.db).insert_one(&user).await {
         // No account was made, so the invite can be used again.
-        invites(&app.db).insert_one(invite).await?;
+        return_invite(&app.db, invite).await?;
         return Err(if is_duplicate(&e) {
             Error::Conflict("That name is already taken")
         } else {
             e.into()
         });
     }
+    guild::own_if_first(&app.db, user._id, guild_id).await?;
     start_session(&app, &headers, StatusCode::CREATED, user._id, user.name).await
 }
 
@@ -258,30 +254,81 @@ pub async fn login(
     start_session(&app, &headers, StatusCode::OK, user._id, user.name).await
 }
 
-/// Everyone who is signed in can invite, in line with the permissive rules elsewhere.
-pub async fn create_invite(
-    State(app): State<App>,
-    user: User,
-) -> Result<(StatusCode, Json<InviteJson>)> {
-    let code = new_invite(&app.db, Some(user.id))
-        .await
-        .map_err(Error::Internal)?;
-    Ok((StatusCode::CREATED, Json(InviteJson { code })))
+const BAD_INVITE: Error = Error::Forbidden("This invite is not valid. Ask for a new one");
+
+fn valid_invite(code: &str) -> Document {
+    doc! { "_id": digest(code.trim()), "expires_at": { "$gt": DateTime::now() } }
 }
 
-/// For the server's administrator, and the only way to the first account: `open-comms invite`.
-pub async fn print_invite(db: &Database) -> anyhow::Result<()> {
-    println!("{}", new_invite(db, None).await?);
+/// The guild that an invite leads to. Does not use it up.
+pub async fn check_invite(db: &Database, code: &str) -> Result<ObjectId> {
+    let invite = invites(db).find_one(valid_invite(code)).await?;
+    match invite.ok_or(BAD_INVITE)?.guild_id {
+        Some(guild) => Ok(guild),
+        None => guild::original(db).await,
+    }
+}
+
+/// Uses an invite up. This is atomic, so two people cannot both do it.
+pub async fn take_invite(db: &Database, code: &str) -> Result<InviteDoc> {
+    let invite = invites(db).find_one_and_delete(valid_invite(code)).await?;
+    invite.ok_or(BAD_INVITE)
+}
+
+/// The open invites to a guild. Those without a guild lead to the original one.
+fn invites_to(guild: ObjectId, original: bool) -> Document {
+    let mut ids = vec![Bson::ObjectId(guild)];
+    if original {
+        ids.push(Bson::Null);
+    }
+    doc! { "guild_id": { "$in": ids }, "expires_at": { "$gt": DateTime::now() } }
+}
+
+pub async fn count_invites(db: &Database, guild: ObjectId, original: bool) -> Result<u64> {
+    let filter = invites_to(guild, original);
+    Ok(invites(db).count_documents(filter).await?)
+}
+
+/// Cancels the open invites to a guild, either all or those that one person made.
+pub async fn cancel_invites(
+    db: &Database,
+    guild: ObjectId,
+    original: bool,
+    made_by: Option<ObjectId>,
+) -> Result<()> {
+    let mut filter = invites_to(guild, original);
+    if let Some(user) = made_by {
+        filter.insert("created_by", user);
+    }
+    invites(db).delete_many(filter).await?;
     Ok(())
 }
 
-async fn new_invite(db: &Database, created_by: Option<ObjectId>) -> anyhow::Result<String> {
+/// Makes an invite usable again, when what it was taken for did not work.
+pub async fn return_invite(db: &Database, invite: InviteDoc) -> Result<()> {
+    invites(db).insert_one(invite).await?;
+    Ok(())
+}
+
+/// For the server's administrator, and the only way to the first account: `open-comms invite`.
+/// Leads to the original guild.
+pub async fn print_invite(db: &Database) -> anyhow::Result<()> {
+    println!("{}", new_invite(db, None, None).await?);
+    Ok(())
+}
+
+pub async fn new_invite(
+    db: &Database,
+    created_by: Option<ObjectId>,
+    guild_id: Option<ObjectId>,
+) -> anyhow::Result<String> {
     let code = random_hex::<16>()?;
     let lifetime = Duration::from_secs(INVITE_DAYS * 24 * 60 * 60);
     invites(db)
         .insert_one(InviteDoc {
             _id: digest(&code),
             created_by,
+            guild_id,
             expires_at: DateTime::now().saturating_add_duration(lifetime),
         })
         .await?;

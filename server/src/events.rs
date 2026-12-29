@@ -1,10 +1,14 @@
 //! Messages exchanged over the WebSocket.
 
 use axum::extract::ws::Utf8Bytes;
+use bson::oid::ObjectId;
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
 
-use crate::chat::{Channel, Message, Reaction};
+use crate::{
+    chat::{Channel, Message, Reaction},
+    guild::Guild,
+};
 
 #[derive(Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -14,8 +18,25 @@ pub enum ServerMsg {
         session: u64,
         voice: Vec<VoiceRoom>,
     },
+    /// This user is now in a guild. Carries who is in its voice channels.
+    GuildJoined {
+        guild: Guild,
+        voice: Vec<VoiceRoom>,
+    },
+    GuildLeft {
+        guild_id: String,
+    },
+    GuildChanged {
+        guild: Guild,
+    },
     ChannelCreated {
         channel: Channel,
+    },
+    ChannelChanged {
+        channel: Channel,
+    },
+    ChannelDeleted {
+        channel_id: String,
     },
     /// `root_reply_count` is set when the message is a reply.
     MessageCreated {
@@ -119,21 +140,40 @@ pub struct Participant {
     pub sharing: bool,
 }
 
-/// Fans events out to every connected client.
 #[derive(Clone)]
-pub struct Bus(broadcast::Sender<Utf8Bytes>);
+pub enum Event {
+    /// An encoded message for everyone in a guild.
+    Message(ObjectId, Utf8Bytes),
+    Joined {
+        user: ObjectId,
+        id: ObjectId,
+        guild: Guild,
+    },
+    Left {
+        user: ObjectId,
+        id: ObjectId,
+    },
+}
+
+/// Hands events to every connection, which passes on what its user may see.
+#[derive(Clone)]
+pub struct Bus(broadcast::Sender<Event>);
 
 impl Bus {
     pub fn new() -> Self {
         Self(broadcast::channel(1024).0)
     }
 
-    pub fn send(&self, msg: &ServerMsg) {
-        // An error only means that nobody is connected.
-        let _ = self.0.send(encode(msg));
+    pub fn send(&self, guild: ObjectId, msg: &ServerMsg) {
+        self.publish(Event::Message(guild, encode(msg)));
     }
 
-    pub fn subscribe(&self) -> broadcast::Receiver<Utf8Bytes> {
+    pub fn publish(&self, event: Event) {
+        // An error only means that nobody is connected.
+        let _ = self.0.send(event);
+    }
+
+    pub fn subscribe(&self) -> broadcast::Receiver<Event> {
         self.0.subscribe()
     }
 }
