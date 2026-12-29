@@ -933,6 +933,7 @@ test('topics and pinned messages are there for everyone, and lead back in time',
   const settings = ada.page.getByRole('dialog', { name: 'Channel settings' });
   await settings.getByLabel('Topic').fill(`All about ${id}`);
   await settings.getByRole('button', { name: 'Save' }).click();
+  await expect(settings).toBeHidden();
   await expect(bob.page.getByRole('button', { name: `Topic: All about ${id}` })).toBeVisible();
 
   await say(ada.page, `rules ${id}`);
@@ -1542,6 +1543,93 @@ test('a shared screen reaches others, with sound, also when they join later', as
   await joinVoice(cem!.page);
   await expect.poll(() => picture(cem!.page)).toBe('green');
   expect([...ada!.errors, ...bob!.errors, ...cem!.errors]).toEqual([]);
+});
+
+test('cameras reach others in the call, next to a shared screen', async ({ browser }) => {
+  const [ada, bob, cem] = (await Promise.all(['ada', 'bob', 'cem'].map((n) => newUser(browser, n)))) as [
+    Person,
+    Person,
+    Person,
+  ];
+  await joinVoice(ada.page);
+  await joinVoice(bob.page);
+  const controls = ada.page.getByRole('main');
+  /** How far a video has played, which only moves on when pictures arrive. */
+  const plays = async (page: Page, label: string) => {
+    const video = page.getByLabel(label, { exact: true });
+    const frames = () =>
+      video.evaluate((v: HTMLVideoElement) => (v.videoWidth ? v.getVideoPlaybackQuality().totalVideoFrames : 0));
+    await expect.poll(frames).toBeGreaterThan(0);
+    const before = await frames();
+    await expect.poll(frames).toBeGreaterThan(before + 10);
+  };
+
+  // Twice, because starting again reuses the same connection.
+  for (let round = 0; round < 2; round++) {
+    await controls.getByRole('button', { name: 'Turn camera on' }).click();
+    await plays(ada.page, 'Your camera');
+    await plays(bob.page, `${ada.name}'s camera`);
+    if (round === 0) {
+      await controls.getByRole('button', { name: 'Turn camera off' }).click();
+      await expect(bob.page.locator('video')).toHaveCount(0);
+      await expect(ada.page.locator('video')).toHaveCount(0);
+    }
+  }
+  await expectNewSound(bob.page, 1);
+
+  // Both ways, for someone who joins later, and together with a screen.
+  await bob.page.getByRole('main').getByRole('button', { name: 'Turn camera on' }).click();
+  await plays(ada.page, `${bob.name}'s camera`);
+  await ada.page.getByRole('main').getByRole('button', { name: 'Share screen' }).click();
+  await joinVoice(cem.page);
+  await plays(cem.page, `${ada.name}'s camera`);
+  await plays(cem.page, `${bob.name}'s camera`);
+  await plays(cem.page, `${ada.name}'s screen`);
+  await expectNewSound(cem.page, 3);
+  if (process.env.SHOTS) {
+    await cem.page.screenshot({ path: `${process.env.SHOTS}/cameras.png` });
+    await cem.page.setViewportSize({ width: 390, height: 780 });
+    await cem.page.waitForTimeout(500);
+    await cem.page.screenshot({ path: `${process.env.SHOTS}/cameras-phone.png` });
+  }
+  const sideways = await cem.page.locator('.voice').evaluate((el) => el.scrollWidth - el.clientWidth);
+  expect(sideways).toBe(0);
+
+  // The camera is off once the call is over.
+  await controls.getByRole('button', { name: 'Leave voice' }).click();
+  await expect(cem.page.locator('video')).toHaveCount(1);
+  await joinVoice(ada.page);
+  await expect(controls.getByRole('button', { name: 'Turn camera on' })).toBeVisible();
+  expect([...ada.errors, ...bob.errors, ...cem.errors]).toEqual([]);
+});
+
+test('an app from before there was video still works in a call with it', async ({ browser }) => {
+  const [ada, bob] = await Promise.all([newUser(browser, 'ada'), newUser(browser, 'bob')]);
+  // What the older app sends has no place for a camera.
+  await bob.page.addInitScript(() => {
+    const send = WebSocket.prototype.send;
+    WebSocket.prototype.send = function (data) {
+      const message = JSON.parse(data as string);
+      if (message.type === 'voice_join') delete message.mids.camera;
+      if (message.type === 'voice_update') delete message.camera;
+      send.call(this, JSON.stringify(message));
+    };
+  });
+  await bob.page.reload();
+  await joinVoice(ada.page);
+  await joinVoice(bob.page);
+  await ada.page.getByRole('main').getByRole('button', { name: 'Turn camera on' }).click();
+  await expect(bob.page.locator('.people li', { hasText: ada.name }).locator('.flags .icon')).toBeVisible();
+  await bob.page.waitForTimeout(1000);
+  await expectNewSound(bob.page, 1);
+  await expect(bob.page.locator('video')).toHaveCount(0);
+  const kinds = await bob.page.evaluate(() =>
+    (window as any).connections
+      .at(-1)
+      .getReceivers()
+      .map((r: RTCRtpReceiver) => r.track.kind),
+  );
+  expect(kinds).toEqual(['audio']);
 });
 
 test('a tall phone screen fits the page on a desktop and on a phone', async ({ browser }) => {

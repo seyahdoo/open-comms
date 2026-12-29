@@ -8,7 +8,7 @@ for what it is meant to do.
 - **Direct messages:** between two people or in a group of up to 10, outside of guilds.
 - **Text:** messages, replies to replies (folded away inside the message), emoji reactions, all live. With
   formatting, files and pictures, and previews of the pages that messages link to.
-- **Voice:** relayed by the server, with screen, window and audio sharing.
+- **Voice and video:** relayed by the server, with cameras, and screen, window and audio sharing.
 - **App:** can be installed on phones and computers, with notifications for new messages and, if wanted, for
   people joining a voice channel.
 - **Accounts:** by invite only, with a name and a password. Everyone in a guild can use all of its channels; only
@@ -154,7 +154,7 @@ docker compose exec app open-comms reset-password NAME
 
 ### From a phone or another computer
 
-Browsers only allow the microphone and screen sharing over HTTPS (or on localhost). To try it on your
+Browsers only allow the microphone, the camera and screen sharing over HTTPS (or on localhost). To try it on your
 own network:
 
 ```
@@ -240,14 +240,14 @@ docker compose -p open-comms-test down -v
 | `server/src/later.rs` | Saved messages, reminders and scheduled messages |
 | `server/src/push.rs` | Notifications for devices that do not have the app on screen |
 | `server/src/ws.rs` | The WebSocket that carries live updates and voice signalling |
-| `server/src/sfu.rs` | The voice and screen-share relay |
+| `server/src/sfu.rs` | The relay for voice, video and shared screens |
 | `web/src/store.ts` | Client state and actions |
 | `web/src/guilds.tsx` | The list of guilds, their settings and invites |
 | `web/src/channel.tsx` | The settings, members and pinned messages of a channel |
 | `web/src/direct.tsx` | Direct messages and group chats |
 | `web/src/device.ts` | Installing the app, and turning on notifications |
 | `web/public/sw.js` | Shows the notifications, also while the app is closed |
-| `web/src/voice.ts` | The client's side of voice |
+| `web/src/voice.ts` | The client's side of voice and video |
 | `web/src/sound.ts` | Plays the call, on the loudspeaker or the earpiece |
 | `e2e/` | Browser tests |
 
@@ -257,6 +257,8 @@ conflicting offers to untangle. All media uses a single UDP port.
 
 ## Known limits
 
+- Everyone in a call receives every camera, at up to 0.7 Mbit/s each. With 4 cameras on in a call of 4, the
+  server sends up to 8.4 Mbit/s, with 8 in a call of 8 about 39. Home connections often have less upload.
 - Phone browsers cannot share their screen; they can watch. Which kinds of sound can be shared depends
   on the browser and system.
 - Notifications stop when a login ends, which is after 30 days, until the person signs in again.

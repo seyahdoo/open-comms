@@ -109,6 +109,7 @@ export interface Participant {
   name: string;
   muted: boolean;
   sharing: boolean;
+  camera: boolean;
 }
 
 export interface VoiceRoom {
@@ -116,7 +117,7 @@ export interface VoiceRoom {
   participants: Participant[];
 }
 
-export type Source = 'mic' | 'screen' | 'screen_audio';
+export type Source = 'mic' | 'screen' | 'screen_audio' | 'camera';
 
 export interface TrackInfo {
   mid: string;
@@ -188,7 +189,7 @@ export type ClientMsg =
       rejoin: boolean;
     }
   | { type: 'voice_answer'; epoch: number; sdp: string }
-  | { type: 'voice_update'; muted: boolean; sharing: boolean }
+  | { type: 'voice_update'; muted: boolean; sharing: boolean; camera: boolean }
   | { type: 'voice_leave' }
   | { type: 'visible'; visible: boolean }
   | { type: 'typing'; channel_id: string };

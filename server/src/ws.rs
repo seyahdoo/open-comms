@@ -192,7 +192,7 @@ async fn handle(
                 to,
                 channel_id,
                 sdp,
-                mids,
+                mids: Box::new(mids),
                 muted,
                 out: direct.clone(),
             }
@@ -202,10 +202,15 @@ async fn handle(
             epoch,
             sdp,
         },
-        ClientMsg::VoiceUpdate { muted, sharing } => Command::Update {
+        ClientMsg::VoiceUpdate {
+            muted,
+            sharing,
+            camera,
+        } => Command::Update {
             session,
             muted,
             sharing,
+            camera,
         },
         ClientMsg::VoiceLeave => Command::Leave { session },
         ClientMsg::Visible { visible } => {

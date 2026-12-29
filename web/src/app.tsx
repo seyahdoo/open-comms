@@ -434,6 +434,7 @@ function Occupants({ people }: { people: Participant[] }) {
         <li key={p.session}>
           <Avatar name={p.name} speaking={store.speaking.value.has(p.session)} />
           <span class="name">{p.name}</span>
+          {p.camera && <Icon name="camera" />}
           {p.sharing && <Icon name="screen" />}
           {p.muted && <Icon name="micOff" />}
         </li>
@@ -469,6 +470,7 @@ function VoiceBar() {
 
 export function VoiceButtons() {
   const sharing = voice.ownScreen.value !== null;
+  const camera = voice.ownCamera.value !== null;
   const muted = voice.muted.value || voice.listenOnly.value;
   return (
     <div class="voice-buttons">
@@ -482,20 +484,25 @@ export function VoiceButtons() {
         <Icon name={muted ? 'micOff' : 'mic'} />
       </button>
       <button
-        class={`icon-button ${sharing ? 'on' : ''}`}
-        aria-label={sharing ? 'Stop sharing' : 'Share screen'}
-        title={
-          voice.canShare
-            ? sharing
-              ? 'Stop sharing'
-              : 'Share screen'
-            : 'This browser cannot share the screen'
-        }
-        disabled={!voice.canShare}
-        onClick={sharing ? voice.stopShare : voice.startShare}
+        class={`icon-button ${camera ? 'on' : ''}`}
+        aria-label={camera ? 'Turn camera off' : 'Turn camera on'}
+        title={camera ? 'Turn camera off' : 'Turn camera on'}
+        disabled={!navigator.mediaDevices || voice.cameraBusy.value}
+        onClick={camera ? voice.stopCamera : voice.startCamera}
       >
-        <Icon name="screen" />
+        <Icon name={camera ? 'camera' : 'cameraOff'} />
       </button>
+      {/* Phones cannot. Leaving it out makes room for the others. */}
+      {voice.canShare && (
+        <button
+          class={`icon-button ${sharing ? 'on' : ''}`}
+          aria-label={sharing ? 'Stop sharing' : 'Share screen'}
+          title={sharing ? 'Stop sharing' : 'Share screen'}
+          onClick={sharing ? voice.stopShare : voice.startShare}
+        >
+          <Icon name="screen" />
+        </button>
+      )}
       <SoundOutput />
       <button class="icon-button danger" aria-label="Leave voice" title="Leave voice" onClick={voice.leave}>
         <Icon name="leave" />

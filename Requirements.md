@@ -4,6 +4,7 @@
 - Have support for text channels and voice channels.
 - Voice channels should support server relayed voice communications.
 - Voice channels should support screen, window and audio sharing.
+- Voice channels should support video from cameras. It is always off at the start of a call.
 - Text channels should support basic text messaging.
 - Text channels should support message replies and those replies should also be repliable. And all of these replies should be hidden inside the message.
 - Text channels should support emoji responses.

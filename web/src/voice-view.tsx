@@ -38,16 +38,26 @@ export function VoiceChannel({ channel }: { channel: Channel }) {
       )}
       {people.length > 0 ? (
         <ul class="people">
-          {people.map((p) => (
-            <li key={p.session}>
-              <Avatar name={p.name} speaking={store.speaking.value.has(p.session)} />
-              <span class="name">{p.name}</span>
-              <span class="flags">
-                {p.muted && <Icon name="micOff" />}
-                {p.sharing && <Icon name="screen" />}
-              </span>
-            </li>
-          ))}
+          {people.map((p) => {
+            const own = joined && p.session === voice.session.value;
+            const camera = own ? voice.ownCamera.value : voice.cameras.value.get(p.session);
+            const speaking = store.speaking.value.has(p.session);
+            return (
+              <li key={p.session} class={joined && p.camera && camera ? 'on-camera' : ''}>
+                {joined && p.camera && camera ? (
+                  <Camera track={camera} name={p.name} own={own} speaking={speaking} />
+                ) : (
+                  <Avatar name={p.name} speaking={speaking} />
+                )}
+                <span class="name">{p.name}</span>
+                <span class="flags">
+                  {p.muted && <Icon name="micOff" />}
+                  {p.camera && <Icon name="camera" />}
+                  {p.sharing && <Icon name="screen" />}
+                </span>
+              </li>
+            );
+          })}
         </ul>
       ) : (
         <p class="empty">Nobody is in {channel.name} right now.</p>
@@ -63,9 +73,53 @@ export function VoiceChannel({ channel }: { channel: Channel }) {
   );
 }
 
-function Screen({ track, label }: { track: MediaStreamTrack; label: string }) {
-  const video = useRef<HTMLVideoElement>(null);
+interface CameraProps {
+  track: MediaStreamTrack;
+  name: string;
+  own: boolean;
+  speaking: boolean;
+}
 
+function Camera({ track, name, own, speaking }: CameraProps) {
+  const video = useVideo(track);
+  const mirror = own && voice.mirrored.value;
+  return (
+    <div class={`camera ${speaking ? 'speaking' : ''}`}>
+      <video
+        ref={video}
+        class={mirror ? 'mirror' : ''}
+        muted
+        playsInline
+        aria-label={own ? 'Your camera' : `${name}'s camera`}
+      />
+      {own && voice.canTurnCamera.value ? (
+        <button
+          class="icon-button"
+          aria-label="Use the other camera"
+          title="Use the other camera"
+          onClick={voice.turnCamera}
+        >
+          <Icon name="turn" />
+        </button>
+      ) : (
+        !own && (
+          <button
+            class="icon-button"
+            aria-label="Full screen"
+            title="Full screen"
+            onClick={() => fullscreen(video.current!)}
+          >
+            <Icon name="expand" />
+          </button>
+        )
+      )}
+    </div>
+  );
+}
+
+/** Shows a track in a video element. */
+function useVideo(track: MediaStreamTrack) {
+  const video = useRef<HTMLVideoElement>(null);
   useEffect(() => {
     const el = video.current!;
     el.srcObject = new MediaStream([track]);
@@ -74,14 +128,17 @@ function Screen({ track, label }: { track: MediaStreamTrack; label: string }) {
       el.srcObject = null;
     };
   }, [track]);
+  return video;
+}
 
-  function fullscreen() {
-    const el = video.current! as HTMLVideoElement & { webkitEnterFullscreen?: () => void };
-    // iPhones only offer full screen on the video itself, under an older name.
-    if (el.requestFullscreen) void el.requestFullscreen();
-    else el.webkitEnterFullscreen?.();
-  }
+function fullscreen(el: HTMLVideoElement & { webkitEnterFullscreen?: () => void }) {
+  // iPhones only offer full screen on the video itself, under an older name.
+  if (el.requestFullscreen) void el.requestFullscreen();
+  else el.webkitEnterFullscreen?.();
+}
 
+function Screen({ track, label }: { track: MediaStreamTrack; label: string }) {
+  const video = useVideo(track);
   return (
     <figure>
       <div class="picture">
@@ -89,7 +146,12 @@ function Screen({ track, label }: { track: MediaStreamTrack; label: string }) {
       </div>
       <figcaption>
         {label}
-        <button class="icon-button" aria-label="Full screen" title="Full screen" onClick={fullscreen}>
+        <button
+          class="icon-button"
+          aria-label="Full screen"
+          title="Full screen"
+          onClick={() => fullscreen(video.current!)}
+        >
           <Icon name="expand" />
         </button>
       </figcaption>

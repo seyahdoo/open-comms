@@ -1,10 +1,10 @@
-//! Voice and screen-share relay (a "selective forwarding unit").
+//! Voice, video and screen-share relay (a "selective forwarding unit").
 //!
 //! Each participant has two WebRTC connections, and each is only ever negotiated from
 //! one side, so the two ends can never send conflicting offers:
 //!
-//! * publishing: the browser offers once, with fixed slots for microphone, screen and
-//!   screen audio. Starting a share only swaps a track into its slot.
+//! * publishing: the browser offers once, with fixed slots for microphone, camera, screen
+//!   and screen audio. Starting a share only swaps a track into its slot.
 //! * receiving: the server offers, whenever the set of things to hear or see changes.
 //!
 //! The server is an "ICE lite" endpoint on one UDP port. It never needs the browser's
@@ -58,7 +58,7 @@ pub enum Command {
         to: To,
         channel_id: String,
         sdp: String,
-        mids: PublishMids,
+        mids: Box<PublishMids>,
         muted: bool,
         out: Out,
     },
@@ -71,6 +71,7 @@ pub enum Command {
         session: Session,
         muted: bool,
         sharing: bool,
+        camera: bool,
     },
     Leave {
         session: Session,
@@ -170,12 +171,14 @@ struct Peer {
     channel_id: String,
     muted: bool,
     sharing: bool,
+    camera: bool,
     out: Out,
     publish: Conn,
     sources: Sources,
     receive: Option<Receiving>,
     epoch: u32,
-    last_keyframe_request: Option<Instant>,
+    /// By media section.
+    keyframe_requests: HashMap<Mid, Instant>,
     speaking: bool,
     last_loud: Option<Instant>,
 }
@@ -365,12 +368,13 @@ impl Sfu {
             match (side, event) {
                 (Side::Publish, Event::MediaData(data)) => self.forward(session, data),
                 (Side::Receive, Event::KeyframeRequest(request)) => {
-                    let from = self.peers.get(&session).and_then(|peer| {
+                    let wanted = self.peers.get(&session).and_then(|peer| {
                         let tracks = &peer.receive.as_ref()?.tracks;
-                        Some(tracks.iter().find(|t| t.mid == request.mid)?.from)
+                        let track = tracks.iter().find(|t| t.mid == request.mid)?;
+                        Some((track.from, track.source))
                     });
-                    if let Some(from) = from {
-                        self.request_keyframe(from);
+                    if let Some((from, source)) = wanted {
+                        self.request_keyframe(from, source);
                     }
                 }
                 (side, Event::Connected) => {
@@ -412,9 +416,10 @@ impl Sfu {
                 }
             }
             Source::Screen | Source::ScreenAudio if !peer.sharing => return,
-            Source::Screen | Source::ScreenAudio => {}
+            Source::Camera if !peer.camera => return,
+            Source::Screen | Source::ScreenAudio | Source::Camera => {}
         }
-        let lost_frame = source == Source::Screen && !data.contiguous;
+        let lost_frame = source.is_video() && !data.contiguous;
 
         for (&session, peer) in &mut self.peers {
             let Some(receive) = &mut peer.receive else {
@@ -444,24 +449,25 @@ impl Sfu {
             });
         }
         if lost_frame {
-            self.request_keyframe(from);
+            self.request_keyframe(from, source);
         }
     }
 
     /// Asks a publisher for a complete picture, needed by new viewers and after losses.
-    fn request_keyframe(&mut self, session: Session) {
+    fn request_keyframe(&mut self, session: Session, source: Source) {
         let Some(peer) = self.peers.get_mut(&session) else {
             return;
         };
+        let Some(&(mid, _)) = peer.sources.iter().find(|(_, s)| *s == source) else {
+            return;
+        };
         if peer
-            .last_keyframe_request
+            .keyframe_requests
+            .get(&mid)
             .is_some_and(|t| t.elapsed() < KEYFRAME_INTERVAL)
         {
             return;
         }
-        let Some(&(mid, _)) = peer.sources.iter().find(|(_, s)| *s == Source::Screen) else {
-            return;
-        };
         let Some(mut writer) = peer.publish.rtc.writer(mid) else {
             return;
         };
@@ -469,7 +475,7 @@ impl Sfu {
             .request_keyframe(None, KeyframeRequestKind::Pli)
             .is_ok()
         {
-            peer.last_keyframe_request = Some(Instant::now());
+            peer.keyframe_requests.insert(mid, Instant::now());
             let events = &mut self.events;
             peer.publish.flush(&self.socket, |e| {
                 events.push_back((session, Side::Publish, e));
@@ -502,12 +508,13 @@ impl Sfu {
                             channel_id: channel_id.clone(),
                             muted,
                             sharing: false,
+                            camera: false,
                             out,
                             publish,
                             sources,
                             receive: None,
                             epoch: 0,
-                            last_keyframe_request: None,
+                            keyframe_requests: HashMap::new(),
                             speaking: false,
                             last_loud: None,
                         };
@@ -531,12 +538,14 @@ impl Sfu {
                 session,
                 muted,
                 sharing,
+                camera,
             } => {
                 let Some(peer) = self.peers.get_mut(&session) else {
                     return;
                 };
                 peer.muted = muted;
                 peer.sharing = sharing;
+                peer.camera = camera;
                 let (to, channel_id) = (peer.to.clone(), peer.channel_id.clone());
                 self.room_changed(to, &channel_id);
             }
@@ -589,11 +598,14 @@ impl Sfu {
         let offer = SdpOffer::from_sdp_string(sdp).context("parse offer")?;
         let mut conn = Conn::new(&self.addrs)?;
         let answer = conn.rtc.sdp_api().accept_offer(offer)?;
-        let sources = vec![
+        let mut sources = vec![
             (Mid::from(mids.mic.as_str()), Source::Mic),
             (Mid::from(mids.screen.as_str()), Source::Screen),
             (Mid::from(mids.screen_audio.as_str()), Source::ScreenAudio),
         ];
+        if let Some(mid) = &mids.camera {
+            sources.push((Mid::from(mid.as_str()), Source::Camera));
+        }
         Ok((conn, sources, answer.to_sdp_string()))
     }
 
@@ -622,17 +634,17 @@ impl Sfu {
         receive.conn.flush(&self.socket, |e| {
             events.push_back((session, Side::Receive, e));
         });
-        let screens: Vec<Session> = receive
+        let videos: Vec<(Session, Source)> = receive
             .tracks
             .iter()
-            .filter(|t| t.live && t.source == Source::Screen)
-            .map(|t| t.from)
+            .filter(|t| t.live && t.source.is_video())
+            .map(|t| (t.from, t.source))
             .collect();
         if std::mem::take(&mut receive.stale) {
             self.sync(session);
         }
-        for from in screens {
-            self.request_keyframe(from);
+        for (from, source) in videos {
+            self.request_keyframe(from, source);
         }
     }
 
@@ -683,6 +695,7 @@ impl Sfu {
                     name: peer.user.name.clone(),
                     muted: peer.muted,
                     sharing: peer.sharing,
+                    camera: peer.camera,
                 }
             })
             .collect();
@@ -709,6 +722,8 @@ impl Sfu {
         let Some(me) = self.peers.get(&session) else {
             return Vec::new();
         };
+        // An app that does not know video would take it for sound.
+        let knows_video = me.sources.iter().any(|(_, s)| *s == Source::Camera);
         let mut wanted = Vec::new();
         for (&other, peer) in &self.peers {
             if other == session || peer.channel_id != me.channel_id {
@@ -718,6 +733,9 @@ impl Sfu {
             if peer.sharing {
                 wanted.push((other, Source::Screen));
                 wanted.push((other, Source::ScreenAudio));
+            }
+            if peer.camera && knows_video {
+                wanted.push((other, Source::Camera));
             }
         }
         wanted
@@ -776,12 +794,12 @@ impl Sfu {
                 continue;
             }
             let kind = match source {
-                Source::Screen => MediaKind::Video,
+                Source::Screen | Source::Camera => MediaKind::Video,
                 Source::Mic | Source::ScreenAudio => MediaKind::Audio,
             };
-            // Screen and screen audio share a stream, so browsers keep them in sync.
+            // What shares a stream is kept in sync by browsers.
             let stream = match source {
-                Source::Mic => format!("mic-{from}"),
+                Source::Mic | Source::Camera => format!("person-{from}"),
                 Source::Screen | Source::ScreenAudio => format!("screen-{from}"),
             };
             let mid = change.add_media(kind, Direction::SendOnly, Some(stream), None, None);

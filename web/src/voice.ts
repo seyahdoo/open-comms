@@ -1,4 +1,4 @@
-// Voice and screen sharing.
+// Voice, video and screen sharing.
 //
 // Two connections to the server, each negotiated from one side only (see sfu.rs):
 // `publisher` is offered once by us and has a fixed slot per source, `receiver` is
@@ -21,6 +21,13 @@ export const listenOnly = signal(false);
 export const ownScreen = signal<MediaStreamTrack | null>(null);
 /** Screens of the other participants, by session. */
 export const screens = signal<ReadonlyMap<number, MediaStreamTrack>>(new Map());
+export const ownCamera = signal<MediaStreamTrack | null>(null);
+/** The same for cameras. */
+export const cameras = signal<ReadonlyMap<number, MediaStreamTrack>>(new Map());
+/** Phones have a camera on each side. */
+export const canTurnCamera = signal(false);
+/** Whether our own picture is shown like in a mirror, as people expect of a front camera. */
+export const mirrored = signal(true);
 
 export const canShare = typeof navigator.mediaDevices?.getDisplayMedia === 'function';
 
@@ -28,6 +35,7 @@ const MAX_ATTEMPTS = 6;
 
 let microphone: MediaStream | null = null;
 let display: MediaStream | null = null;
+let facing: 'user' | 'environment' = 'user';
 let publisher: RTCPeerConnection | null = null;
 let receiver: { pc: RTCPeerConnection; epoch: number } | null = null;
 let slots: Record<Source, RTCRtpTransceiver> | null = null;
@@ -67,6 +75,8 @@ export function leave() {
   send({ type: 'voice_leave' });
   closeConnections();
   for (const stream of [microphone, display]) stream?.getTracks().forEach((t) => t.stop());
+  ownCamera.value?.stop();
+  ownCamera.value = null;
   microphone = null;
   display = null;
   ownScreen.value = null;
@@ -115,6 +125,60 @@ export function stopShare() {
   ownScreen.value = null;
   void publishDisplay();
   sendState();
+}
+
+/** Small enough for a call with many people, since each of them receives all of the others. */
+const CAMERA = { width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { max: 24 } };
+const CAMERA_BITRATE = 700_000;
+
+/** While it is starting, which can take a moment. */
+export const cameraBusy = signal(false);
+
+export async function startCamera() {
+  if (cameraBusy.value) return;
+  const current = generation;
+  let track: MediaStreamTrack;
+  cameraBusy.value = true;
+  try {
+    const video = { ...CAMERA, facingMode: facing };
+    const stream = await navigator.mediaDevices.getUserMedia({ video });
+    track = stream.getVideoTracks()[0]!;
+  } catch (e) {
+    const { name } = e as DOMException;
+    if (name === 'NotAllowedError') notify('The camera is blocked for this site');
+    else if (name === 'NotFoundError') notify('No camera was found');
+    else notify('The camera could not be started. Maybe another app is using it.');
+    stopCamera(); // The one before, when changing to another.
+    return;
+  } finally {
+    cameraBusy.value = false;
+  }
+  if (current !== generation) return track.stop();
+  track.contentHint = 'motion';
+  track.onended = stopCamera; // It was unplugged, or the permission was taken back.
+  mirrored.value = track.getSettings().facingMode !== 'environment';
+  ownCamera.value = track;
+  const devices = await navigator.mediaDevices.enumerateDevices();
+  canTurnCamera.value =
+    matchMedia('(pointer: coarse)').matches && devices.filter((d) => d.kind === 'videoinput').length > 1;
+  await publishCamera();
+  sendState();
+}
+
+export function stopCamera() {
+  if (!ownCamera.value) return;
+  ownCamera.value.stop();
+  ownCamera.value = null;
+  void publishCamera();
+  sendState();
+}
+
+/** Changes between the front and the back of a phone, which cannot use both at once. */
+export async function turnCamera() {
+  if (cameraBusy.value) return;
+  facing = facing === 'user' ? 'environment' : 'user';
+  ownCamera.value?.stop();
+  await startCamera();
 }
 
 navigator.mediaDevices?.addEventListener('devicechange', updateOutputs);
@@ -236,8 +300,12 @@ async function negotiate() {
     mic: pc.addTransceiver(mic ?? 'audio', sendonly),
     screen: pc.addTransceiver('video', sendonly),
     screen_audio: pc.addTransceiver('audio', sendonly),
+    camera: pc.addTransceiver('video', {
+      ...sendonly,
+      sendEncodings: [{ maxBitrate: CAMERA_BITRATE }],
+    }),
   };
-  await publishDisplay();
+  await Promise.all([publishDisplay(), publishCamera()]);
   await pc.setLocalDescription();
   if (publisher !== pc || current !== generation) return;
   const sent = send({
@@ -248,6 +316,7 @@ async function negotiate() {
       mic: slots.mic.mid!,
       screen: slots.screen.mid!,
       screen_audio: slots.screen_audio.mid!,
+      camera: slots.camera.mid!,
     },
     muted: muted.value,
     rejoin: joined,
@@ -287,9 +356,18 @@ async function publishDisplay() {
   ]);
 }
 
+async function publishCamera() {
+  await slots?.camera.sender.replaceTrack(ownCamera.value);
+}
+
 function sendState() {
   if (channelId.value) {
-    send({ type: 'voice_update', muted: muted.value, sharing: display !== null });
+    send({
+      type: 'voice_update',
+      muted: muted.value,
+      sharing: display !== null,
+      camera: ownCamera.value !== null,
+    });
   }
 }
 
@@ -322,10 +400,13 @@ async function acceptOffer(epoch: number, sdp: string, tracks: TrackInfo[]) {
   );
 }
 
-/** Plays exactly the given tracks: sound in sound.ts, screens through the `screens` signal. */
+/** Plays exactly the given tracks: sound in sound.ts, pictures through the signals. */
 function showTracks(tracks: (TrackInfo & { track: MediaStreamTrack })[]) {
-  sound.playTracks(tracks.filter((t) => t.source !== 'screen').map((t) => t.track));
-  screens.value = new Map(
-    tracks.filter((t) => t.source === 'screen').map((t) => [t.session, t.track]),
+  const from = (source: Source) =>
+    new Map(tracks.filter((t) => t.source === source).map((t) => [t.session, t.track]));
+  sound.playTracks(
+    tracks.filter((t) => t.source === 'mic' || t.source === 'screen_audio').map((t) => t.track),
   );
+  screens.value = from('screen');
+  cameras.value = from('camera');
 }

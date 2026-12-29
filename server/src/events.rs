@@ -124,6 +124,8 @@ pub enum ClientMsg {
     VoiceUpdate {
         muted: bool,
         sharing: bool,
+        #[serde(default)]
+        camera: bool,
     },
     VoiceLeave,
     /// The user is writing something in this channel.
@@ -142,6 +144,8 @@ pub struct PublishMids {
     pub mic: String,
     pub screen: String,
     pub screen_audio: String,
+    /// Missing in apps from before there was video, which are still open somewhere.
+    pub camera: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -150,6 +154,13 @@ pub enum Source {
     Mic,
     Screen,
     ScreenAudio,
+    Camera,
+}
+
+impl Source {
+    pub fn is_video(self) -> bool {
+        matches!(self, Source::Screen | Source::Camera)
+    }
 }
 
 #[derive(Clone, Serialize)]
@@ -172,6 +183,7 @@ pub struct Participant {
     pub name: String,
     pub muted: bool,
     pub sharing: bool,
+    pub camera: bool,
 }
 
 /// Who a message is for.
