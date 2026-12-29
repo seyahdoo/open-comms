@@ -64,8 +64,21 @@ With NetBird's reverse proxy, that takes two services, both pointing at the mach
   NetBird server already uses UDP 3478 itself, so take another one, such as 3479. Publish it on the
   proxy's container and open it in that server's firewall.
 
-In `.env`, set `MEDIA_HOST` to the public address of the proxy, and `BIND_IP` and `MEDIA_BIND` to this
-machine's NetBird address, so that the app is only reachable through NetBird.
+In `.env`, set `MEDIA_HOST` to the public name or address of the proxy, and `BIND_IP` to 0.0.0.0. That
+also opens the app, without HTTPS, to the network this machine is in. To allow only NetBird, use the
+machine's NetBird address for `BIND_IP` and `MEDIA_BIND`, and make Docker start after NetBird.
+
+### Backups
+
+With `COMPOSE_PROFILES=backup` in `.env`, the database is saved to `backups/` once a day, and each file
+is replaced after a month. They are on the same disk, so copy them to another machine too. To restore
+one on a new server, load it before the app starts for the first time:
+
+```
+docker compose up -d mongo
+docker compose exec -T mongo mongorestore --gzip --archive < backups/day-31.gz
+docker compose up --build -d
+```
 
 ## Develop
 
