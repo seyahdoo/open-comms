@@ -72,6 +72,10 @@ pub enum ClientMsg {
         sharing: bool,
     },
     VoiceLeave,
+    /// Whether the app is on screen. If so, this device needs no notifications.
+    Visible {
+        visible: bool,
+    },
 }
 
 /// Which media section of the publishing connection carries what.

@@ -18,6 +18,8 @@ RUN touch server/src/main.rs && cargo build --release --locked
 FROM debian:bookworm-slim
 COPY --from=server /app/target/release/open-comms /usr/local/bin/
 COPY --from=web /web/dist /web
+# To check the certificates of the push services that notifications go through.
+COPY --from=server /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
 ENV WEB_DIR=/web
 USER nobody
 CMD ["open-comms"]

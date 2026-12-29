@@ -27,6 +27,7 @@ use sha2::{Digest, Sha256};
 use crate::{
     App,
     error::{Error, Result, is_duplicate},
+    push::Subscription,
 };
 
 const COOKIE: &str = "oc_session";
@@ -46,11 +47,14 @@ struct UserDoc {
 }
 
 #[derive(Serialize, Deserialize)]
-struct SessionDoc {
-    _id: String,
-    user_id: ObjectId,
+pub struct SessionDoc {
+    pub _id: String,
+    pub user_id: ObjectId,
     name: String,
     expires_at: DateTime,
+    /// Where notifications for this device go. Part of the session, so that they end with it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub push: Option<Subscription>,
 }
 
 /// Allows creating one account. Like sessions, only the hash of the code is stored.
@@ -76,6 +80,12 @@ pub struct User {
 pub struct Revoked {
     user_id: ObjectId,
     except: String,
+}
+
+impl User {
+    pub fn session(&self) -> &str {
+        &self.session
+    }
 }
 
 impl Revoked {
@@ -172,7 +182,7 @@ fn users(db: &Database) -> mongodb::Collection<UserDoc> {
     db.collection("users")
 }
 
-fn sessions(db: &Database) -> mongodb::Collection<SessionDoc> {
+pub fn sessions(db: &Database) -> mongodb::Collection<SessionDoc> {
     db.collection("sessions")
 }
 
@@ -386,6 +396,7 @@ async fn start_session(
             user_id,
             name: name.clone(),
             expires_at: DateTime::now().saturating_add_duration(lifetime),
+            push: None,
         })
         .await?;
 

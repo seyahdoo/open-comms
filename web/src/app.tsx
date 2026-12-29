@@ -1,6 +1,7 @@
 import { useSignal } from '@preact/signals';
 import { useEffect, useRef } from 'preact/hooks';
 import { api, type Channel, type Participant } from './api';
+import * as device from './device';
 import { Icon } from './icons';
 import { connected } from './socket';
 import * as store from './store';
@@ -159,7 +160,8 @@ function Sidebar() {
     <nav class="sidebar" aria-label="Channels">
       <div class="brand">
         <img src="/icon.svg" alt="" width="24" height="24" />
-        Open Comms
+        <span class="name">Open Comms</span>
+        <DeviceButtons />
       </div>
       <div class="channels">
         <ChannelList kind="text" title="Text" />
@@ -174,6 +176,58 @@ function Sidebar() {
         </button>
       </div>
     </nav>
+  );
+}
+
+/** Installing the app and turning on notifications, as far as this browser can. */
+function DeviceButtons() {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const state = device.notifications.value;
+  const on = state === 'on';
+  const label = on ? 'Turn off notifications' : 'Turn on notifications';
+
+  async function toggle() {
+    if (state === 'install') return dialog.current?.showModal();
+    device.busy.value = true;
+    await store.attempt(on ? device.turnOff : device.turnOn);
+    device.busy.value = false;
+  }
+
+  return (
+    <>
+      {device.canInstall() && (
+        <button
+          class="icon-button"
+          aria-label="Install app"
+          title="Install app"
+          onClick={() => device.install() || dialog.current?.showModal()}
+        >
+          <Icon name="install" />
+        </button>
+      )}
+      {state !== 'unsupported' && (
+        <button
+          class="icon-button"
+          aria-label={label}
+          title={label}
+          disabled={device.busy.value}
+          onClick={toggle}
+        >
+          <Icon name={on ? 'bell' : 'bellOff'} />
+        </button>
+      )}
+      <dialog ref={dialog} aria-label="Install app">
+        <form method="dialog">
+          <h1>Add to your Home Screen</h1>
+          <p>
+            Open the Share menu of your browser and choose “Add to Home Screen”. Then open Open Comms
+            from there. You may have to sign in again.
+          </p>
+          <p>Notifications work only in the app on your Home Screen.</p>
+          <button class="primary">OK</button>
+        </form>
+      </dialog>
+    </>
   );
 }
 

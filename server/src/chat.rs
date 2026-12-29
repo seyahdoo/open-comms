@@ -22,6 +22,7 @@ use crate::{
     auth::User,
     error::{Error, Result, is_duplicate},
     events::ServerMsg,
+    push::Notification,
 };
 
 const PAGE: usize = 50;
@@ -363,12 +364,51 @@ pub async fn post_message(
     }
     messages(&app.db).insert_one(&message).await?;
 
+    // In the background, so that slow push services do not hold up the sender.
+    tokio::spawn(notify(
+        app.clone(),
+        channel_id,
+        user.id,
+        message.author_name.clone(),
+        message.body.clone(),
+        message.root_id.is_some(),
+    ));
     let message = Message::from(message);
     app.bus.send(&ServerMsg::MessageCreated {
         message: message.clone(),
         root_reply_count,
     });
     Ok((StatusCode::CREATED, Json(message)))
+}
+
+async fn notify(
+    app: App,
+    channel_id: ObjectId,
+    author_id: ObjectId,
+    author: String,
+    body: String,
+    is_reply: bool,
+) {
+    let channel = match channels(&app.db).find_one(doc! { "_id": channel_id }).await {
+        Ok(Some(channel)) => channel.name,
+        Ok(None) => return,
+        Err(e) => return tracing::warn!("cannot send notifications: {e}"),
+    };
+    let action = if is_reply { " replied" } else { "" };
+    let notification = Notification {
+        title: format!("{author}{action} in #{channel}"),
+        body: shorten(body),
+        channel_id: channel_id.to_hex(),
+    };
+    app.push.send(&app.db, author_id, &notification).await;
+}
+
+/// A push may be at most 4 KB, and nobody reads more than this in a notification.
+fn shorten(body: String) -> String {
+    match body.char_indices().nth(300) {
+        Some((end, _)) => format!("{}…", &body[..end]),
+        None => body,
+    }
 }
 
 fn valid_body(body: &str) -> Result<&str> {

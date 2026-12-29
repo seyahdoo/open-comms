@@ -114,6 +114,7 @@ async fn run(app: App, user: User, socket: WebSocket) {
             break;
         }
     }
+    app.push.set_visible(user.session(), session, false);
     app.sfu.send(Command::Leave { session });
     debug!(session, "disconnected");
 }
@@ -165,6 +166,10 @@ async fn handle(
             sharing,
         },
         ClientMsg::VoiceLeave => Command::Leave { session },
+        ClientMsg::Visible { visible } => {
+            app.push.set_visible(user.session(), session, visible);
+            return;
+        }
     });
 }
 

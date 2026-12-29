@@ -10,7 +10,8 @@ import {
   type ServerMsg,
   type User,
 } from './api';
-import { connect, disconnect } from './socket';
+import * as device from './device';
+import { connect, disconnect, send } from './socket';
 import * as voice from './voice';
 
 /** `undefined` until we know whether there is a session. */
@@ -51,7 +52,17 @@ export async function attempt(action: () => Promise<unknown>): Promise<boolean> 
   }
 }
 
+/** Notifications open the app at an address that ends in `#channel=ID`. */
+const CHANNEL = '#channel=';
+
 export async function start() {
+  if (location.hash.startsWith(CHANNEL)) {
+    localStorage.setItem('channel', location.hash.slice(CHANNEL.length));
+    history.replaceState(null, '', location.pathname);
+  }
+  device.prepare((id) => {
+    if (id !== selectedId.value && channels.value.some((c) => c.id === id)) void select(id);
+  });
   try {
     signedIn(await api.me());
   } catch (e) {
@@ -63,6 +74,7 @@ export async function start() {
 export function signedIn(user: User) {
   me.value = user;
   connect(onServerMessage, checkSignedIn);
+  void attempt(device.restore);
 }
 
 /** False once the session has ended, for example by a password change on another device. */
@@ -82,7 +94,9 @@ async function checkSignedIn(): Promise<boolean> {
 }
 
 export async function signOut() {
-  if (await attempt(api.logout)) signedOut();
+  if (!(await attempt(api.logout))) return;
+  signedOut();
+  void device.dropSubscription();
 }
 
 function signedOut() {
@@ -228,6 +242,12 @@ function patch(list: Message[], id: string, change: Partial<Message>): Message[]
   return list.map((m) => (m.id === id ? { ...m, ...change } : m));
 }
 
+/** The server sends this device no notifications while the app is on screen. */
+function reportVisible() {
+  send({ type: 'visible', visible: !document.hidden });
+}
+document.addEventListener('visibilitychange', reportVisible);
+
 function onServerMessage(msg: ServerMsg) {
   switch (msg.type) {
     case 'hello':
@@ -235,6 +255,7 @@ function onServerMessage(msg: ServerMsg) {
         rooms.value = new Map(msg.voice.map((r) => [r.channel_id, r.participants]));
         speaking.value = new Set();
       });
+      reportVisible();
       void resync();
       voice.onConnected(msg.session);
       break;

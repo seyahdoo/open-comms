@@ -3,6 +3,7 @@ mod chat;
 mod config;
 mod error;
 mod events;
+mod push;
 mod sfu;
 mod ws;
 
@@ -29,6 +30,7 @@ pub struct App {
     pub db: Database,
     pub bus: Bus,
     pub sfu: SfuHandle,
+    pub push: push::Push,
     /// Caps concurrent password hashing, which is deliberately slow and memory hungry.
     pub hashing: Arc<tokio::sync::Semaphore>,
     pub attempts: Arc<auth::Attempts>,
@@ -65,6 +67,8 @@ async fn main() -> anyhow::Result<()> {
     auth::prepare(&db).await?;
     chat::prepare(&db).await?;
 
+    let push = push::Push::new(&db).await?;
+
     let bus = Bus::new();
     let sfu = sfu::start(config.media_port, config.media_addrs.clone(), bus.clone()).await?;
 
@@ -72,6 +76,7 @@ async fn main() -> anyhow::Result<()> {
         db,
         bus,
         sfu,
+        push,
         hashing: Arc::new(tokio::sync::Semaphore::new(4)),
         attempts: Arc::default(),
         revoked: tokio::sync::broadcast::channel(64).0,
@@ -101,6 +106,12 @@ async fn main() -> anyhow::Result<()> {
         .route(
             "/messages/{id}/reactions/{emoji}",
             put(chat::add_reaction).delete(chat::remove_reaction),
+        )
+        .route(
+            "/push",
+            get(push::public_key)
+                .put(push::subscribe)
+                .delete(push::unsubscribe),
         )
         .route("/ws", get(ws::upgrade))
         .fallback(|| async { error::Error::NotFound("No such endpoint") })
