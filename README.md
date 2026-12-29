@@ -68,18 +68,6 @@ In `.env`, set `MEDIA_HOST` to the public name or address of the proxy, and `BIN
 also opens the app, without HTTPS, to the network this machine is in. To allow only NetBird, use the
 machine's NetBird address for `BIND_IP` and `MEDIA_BIND`, and make Docker start after NetBird.
 
-### Backups
-
-With `COMPOSE_PROFILES=backup` in `.env`, the database is saved to `backups/` once a day, and each file
-is replaced after a month. They are on the same disk, so copy them to another machine too. To restore
-one on a new server, load it before the app starts for the first time:
-
-```
-docker compose up -d mongo
-docker compose exec -T mongo mongorestore --gzip --archive < backups/day-31.gz
-docker compose up --build -d
-```
-
 ## Develop
 
 The server needs a MongoDB on `localhost:27017`, for example

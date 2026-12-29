@@ -29,34 +29,6 @@ services:
       timeout: 5s
       retries: 12
 
-  # Daily copies of the database in ./backups: set COMPOSE_PROFILES=backup in .env.
-  # Files are named by the day of the month, so each one is replaced after a month.
-  backup:
-    image: mongo:7
-    profiles: [backup]
-    restart: unless-stopped
-    init: true
-    volumes:
-      - ./backups:/backups
-    entrypoint:
-      - bash
-      - -c
-      - |
-        while true; do
-          file=/backups/day-$$(date +%d).gz
-          # Only a complete dump replaces an older file.
-          if mongodump --quiet --host mongo --gzip --archive=$$file.part && mv $$file.part $$file; then
-            echo "saved $$file"
-            sleep 1d
-          else
-            echo "backup failed, next try in an hour" >&2
-            sleep 1h
-          fi
-        done
-    depends_on:
-      mongo:
-        condition: service_healthy
-
   # HTTPS for testing from phones and other computers: docker compose --profile https up
   https:
     image: caddy:2-alpine
