@@ -736,6 +736,17 @@ p.gone {
   color: var(--dim);
 }
 
+.outputs {
+  display: grid;
+  gap: 8px;
+}
+
+.outputs button {
+  padding: 12px 16px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
 .voice > .voice-buttons {
   gap: 12px;
 }

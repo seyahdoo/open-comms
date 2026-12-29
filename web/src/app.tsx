@@ -4,6 +4,7 @@ import { api, type Channel, type Participant } from './api';
 import * as device from './device';
 import { Icon } from './icons';
 import { connected } from './socket';
+import * as sound from './sound';
 import * as store from './store';
 import { TextChannel } from './text';
 import * as voice from './voice';
@@ -498,10 +499,51 @@ export function VoiceButtons() {
       >
         <Icon name="screen" />
       </button>
+      <SoundOutput />
       <button class="icon-button danger" aria-label="Leave voice" title="Leave voice" onClick={voice.leave}>
         <Icon name="leave" />
       </button>
     </div>
+  );
+}
+
+/** Loudspeaker or earpiece. Only phones offer the choice. */
+function SoundOutput() {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const chosen = sound.output.value;
+  if (voice.listenOnly.value) return null;
+  if (sound.outputs.value.length === 0 && chosen === sound.AUTOMATIC) return null;
+  const choices = [{ id: sound.AUTOMATIC, label: 'Automatic' }, ...sound.outputs.value];
+  return (
+    <>
+      <button
+        class={`icon-button ${chosen === sound.AUTOMATIC ? '' : 'on'}`}
+        aria-label="Sound output"
+        title="Sound output"
+        onClick={() => dialog.current?.showModal()}
+      >
+        <Icon name="speaker" />
+      </button>
+      <dialog ref={dialog} aria-label="Sound output">
+        <form method="dialog">
+          <h1>Sound output</h1>
+          <div class="outputs">
+            {choices.map((o) => (
+              // The buttons close the dialog, like every button in this kind of form.
+              <button
+                key={o.id}
+                class={o.id === chosen ? 'primary' : ''}
+                aria-pressed={o.id === chosen}
+                onClick={() => voice.setOutput(o.id)}
+              >
+                {o.label}
+              </button>
+            ))}
+          </div>
+          <button class="link">Cancel</button>
+        </form>
+      </dialog>
+    </>
   );
 }
 

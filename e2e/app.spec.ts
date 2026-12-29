@@ -349,6 +349,8 @@ test('three people hear each other, and mute works', async ({ browser }) => {
   const [ada, bob, cem] = users as [(typeof users)[0], (typeof users)[0], (typeof users)[0]];
 
   await expect(bob.page.locator('.people .speaking').first()).toBeVisible();
+  // Computers choose the output in their own settings.
+  await expect(bob.page.getByRole('button', { name: 'Sound output' })).toHaveCount(0);
   await ada.page.getByRole('main').getByRole('button', { name: 'Mute' }).click();
   await expect(bob.page.locator('.people li', { hasText: ada.name }).locator('.flags .icon')).toBeVisible();
   await bob.page.waitForTimeout(1000);
@@ -457,6 +459,116 @@ test('voice and messages recover from a lost connection', async ({ browser }) =>
   await expectNewSound(bob.page, 1);
   await expectNewSound(ada.page, 1);
   await expect(bob.page.locator('.people li')).toHaveCount(2);
+});
+
+// Real phones cannot be tested here. These two check our side against what the phones offer.
+test('an iPhone can move the call to the earpiece and back', async ({ browser }) => {
+  const [ada, bob] = await Promise.all([newUser(browser, 'ada'), newUser(browser, 'bob')]);
+  await ada.context.addInitScript(() => {
+    Object.defineProperty(navigator, 'standalone', { value: true });
+    navigator.mediaDevices.enumerateDevices = async () =>
+      ['default', 'Speaker', 'Receiver'].map(
+        (label) => ({ kind: 'audiooutput', deviceId: label, label }) as MediaDeviceInfo,
+      );
+    HTMLMediaElement.prototype.setSinkId = async function (id: string) {
+      this.dataset.sink = id;
+    };
+  });
+  await ada.page.reload();
+  await joinVoice(bob.page);
+  await joinVoice(ada.page);
+  const choose = async (name: string) => {
+    await ada.page.getByRole('main').getByRole('button', { name: 'Sound output' }).click();
+    if (process.env.SHOTS) await ada.page.screenshot({ path: `${process.env.SHOTS}/output.png` });
+    await ada.page.getByRole('dialog').getByRole('button', { name }).click();
+    await expect(ada.page.getByRole('dialog')).toBeHidden();
+  };
+  /** The outputs with sound on them, measured on what the audio elements really play. */
+  const playing = () =>
+    ada.page.evaluate(async () => {
+      const context = new AudioContext();
+      const active = new Set<string>();
+      const probes = [...document.querySelectorAll('audio')]
+        .filter((el) => !el.paused && !el.muted && el.srcObject)
+        .map((el) => {
+          const analyser = context.createAnalyser();
+          context.createMediaStreamSource(el.srcObject as MediaStream).connect(analyser);
+          return { sink: el.dataset.sink ?? 'automatic', analyser };
+        });
+      // The test microphone beeps once per second.
+      for (let i = 0; i < 40; i++) {
+        await new Promise((done) => setTimeout(done, 50));
+        for (const { sink, analyser } of probes) {
+          const samples = new Float32Array(analyser.fftSize);
+          analyser.getFloatTimeDomainData(samples);
+          if (samples.some((v) => Math.abs(v) > 0.01)) active.add(sink);
+        }
+      }
+      await context.close();
+      return [...active];
+    });
+
+  await expect.poll(playing).toEqual(['automatic']);
+  await choose('Phone (earpiece)');
+  await expect.poll(playing).toEqual(['Receiver']);
+
+  // The choice also covers people who come later, and the next call.
+  await bob.page.getByRole('main').getByRole('button', { name: 'Leave voice' }).click();
+  await expect.poll(playing).toEqual([]);
+  await joinVoice(bob.page);
+  await expect.poll(playing).toEqual(['Receiver']);
+  await ada.page.getByRole('main').getByRole('button', { name: 'Leave voice' }).click();
+  await joinVoice(ada.page);
+  await expect.poll(playing).toEqual(['Receiver']);
+
+  await choose('Speaker');
+  await expect.poll(playing).toEqual(['Speaker']);
+  await choose('Automatic');
+  await expect.poll(playing).toEqual(['automatic']);
+  expect([...ada.errors, ...bob.errors]).toEqual([]);
+});
+
+test('an Android phone can move the call to the earpiece and back', async ({ browser }) => {
+  const [ada, bob] = await Promise.all([newUser(browser, 'ada'), newUser(browser, 'bob')]);
+  await ada.context.addInitScript(() => {
+    Object.defineProperty(navigator, 'userAgent', { value: 'Linux; Android 16' });
+    // Chrome's test microphones, under the names that Chrome uses on Android.
+    const original = navigator.mediaDevices.enumerateDevices.bind(navigator.mediaDevices);
+    navigator.mediaDevices.enumerateDevices = async () => {
+      const names = ['Speakerphone', 'Headset earpiece'];
+      return (await original())
+        .filter((d) => d.kind === 'audioinput' && d.deviceId !== 'default')
+        .map((d) => ({ kind: d.kind, deviceId: d.deviceId, label: names.shift() }) as MediaDeviceInfo);
+    };
+  });
+  await ada.page.reload();
+  await joinVoice(bob.page);
+  await joinVoice(ada.page);
+  const choose = async (name: string) => {
+    await ada.page.getByRole('main').getByRole('button', { name: 'Sound output' }).click();
+    await ada.page.getByRole('dialog').getByRole('button', { name }).click();
+  };
+  const microphone = () =>
+    ada.page.evaluate(async () => {
+      const devices = await navigator.mediaDevices.enumerateDevices();
+      const open = ((window as any).connections as RTCPeerConnection[])
+        .filter((pc) => pc.connectionState !== 'closed')
+        .flatMap((pc) => pc.getSenders())
+        .map((s) => s.track)
+        .find((t) => t?.kind === 'audio');
+      const id = open?.getSettings().deviceId;
+      return { on: open?.enabled, name: devices.find((d) => d.deviceId === id)?.label ?? 'default' };
+    });
+
+  await choose('Phone (earpiece)');
+  await expect.poll(microphone).toEqual({ on: true, name: 'Headset earpiece' });
+  await expectNewSound(bob.page, 1);
+
+  // Changing it must not turn on a muted microphone.
+  await ada.page.getByRole('main').getByRole('button', { name: 'Mute' }).click();
+  await choose('Speaker');
+  await expect.poll(microphone).toEqual({ on: false, name: 'Speakerphone' });
+  expect([...ada.errors, ...bob.errors]).toEqual([]);
 });
 
 // Goes through Google's real push service, so it needs internet access.

@@ -7,6 +7,7 @@
 import { signal } from '@preact/signals';
 import type { ServerMsg, Source, TrackInfo } from './api';
 import { send } from './socket';
+import * as sound from './sound';
 import { notify } from './store';
 
 export type Status = 'idle' | 'connecting' | 'connected' | 'reconnecting';
@@ -20,8 +21,6 @@ export const listenOnly = signal(false);
 export const ownScreen = signal<MediaStreamTrack | null>(null);
 /** Screens of the other participants, by session. */
 export const screens = signal<ReadonlyMap<number, MediaStreamTrack>>(new Map());
-/** True when the browser refuses to play sound until the user clicks something. */
-export const soundBlocked = signal(false);
 
 export const canShare = typeof navigator.mediaDevices?.getDisplayMedia === 'function';
 
@@ -40,7 +39,6 @@ let retryTimer: number | undefined;
 let generation = 0;
 /** Offers are handled strictly one after the other. */
 let offers: Promise<void> = Promise.resolve();
-const players = new Map<string, HTMLAudioElement>();
 
 export async function join(id: string) {
   if (channelId.value === id) return;
@@ -57,6 +55,7 @@ export async function join(id: string) {
   }
   microphone = stream;
   listenOnly.value = !stream;
+  void updateOutputs();
   attempts = 0;
   joined = false;
   await negotiate();
@@ -118,10 +117,46 @@ export function stopShare() {
   sendState();
 }
 
-/** Called from a click, which is what browsers wait for before playing sound. */
-export function enableSound() {
-  soundBlocked.value = false;
-  players.forEach(play);
+navigator.mediaDevices?.addEventListener('devicechange', updateOutputs);
+
+/** Keeps the choice of outputs up to date, as headsets come and go. */
+async function updateOutputs() {
+  if (!microphone) return;
+  await sound.findOutputs();
+  const chosen = sound.output.value;
+  if (chosen === sound.AUTOMATIC || sound.outputs.value.some((o) => o.id === chosen)) return;
+  await setOutput(sound.AUTOMATIC);
+}
+
+/** Changes where the call is heard. Has to be called directly from a click. */
+export async function setOutput(id: string) {
+  try {
+    if (sound.byMicrophone) await switchMicrophone(id);
+    else await sound.sendTo(id);
+  } catch (e) {
+    console.warn('Could not change the sound output:', e);
+    notify('This phone did not allow changing the sound output');
+  }
+}
+
+/** On Android, the microphone decides where the sound comes out. See sound.ts. */
+async function switchMicrophone(id: string) {
+  const current = generation;
+  const stream = await navigator.mediaDevices.getUserMedia({
+    audio: { ...PROCESSING, deviceId: id === sound.AUTOMATIC ? 'default' : { exact: id } },
+  });
+  if (current !== generation) {
+    stream.getTracks().forEach((t) => t.stop());
+    return;
+  }
+  const track = stream.getAudioTracks()[0]!;
+  track.enabled = !muted.value;
+  const old = microphone;
+  microphone = stream;
+  sound.output.value = id;
+  // A connection that is being set up right now takes the new one by itself.
+  await slots?.mic.sender.replaceTrack(track);
+  old?.getTracks().forEach((t) => t.stop());
 }
 
 /** The WebSocket is up. After an outage the server has forgotten our voice session. */
@@ -151,6 +186,8 @@ export function onSignal(msg: ServerMsg) {
   }
 }
 
+const PROCESSING = { echoCancellation: true, noiseSuppression: true, autoGainControl: true };
+
 async function openMicrophone(): Promise<MediaStream | null> {
   if (!navigator.mediaDevices) {
     notify('Browsers only allow the microphone over HTTPS or on localhost. You can listen only.');
@@ -158,7 +195,11 @@ async function openMicrophone(): Promise<MediaStream | null> {
   }
   try {
     return await navigator.mediaDevices.getUserMedia({
-      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+      audio: {
+        ...PROCESSING,
+        // The choice from the call before. Without it the browser takes its default.
+        deviceId: sound.byMicrophone && sound.output.value ? sound.output.value : undefined,
+      },
     });
   } catch (e) {
     const blocked = (e as DOMException).name === 'NotAllowedError';
@@ -281,32 +322,10 @@ async function acceptOffer(epoch: number, sdp: string, tracks: TrackInfo[]) {
   );
 }
 
-/** Plays exactly the given tracks: sound here, screens through the `screens` signal. */
+/** Plays exactly the given tracks: sound in sound.ts, screens through the `screens` signal. */
 function showTracks(tracks: (TrackInfo & { track: MediaStreamTrack })[]) {
-  const audio = tracks.filter((t) => t.source !== 'screen');
-  const keep = new Set(audio.map((t) => t.track.id));
-  for (const [id, player] of players) {
-    if (keep.has(id)) continue;
-    player.srcObject = null;
-    player.remove();
-    players.delete(id);
-  }
-  for (const { track } of audio) {
-    if (players.has(track.id)) continue;
-    const player = document.createElement('audio');
-    player.srcObject = new MediaStream([track]);
-    // Safari only plays elements that are part of the page.
-    document.body.append(player);
-    players.set(track.id, player);
-    play(player);
-  }
+  sound.playTracks(tracks.filter((t) => t.source !== 'screen').map((t) => t.track));
   screens.value = new Map(
     tracks.filter((t) => t.source === 'screen').map((t) => [t.session, t.track]),
   );
-}
-
-function play(player: HTMLAudioElement) {
-  player.play().catch((e: DOMException) => {
-    if (e.name === 'NotAllowedError') soundBlocked.value = true;
-  });
 }
