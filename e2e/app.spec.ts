@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { type Browser, type BrowserContext, expect, type Page, test } from '@playwright/test';
+import { type Browser, type BrowserContext, chromium, expect, type Page, test } from '@playwright/test';
 
 const PASSWORD = 'correct horse battery';
 const unique = () => Math.random().toString(36).slice(2, 8);
@@ -457,6 +457,84 @@ test('voice and messages recover from a lost connection', async ({ browser }) =>
   await expectNewSound(bob.page, 1);
   await expectNewSound(ada.page, 1);
   await expect(bob.page.locator('.people li')).toHaveCount(2);
+});
+
+// Goes through Google's real push service, so it needs internet access.
+test('a device gets notifications while the app is not on screen', async ({ browser }, info) => {
+  const bob = await newUser(browser, 'bob');
+  const invite = await newInvite(browser);
+  // Chrome has no push in the private profiles that the other tests use.
+  const context = await chromium.launchPersistentContext(info.outputPath('profile'), {
+    channel: info.project.use.channel,
+    baseURL: info.project.use.baseURL,
+    permissions: ['notifications'],
+  });
+  contexts.push(context);
+  const page = await context.newPage();
+  await page.goto(`/#invite=${invite}`);
+  await page.getByLabel('Name').fill(`ada-${unique()}`);
+  await page.getByLabel('Password').fill(PASSWORD);
+  await page.getByRole('button', { name: 'Create account' }).click();
+  await page.getByRole('button', { name: 'Turn on notifications' }).click();
+  await expect(page.getByRole('button', { name: 'Turn off notifications' })).toBeVisible();
+  // Without errors, browsers offer to install the app.
+  const devtools = await context.newCDPSession(page);
+  expect(await devtools.send('Page.getInstallabilityErrors')).toEqual({ installabilityErrors: [] });
+
+  const name = `news-${unique()}`;
+  const made = await bob.context.request.post('/api/channels', { data: { name, kind: 'text' } });
+  const { id } = await made.json();
+  const post = (body: string) =>
+    bob.context.request.post(`/api/channels/${id}/messages`, { data: { body } });
+  const shown = () =>
+    page.evaluate(async () => {
+      const worker = await navigator.serviceWorker.ready;
+      return (await worker.getNotifications()).map((n) => `${n.title}: ${n.body}`);
+    });
+
+  await post('on screen');
+  await expect(page.getByRole('button', { name })).toHaveClass(/unread/);
+  await page.waitForTimeout(3000);
+  expect(await shown()).toEqual([]);
+
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'hidden', { value: true });
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await page.waitForTimeout(500);
+  await post('in the background');
+  await expect.poll(shown).toEqual([`${bob.name} in #${name}: in the background`]);
+
+  // A click opens the channel.
+  await context.serviceWorkers()[0]!.evaluate(async () => {
+    const worker = globalThis as any;
+    const [notification] = await worker.registration.getNotifications();
+    worker.dispatchEvent(new worker.NotificationEvent('notificationclick', { notification }));
+  });
+  await expect(page.getByRole('heading', { name })).toBeVisible();
+  expect(await shown()).toEqual([]);
+});
+
+test('an iPhone is told to add the app to the Home Screen first', async ({ browser }) => {
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
+  contexts.push(context);
+  // What Safari on an iPhone looks like to the app.
+  await context.addInitScript(() => {
+    Object.defineProperty(navigator, 'standalone', { value: false });
+    delete (window as any).Notification;
+  });
+  const page = await context.newPage();
+  await page.goto(`/#invite=${await newInvite(browser)}`);
+  await page.getByLabel('Name').fill(`phone-${unique()}`);
+  await page.getByLabel('Password').fill(PASSWORD);
+  await page.getByRole('button', { name: 'Create account' }).click();
+  await page.getByRole('button', { name: 'Channels' }).click();
+  await page.getByRole('button', { name: 'Turn on notifications' }).click();
+  await expect(page.getByRole('dialog')).toContainText('Add to your Home Screen');
+  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/iphone.png` });
+  await page.getByRole('button', { name: 'OK', exact: true }).click();
+  await expect(page.getByRole('dialog')).toBeHidden();
+  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/iphone-menu.png` });
 });
 
 test('works on a phone-sized touch screen', async ({ browser }) => {

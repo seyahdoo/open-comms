@@ -1,0 +1,116 @@
+// Installing the app on this device, and its notifications.
+
+import { signal } from '@preact/signals';
+import { api } from './api';
+
+/** Chrome and Edge offer an install dialog. Its type is not in TypeScript's library. */
+interface InstallPrompt extends Event {
+  prompt(): Promise<unknown>;
+}
+
+const installPrompt = signal<InstallPrompt | null>(null);
+
+/** Only iPhones and iPads have this. There, people add the app by hand, in the Share menu. */
+const homeScreen = (navigator as { standalone?: boolean }).standalone;
+const addByHand = homeScreen === false;
+
+/** Whether an install button makes sense: not when installed, or when the browser cannot. */
+export const canInstall = () => installPrompt.value !== null || addByHand;
+
+/** Shows the browser's dialog. Returns false when the person has to do it by hand. */
+export function install(): boolean {
+  const prompt = installPrompt.value;
+  if (!prompt) return false;
+  installPrompt.value = null; // It works only once. The browser sends a new one if declined.
+  void prompt.prompt();
+  return true;
+}
+
+/**
+ * - `unsupported`: this browser cannot, or the page was not opened over HTTPS
+ * - `install`: only after adding the app to the Home Screen
+ */
+export const notifications = signal<'unsupported' | 'install' | 'off' | 'on'>('unsupported');
+/** While turning them on or off, which can take some seconds. */
+export const busy = signal(false);
+
+let worker: Promise<ServiceWorkerRegistration> | undefined;
+
+/** Runs once, when the page opens. */
+export function prepare(openChannel: (id: string) => void) {
+  addEventListener('beforeinstallprompt', (event) => {
+    event.preventDefault();
+    installPrompt.value = event as InstallPrompt;
+  });
+  addEventListener('appinstalled', () => (installPrompt.value = null));
+
+  if (!('serviceWorker' in navigator)) return;
+  worker = navigator.serviceWorker.register('/sw.js').then(() => navigator.serviceWorker.ready);
+  worker.catch((e) => console.warn('No service worker:', e));
+  navigator.serviceWorker.addEventListener('message', (event) => openChannel(event.data.channel));
+}
+
+/**
+ * Finds out whether notifications are on, after signing in. If they are, the server gets the
+ * address again, because it forgets it at the end of a login and browsers can change it.
+ */
+export async function restore() {
+  if (!worker) return;
+  const { pushManager } = await worker;
+  if (!pushManager || !('Notification' in window)) {
+    notifications.value = addByHand ? 'install' : 'unsupported';
+    return;
+  }
+  const active = Notification.permission === 'granted' && (await pushManager.getSubscription());
+  if (active) await subscribe(pushManager);
+  notifications.value = active ? 'on' : 'off';
+}
+
+export async function turnOn() {
+  // First, because browsers only allow the question right after a click.
+  if ((await Notification.requestPermission()) !== 'granted') {
+    throw new Error('Notifications are blocked. Allow them for this app in the browser or system settings');
+  }
+  await subscribe((await worker!).pushManager);
+  notifications.value = 'on';
+}
+
+export async function turnOff() {
+  await api.unsubscribe();
+  await dropSubscription();
+}
+
+/** For signing out, after which the server no longer has the address either. */
+export async function dropSubscription() {
+  notifications.value = 'off';
+  const subscription = await (await worker)?.pushManager?.getSubscription();
+  await subscription?.unsubscribe();
+}
+
+async function subscribe(pushManager: PushManager) {
+  const { key } = await api.pushKey();
+  let subscription = await pushManager.getSubscription();
+  // Belongs to an earlier database, whose key is gone.
+  if (subscription && encode(subscription.options.applicationServerKey) !== key) {
+    await subscription.unsubscribe();
+    subscription = null;
+  }
+  subscription ??= await inTime(
+    pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key }),
+  );
+  await api.subscribe(subscription.toJSON());
+}
+
+/** Browsers wait forever when their push service cannot be reached. */
+function inTime<T>(work: Promise<T>): Promise<T> {
+  const problem = new Error("Your browser's notification service does not answer. Try again later");
+  const limit = new Promise<never>((_, reject) => setTimeout(() => reject(problem), 20_000));
+  return Promise.race([work, limit]);
+}
+
+function encode(key: ArrayBuffer | null): string {
+  return btoa(String.fromCharCode(...new Uint8Array(key ?? [])))
+    .replaceAll('+', '-')
+    .replaceAll('/', '_')
+    .replaceAll('=', '');
+}

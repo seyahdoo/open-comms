@@ -80,7 +80,8 @@ export type ClientMsg =
     }
   | { type: 'voice_answer'; epoch: number; sdp: string }
   | { type: 'voice_update'; muted: boolean; sharing: boolean }
-  | { type: 'voice_leave' };
+  | { type: 'voice_leave' }
+  | { type: 'visible'; visible: boolean };
 
 export class ApiError extends Error {
   constructor(
@@ -118,6 +119,10 @@ export const api = {
   changePassword: (current: string, next: string) =>
     call<void>('POST', '/password', { current, new: next }),
   logout: () => call<void>('POST', '/logout'),
+
+  pushKey: () => call<{ key: string }>('GET', '/push'),
+  subscribe: (subscription: PushSubscriptionJSON) => call<void>('PUT', '/push', subscription),
+  unsubscribe: () => call<void>('DELETE', '/push'),
 
   channels: () => call<Channel[]>('GET', '/channels'),
   createChannel: (name: string, kind: Channel['kind']) =>

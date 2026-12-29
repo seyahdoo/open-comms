@@ -222,9 +222,17 @@ dialog small {
   display: flex;
   align-items: center;
   gap: 10px;
-  height: 52px;
-  padding: 0 16px;
+  height: calc(52px + env(safe-area-inset-top));
+  padding: env(safe-area-inset-top) 12px 0 16px;
+}
+
+.brand .name {
+  flex: 1;
   font-weight: 700;
+}
+
+.brand .icon-button {
+  margin-left: -8px;
 }
 
 .channels {
@@ -383,9 +391,9 @@ dialog small {
   display: flex;
   align-items: center;
   gap: 8px;
-  height: 52px;
+  height: calc(52px + env(safe-area-inset-top));
   flex: none;
-  padding: 0 16px;
+  padding: env(safe-area-inset-top) 16px 0;
   border-bottom: 1px solid var(--line);
 }
 

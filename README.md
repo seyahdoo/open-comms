@@ -5,6 +5,7 @@ for what it is meant to do.
 
 - **Text:** messages, replies to replies (folded away inside the message), emoji reactions, all live.
 - **Voice:** relayed by the server, with screen, window and audio sharing.
+- **App:** can be installed on phones and computers, with notifications for new messages.
 - **Accounts:** by invite only, with a name and a password. Everyone who is signed in can use every channel; only the
   author can edit or delete a message.
 
@@ -24,6 +25,20 @@ it at an address that the other person can reach.
 
 `docker compose stop` stops it, and `docker compose down` removes the containers. Both keep the data.
 `docker compose down -v` also deletes the data.
+
+### As an app, with notifications
+
+Both need HTTPS with a proper certificate (or localhost). The buttons are at the top of the channel list.
+
+- **Windows, macOS, Linux, Android:** "Install app" gives it its own icon and window in Chrome and Edge.
+  The bell turns on notifications, also without installing.
+- **iPhone, iPad:** open the Share menu and choose "Add to Home Screen". Notifications only work in the
+  app on the Home Screen, so turn them on there.
+
+A device with notifications on gets one for every message by someone else, unless it has the app on
+screen. They go through the push service of the browser's maker (Google, Apple, Mozilla or Microsoft),
+which sees when something is sent and to which device, but not what: the text is encrypted. The server
+must be able to reach these services over HTTPS.
 
 ### Forgotten password
 
@@ -99,7 +114,7 @@ Tests:
 ```
 cargo test
 
-# Browser tests, on a separate instance with its own data. They need Chrome.
+# Browser tests, on a separate instance with its own data. They need Chrome and internet access.
 docker compose --env-file .env --env-file e2e/test.env -p open-comms-test up --build -d
 npm --prefix e2e install
 npm --prefix e2e test
@@ -112,9 +127,12 @@ docker compose -p open-comms-test down -v
 | --- | --- |
 | `server/src/auth.rs` | Accounts and login sessions |
 | `server/src/chat.rs` | Channels, messages, replies, reactions |
+| `server/src/push.rs` | Notifications for devices that do not have the app on screen |
 | `server/src/ws.rs` | The WebSocket that carries live updates and voice signalling |
 | `server/src/sfu.rs` | The voice and screen-share relay |
 | `web/src/store.ts` | Client state and actions |
+| `web/src/device.ts` | Installing the app, and turning on notifications |
+| `web/public/sw.js` | Shows the notifications, also while the app is closed |
 | `web/src/voice.ts` | The client's side of voice |
 | `e2e/` | Browser tests |
 
@@ -126,6 +144,8 @@ conflicting offers to untangle. All media uses a single UDP port.
 
 - Phone browsers cannot share their screen; they can watch. Which kinds of sound can be shared depends
   on the browser and system.
+- Notifications stop when a login ends, which is after 30 days, until the person signs in again.
+- Voice can still cut out on phones while the app is in the background.
 - There is no TURN server, so voice fails on networks that block UDP.
 - After 10 wrong passwords a name is locked for 15 minutes. Someone could use that to keep another
   person from signing in, though not to sign them out.
