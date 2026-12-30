@@ -1,5 +1,5 @@
-# Builds the apps for phones, tries them on simulated ones, and publishes what is on `main`.
-name: Phone apps
+# Builds the app for Android, tries it on a simulated phone, and publishes what is on `main`.
+name: Android app
 
 on:
   pull_request:
@@ -93,10 +93,6 @@ jobs:
             cd e2e && node apps/android.mjs
       - if: failure()
         run: docker compose logs --tail 40 app
-      - if: always() # TEMPORARY
-        run: |
-          which convert || (sudo apt-get update -qq; sudo apt-get install -qqy imagemagick > /dev/null)
-          for f in e2e/results/*.png; do echo "PIC $(basename $f) $(convert $f -resize 360x -quality 60 jpg:- | base64 -w0)"; done
       - if: always()
         uses: actions/upload-artifact@v5
         with:
@@ -104,116 +100,21 @@ jobs:
           path: e2e/results
           if-no-files-found: ignore
 
-  ios:
-    runs-on: macos-26
-    timeout-minutes: 30
-    defaults:
-      run:
-        working-directory: apps/ios
-    steps:
-      - uses: actions/checkout@v5
-      - run: brew install --quiet xcodegen && xcodegen
-      # Without a signature, which whoever installs it adds with their own Apple account.
-      - name: Build
-        run: |
-          xcodebuild -quiet -project OpenComms.xcodeproj -target OpenComms -configuration Release \
-            -sdk iphoneos CODE_SIGNING_ALLOWED=NO CURRENT_PROJECT_VERSION=${{ github.run_number }} \
-            SYMROOT="$PWD/build"
-          mkdir -p build/ipa/Payload
-          cp -R build/Release-iphoneos/OpenComms.app build/ipa/Payload/
-          cd build/ipa && zip -qry ../../../open-comms.ipa Payload
-      - uses: actions/upload-artifact@v5
-        with:
-          name: open-comms.ipa
-          path: apps/open-comms.ipa
-
-  ios-try:
-    runs-on: macos-26
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v5
-      - uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry
-            target
-          key: macos-${{ hashFiles('Cargo.lock') }}
-      - name: Install
-        run: |
-          brew install --quiet xcodegen
-          # The Mac has nothing to play sound on, and the system stops apps that do not play any.
-          system_profiler SPAudioDataType
-          brew install --quiet --cask blackhole-2ch
-          sudo killall coreaudiod
-          sleep 5
-          system_profiler SPAudioDataType
-          mkdir /tmp/mongo
-          curl -sSf https://fastdl.mongodb.org/osx/mongodb-macos-arm64-7.0.14.tgz | tar -xz -C /tmp/mongo --strip-components 1
-      - name: Build
-        run: |
-          cargo build &
-          (npm --prefix web ci && npm --prefix web run build && npm --prefix e2e ci) &
-          (cd apps/ios && xcodegen && xcodebuild -quiet build-for-testing -project OpenComms.xcodeproj \
-            -scheme OpenComms -destination 'generic/platform=iOS Simulator' -derivedDataPath build \
-            CODE_SIGNING_ALLOWED=NO SERVER_URL='http:/$()/localhost:8080') &
-          for job in $(jobs -p); do wait "$job"; done
-      - name: Start a server, an iPhone and a friend
-        run: |
-          xcrun simctl boot 'iPhone 17' && xcrun simctl bootstatus 'iPhone 17' > /dev/null
-          mkdir -p /tmp/db e2e/results
-          /tmp/mongo/bin/mongod --dbpath /tmp/db > /tmp/mongo.log &
-          sleep 5
-          export MEDIA_HOST=$(ipconfig getifaddr en0)
-          target/debug/open-comms > /tmp/server.log 2>&1 &
-          sleep 5
-          export INVITE=$(target/debug/open-comms invite | grep -oE '[0-9a-f]{32}')
-          cd e2e && BROWSER_CHANNEL=chrome node apps/friend.mjs > /tmp/friend.log 2>&1 &
-          for i in $(seq 60); do curl -sf localhost:9000 && exit; sleep 1; done
-          cat /tmp/friend.log /tmp/server.log && exit 1
-      - name: Try it
-        run: |
-          xcrun simctl install booted apps/ios/build/Build/Products/Debug-iphonesimulator/OpenComms.app
-          xcrun simctl privacy booted grant microphone com.seyahdoo.opencomms
-          cd apps/ios
-          xcodebuild test-without-building -project OpenComms.xcodeproj -scheme OpenComms \
-            -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath build \
-            -resultBundlePath ../../e2e/results/ios.xcresult 2>&1 | grep -vE '^\s*$' | tail -80
-      - if: always()
-        run: |
-          cat /tmp/friend.log /tmp/server.log | tail -40 || true
-          xcrun simctl spawn booted log show --style compact --info --last 13m --predicate \
-            'eventMessage CONTAINS "TESTLOG" OR (process BEGINSWITH "com.apple.WebKit" AND category IN {"WebRTC", "Media", "MediaStream"}) OR (process == "OpenComms" AND category IN {"ProcessSuspension", "WebRTC"})' \
-            | grep -v -i -E "getStats|stats" | cut -c1-420 > /tmp/sim.log || true # TEMPORARY
-          grep TESTLOG /tmp/sim.log | cut -c 1-420 || true
-          echo =====; grep -v TESTLOG /tmp/sim.log | grep -i -E "mute|interrupt|background|suspend|assertion|AudioSession|capture" | head -400 || true
-          cd e2e/results && xcrun xcresulttool export attachments --path ios.xcresult --output-path ios || true
-          rm -rf ios.xcresult
-      - if: always() # TEMPORARY
-        run: |
-          for f in $(find e2e/results/ios -name '*.png'); do sips -Z 780 -s format jpeg -s formatOptions 50 $f --out /tmp/p.jpg > /dev/null; echo "PIC $(basename $f) $(base64 -i /tmp/p.jpg | tr -d '\n')"; done
-      - if: always()
-        uses: actions/upload-artifact@v5
-        with:
-          name: ios-pictures
-          path: e2e/results
-          if-no-files-found: ignore
-
   publish:
     if: github.ref == 'refs/heads/main'
-    needs: [android, android-try, ios, ios-try]
+    needs: [android, android-try]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
       - uses: actions/download-artifact@v5
         with:
-          merge-multiple: true
-          pattern: open-comms.*
-      # Always the same addresses, which lead to the newest version.
+          name: open-comms.apk
+      # Always the same address, which leads to the newest version.
       - env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          gh release view apps > /dev/null 2>&1 || gh release create apps --title 'Phone apps' \
-            --notes 'The newest Open Comms for Android (.apk) and iPhone (.ipa). The README says how to install them.'
-          gh release upload apps open-comms.apk open-comms.ipa --clobber
+          gh release view apps > /dev/null 2>&1 || gh release create apps --title 'Android app' \
+            --notes 'The newest Open Comms for Android. Open the .apk on the phone to install it.'
+          gh release upload apps open-comms.apk --clobber

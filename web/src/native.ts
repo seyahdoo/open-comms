@@ -1,4 +1,4 @@
-// Talks to our own apps for phones (see `apps/`), which show this page and do what a page cannot:
+// Talks to our own app for Android (see `apps/`), which shows this page and does what a page cannot:
 // keep a call going in the background, ring, and turn the screen off at the ear.
 
 import { effect } from '@preact/signals';
@@ -24,7 +24,7 @@ interface Subscribed {
   problem?: string;
 }
 
-/** Both apps put this into the page before anything else runs, only on our own address. */
+/** The app puts this into the page before anything else runs, only on our own address. */
 interface Bridge {
   postMessage(text: string): void;
   onmessage: ((event: { data: string }) => void) | null;
@@ -32,10 +32,8 @@ interface Bridge {
 
 const bridge = (window as { openCommsApp?: Bridge }).openCommsApp;
 
-/** Whether this page is shown by one of our apps, and not by a browser. */
+/** Whether this page is shown by our app, and not by a browser. */
 export const inApp = bridge !== undefined;
-/** The one for iPhones cannot: Apple only allows it with a paid developer account. */
-export const canNotify = inApp && /Android/.test(navigator.userAgent);
 
 const post = (message: ToApp) => bridge?.postMessage(JSON.stringify(message));
 

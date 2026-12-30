@@ -350,37 +350,21 @@ guild together. Everyone in a group chat can name it and add people, who can the
 written before. Only the people in a conversation can see it, in the app; whoever runs the server can
 read the database.
 
-### Apps for phones
+### The app for Android
 
-These show the same app as the browser and add what phones do not let web apps do:
+It shows the same app as the browser and adds what phones do not let web apps do:
 
-| | Android | iPhone |
-| --- | --- | --- |
-| Calls go on while the app is in the background or the screen is off | yes | yes |
-| The screen turns off while the phone is at the ear | yes | yes |
-| Notifications | yes | no, see below |
-| Rings like a phone for calls, also when locked, with "Answer" and "Decline" | yes | no |
+- Calls go on while it is in the background or the screen is off.
+- It rings like a phone when someone calls, also when locked, with "Answer" and "Decline".
+- The screen turns off while the phone is at the ear.
 
-They are not in the stores. The newest ones are always here:
+It is not in the store. The newest one is always
+[open-comms.apk](https://github.com/seyahdoo/open-comms/releases/download/apps/open-comms.apk), for Android 10 or later.
+Open it on the phone and allow the browser to install apps. The bell turns on notifications, which come through the Google
+services of the phone. Google sees when something is sent, but not what.
 
-- [open-comms.apk](https://github.com/seyahdoo/open-comms/releases/download/apps/open-comms.apk) for Android 10 or
-  later. Open it on the phone and allow the browser to install apps.
-- [open-comms.ipa](https://github.com/seyahdoo/open-comms/releases/download/apps/open-comms.ipa) for iOS 17 or later.
-
-The interface comes from the server, so it is always up to date. The apps themselves only have to be installed again when
-something in `apps/` changes.
-
-**Installing on an iPhone** takes a computer and an Apple account, which can be a free one:
-
-1. Install [Sideloadly](https://sideloadly.io) and, on Windows, iTunes from Apple's website, not the one from the
-   Microsoft Store.
-2. Connect the iPhone with a cable, drop the `.ipa` on Sideloadly, enter the Apple account and start.
-3. On the iPhone, turn on Settings > Privacy & Security > Developer Mode, and trust the account under
-   Settings > General > VPN & Device Management.
-
-With a free account, Apple lets the app work for 7 days. Sideloadly can renew it by itself while the computer is on and the
-iPhone is in the same Wi-Fi. Free accounts also cannot have notifications in their apps. The web app on the Home Screen
-can (see the next section), and can stay installed next to this one.
+The interface comes from the server, so it is always up to date. The app itself only has to be installed again when
+something in `apps/android/` changes.
 
 ### As an app, with notifications
 
@@ -496,17 +480,16 @@ npm --prefix e2e test
 docker compose -p open-comms-test down -v
 ```
 
-### The apps for phones
+### The app for Android
 
-GitHub builds them for every pull request that changes them, tries them on a simulated Android phone and iPhone against a
-real server, and publishes them from `main`. To build them yourself:
+GitHub builds it for every pull request that changes it, tries it on a simulated phone against a real server, and
+publishes it from `main`. To build it yourself, with the Android SDK:
 
 ```
-cd apps/android && ./gradlew assembleDebug    # needs the Android SDK
-cd apps/ios && xcodegen                       # then open OpenComms.xcodeproj, on a Mac
+cd apps/android && ./gradlew assembleDebug
 ```
 
-For another server, change `serverUrl` in `apps/android/gradle.properties` and `SERVER_URL` in `apps/ios/project.yml`.
+For another server, change `serverUrl` in `apps/android/gradle.properties`.
 
 Android only updates an app that is signed with the same key as before. Without a key, every build gets a new one, and the
 old app has to be removed first. This makes a key, on any machine with Docker:
@@ -576,8 +559,8 @@ Actions on GitHub) and the password into `ANDROID_KEYSTORE_PASSWORD`. Keep the f
 | `web/src/forward.tsx` | Links to messages, and forwarding them |
 | `web/src/direct.tsx` | Direct messages and group chats |
 | `web/src/device.ts` | Installing the app, and turning on notifications |
-| `web/src/native.ts` | What the page and the apps for phones tell each other |
-| `apps/android/`, `apps/ios/` | The apps for phones, which show the page |
+| `web/src/native.ts` | What the page and the app for Android tell each other |
+| `apps/android/` | The app for Android, which shows the page |
 | `web/public/sw.js` | Shows the notifications, also while the app is closed |
 | `web/src/voice.ts` | The client's side of voice and video |
 | `web/src/voice-view.tsx`, `voice-buttons.tsx`, `voice-person.tsx` | What a call looks like, its buttons, and the options for a person |
@@ -607,7 +590,7 @@ conflicting offers to untangle. All media uses a single UDP port.
 - Files are passed on as they are. Photos can contain the place where they were taken.
 - Clips are sent the way the browser recorded them. Most record MP4, which plays everywhere. Firefox records
   WebM, which old iPhones cannot play.
-- In phone browsers and web apps, voice can cut out in the background. The apps for phones keep it going.
+- In phone browsers and web apps, voice can cut out in the background. The app for Android keeps it going.
 - There is no TURN server, so voice fails on networks that block UDP.
 - After 10 wrong passwords a name is locked for 15 minutes. Someone could use that to keep another
   person from signing in, though not to sign them out, and a recovery code or reset link still works.

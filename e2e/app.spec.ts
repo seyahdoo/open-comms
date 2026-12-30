@@ -4314,7 +4314,7 @@ test('calling someone rings until they answer or decline', async ({ browser }) =
   expect([...ada.errors, ...bob.errors]).toEqual([]);
 });
 
-test('the apps for phones can ring, hang up and turn on notifications', async ({ browser }) => {
+test('the app for Android can ring, hang up and turn on notifications', async ({ browser }) => {
   test.setTimeout(120_000);
   const ada = await newUser(browser, 'ada');
   const agent = 'Mozilla/5.0 (Linux; Android 16) Chrome/140.0 Mobile Safari/537.36 OpenComms/1.1';

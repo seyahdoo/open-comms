@@ -1,9 +1,7 @@
-// Someone on a computer whom the phone in these tests talks to. Run by itself, it joins a call and
-// tells what it hears at http://localhost:9000, for tests that cannot use this file directly.
+// Someone on a computer whom the phone in these tests talks to.
 //
 // Needs a new server at BASE_URL, and INVITE from `open-comms invite`.
 
-import { createServer } from 'node:http';
 import { chromium } from '@playwright/test';
 
 export const BASE = process.env.BASE_URL ?? 'http://localhost:8080';
@@ -82,11 +80,4 @@ export async function meet() {
         return sum;
       }),
   };
-}
-
-if (process.argv[1] === import.meta.filename) {
-  const friend = await meet();
-  await friend.join();
-  createServer(async (_, response) => response.end(JSON.stringify(await friend.heard()))).listen(9000);
-  console.log('waiting for the phone');
 }
