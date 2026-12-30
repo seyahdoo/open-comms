@@ -320,6 +320,7 @@ test('changing the password signs out other devices', async ({ browser }) => {
 
   await page.getByRole('button', { name: `Account: ${name}` }).click();
   const dialog = page.getByRole('dialog');
+  await dialog.getByRole('button', { name: 'Password', exact: true }).click();
   await dialog.getByLabel('Current password').fill('not my password');
   await dialog.getByLabel('New password').fill('an even better one');
   await dialog.getByRole('button', { name: 'Change password' }).click();
@@ -331,6 +332,56 @@ test('changing the password signs out other devices', async ({ browser }) => {
   await expect(other.getByRole('button', { name: 'Sign in' })).toBeVisible();
   await page.reload();
   await expect(page.getByRole('button', { name: 'general' })).toBeVisible();
+});
+
+test('devices are listed and can be signed out from afar', async ({ browser }) => {
+  const { page, name, context, errors } = await newUser(browser, 'ada');
+  const signIn = async (userAgent?: string) => {
+    const other = await browser.newContext({ userAgent });
+    contexts.push(other);
+    const tab = await other.newPage();
+    await tab.goto('/');
+    await tab.getByLabel('Name').fill(name);
+    await tab.getByLabel('Password').fill(PASSWORD);
+    await tab.getByRole('button', { name: 'Sign in' }).click();
+    await expect(tab.getByRole('button', { name: 'general' })).toBeVisible();
+    return tab;
+  };
+  const phone = await signIn(
+    'Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Mobile/15E148 Safari/604.1',
+  );
+  const laptop = await signIn(
+    'Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0',
+  );
+
+  await page.getByRole('button', { name: `Account: ${name}` }).click();
+  const dialog = page.getByRole('dialog', { name: 'Account' });
+  await dialog.getByRole('button', { name: 'Devices' }).click();
+  const devices = dialog.locator('.devices li');
+  await expect(devices).toHaveCount(3);
+  await expect(devices.first()).toContainText('This device');
+  await expect(devices.first().getByRole('button')).toHaveCount(0);
+  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/devices.png` });
+
+  // Someone else cannot sign them out, or see them.
+  const bob = await newUser(browser, 'bob');
+  const all = await (await context.request.get('/api/devices')).json();
+  const { id } = all.find((d: { browser: string }) => d.browser.includes('iPhone'));
+  expect((await bob.context.request.delete(`/api/devices/${id}`)).status()).toBe(404);
+  expect(await (await bob.context.request.get('/api/devices')).json()).toHaveLength(1);
+
+  await dialog.getByRole('button', { name: 'Sign out Safari on iPhone' }).click();
+  await expect(phone.getByRole('button', { name: 'Sign in' })).toBeVisible();
+  await expect(devices).toHaveCount(2);
+  await expect(laptop.getByRole('button', { name: 'general' })).toBeVisible();
+
+  await expect(devices.last()).toContainText('Firefox on Linux');
+  await dialog.getByRole('button', { name: 'Sign out all others' }).click();
+  await expect(laptop.getByRole('button', { name: 'Sign in' })).toBeVisible();
+  await expect(devices).toHaveCount(1);
+  await page.reload();
+  await expect(page.getByRole('button', { name: 'general' })).toBeVisible();
+  expect(errors).toEqual([]);
 });
 
 test('guessing passwords is stopped', async ({ browser }) => {

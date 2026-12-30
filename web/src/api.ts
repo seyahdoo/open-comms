@@ -5,6 +5,17 @@ export interface User {
   name: string;
 }
 
+/** Where our account is signed in. Times are in milliseconds. */
+export interface Device {
+  id: string;
+  /** Whether it is this one. */
+  current: boolean;
+  /** How the browser describes itself. */
+  browser: string | null;
+  signed_in_at: number | null;
+  seen_at: number | null;
+}
+
 export interface Guild {
   id: string;
   name: string;
@@ -304,6 +315,9 @@ export const api = {
   profiles: () => call<Person[]>('GET', '/profiles'),
   changePassword: (current: string, next: string) =>
     call<void>('POST', '/password', { current, new: next }),
+  devices: () => call<Device[]>('GET', '/devices'),
+  signOutDevice: (id: string) => call<void>('DELETE', `/devices/${id}`),
+  signOutOthers: () => call<void>('DELETE', '/devices'),
   logout: () => call<void>('POST', '/logout'),
 
   pushKey: () => call<{ key: string }>('GET', '/push'),

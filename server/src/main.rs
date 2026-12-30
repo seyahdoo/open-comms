@@ -1,6 +1,7 @@
 mod auth;
 mod chat;
 mod config;
+mod devices;
 mod direct;
 mod error;
 mod events;
@@ -49,6 +50,14 @@ pub struct App {
     pub attempts: Arc<auth::Attempts>,
     /// Announces that a user's login sessions have ended.
     pub revoked: tokio::sync::broadcast::Sender<auth::Revoked>,
+}
+
+impl App {
+    /// Closes the connections of login sessions that have ended.
+    pub fn revoke(&self, ended: auth::Revoked) {
+        // An error only means that nobody is connected.
+        let _ = self.revoked.send(ended);
+    }
 }
 
 const CSP: &str = "default-src 'self'; connect-src 'self' ws: wss:; media-src 'self' blob: mediastream:; \
@@ -121,6 +130,11 @@ async fn main() -> anyhow::Result<()> {
         .route("/logout", post(auth::logout))
         .route("/me", get(auth::me))
         .route("/password", post(auth::change_password))
+        .route(
+            "/devices",
+            get(devices::list).delete(devices::sign_out_others),
+        )
+        .route("/devices/{id}", delete(devices::sign_out))
         .route(
             "/me/picture",
             put(profile::set_picture).delete(profile::remove_picture),

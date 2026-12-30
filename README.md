@@ -77,6 +77,12 @@ A click on your name lets you choose a picture. The dot next to people shows whe
 means online, half yellow means that they have not had the app on screen for 5 minutes, and an empty one means
 that they do not have it open. While someone writes, the others in the channel see it below the input.
 
+### Signed-in devices
+
+"Devices" in the same window lists where your account is signed in, with the browser, the system and when it
+was last used, and signs out single devices or all others. That takes effect at once, also for a call, and ends
+their notifications. A device stays signed in for 30 days.
+
 ### Search
 
 The magnifying glass on top, or Ctrl+K, finds messages in everything you can see. A message has to contain all
@@ -246,6 +252,7 @@ docker compose -p open-comms-test down -v
 | Path | What it is |
 | --- | --- |
 | `server/src/auth.rs` | Accounts and login sessions |
+| `server/src/devices.rs` | The devices that an account is signed in on |
 | `server/src/guild.rs` | Guilds and who is in them |
 | `server/src/chat.rs` | Channels, messages, replies, reactions |
 | `server/src/direct.rs` | Direct messages and group chats, which are channels without a guild |
@@ -259,6 +266,7 @@ docker compose -p open-comms-test down -v
 | `server/src/ws.rs` | The WebSocket that carries live updates and voice signalling |
 | `server/src/sfu.rs` | The relay for voice, video and shared screens |
 | `web/src/store.ts` | Client state and actions |
+| `web/src/account.tsx` | The window for the own account |
 | `web/src/guilds.tsx` | The list of guilds, their settings and invites |
 | `web/src/groups.tsx` | What everyone and the groups in a guild may do |
 | `web/src/channel.tsx` | The settings, members and pinned messages of a channel |

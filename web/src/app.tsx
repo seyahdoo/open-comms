@@ -1,6 +1,7 @@
 import { useSignal } from '@preact/signals';
 import { Fragment } from 'preact';
 import { useEffect, useRef } from 'preact/hooks';
+import { Account } from './account';
 import { api, type Participant } from './api';
 import { ChannelIcon, ChannelSettings, PinnedMessages, Topic } from './channel';
 import * as device from './device';
@@ -9,7 +10,7 @@ import { codeIn, GuildHeader, GuildRail, Invite, invitedWith, NoGuild } from './
 import { Icon } from './icons';
 import { TimeDialog } from './later';
 import { NotificationChoice, PingCount } from './mention';
-import { Avatar, PictureChoice } from './profile';
+import { Avatar } from './profile';
 import { SearchButton } from './search';
 import { connected } from './socket';
 import * as sound from './sound';
@@ -290,68 +291,6 @@ function DeviceButtons() {
           <p>Notifications work only in the app on your Home Screen.</p>
           <button class="primary">OK</button>
         </form>
-      </dialog>
-    </>
-  );
-}
-
-function Account() {
-  const dialog = useRef<HTMLDialogElement>(null);
-  const error = useSignal('');
-  const { name } = store.me.value!;
-
-  async function submit(e: SubmitEvent) {
-    e.preventDefault();
-    const form = e.currentTarget as HTMLFormElement;
-    const data = new FormData(form);
-    error.value = '';
-    try {
-      await api.changePassword(String(data.get('current')), String(data.get('new')));
-    } catch (e) {
-      error.value = (e as Error).message;
-      return;
-    }
-    form.reset();
-    dialog.current?.close();
-    store.notify('Password changed. Your other devices are signed out.');
-  }
-
-  return (
-    <>
-      <button
-        class="account-button"
-        aria-label={`Account: ${name}`}
-        title="Picture and password"
-        onClick={() => dialog.current?.showModal()}
-      >
-        <Avatar name={name} />
-        <span class="name">{name}</span>
-      </button>
-      <dialog ref={dialog} aria-label="Account">
-        <div class="forms">
-          <PictureChoice />
-          <form onSubmit={submit}>
-            <h2>Change password</h2>
-            <label>
-              Current password
-              <input name="current" type="password" autocomplete="current-password" required />
-            </label>
-            <label>
-              New password
-              <input name="new" type="password" autocomplete="new-password" minLength={8} required />
-              <small>At least 8 characters</small>
-            </label>
-            {error.value && (
-              <p class="error" role="alert">
-                {error.value}
-              </p>
-            )}
-            <button class="primary">Change password</button>
-          </form>
-          <button class="link" onClick={() => dialog.current?.close()}>
-            Close
-          </button>
-        </div>
       </dialog>
     </>
   );

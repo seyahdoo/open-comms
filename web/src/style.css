@@ -511,6 +511,63 @@ dialog h2 {
   gap: 20px;
 }
 
+.account-settings {
+  gap: 8px;
+}
+
+.account-settings .picture-choice {
+  margin-bottom: 8px;
+}
+
+.account-section > button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 8px 4px;
+  border-radius: 8px;
+  font-weight: 600;
+  text-align: left;
+}
+
+.account-section > button:hover {
+  background: var(--hover);
+}
+
+.account-section > button .icon {
+  margin-left: auto;
+  color: var(--dim);
+}
+
+.account-section > button[aria-expanded='true'] .icon {
+  rotate: 90deg;
+}
+
+.account-section > div {
+  display: grid;
+  justify-items: start;
+  gap: 16px;
+  padding: 8px 4px 16px;
+}
+
+.devices {
+  display: grid;
+  gap: 12px;
+  width: 100%;
+}
+
+.devices li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.devices li > div {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+}
+
 .dialog-end {
   display: flex;
   justify-content: space-between;

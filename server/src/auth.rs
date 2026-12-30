@@ -25,7 +25,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::{
-    App, chat,
+    App, chat, devices,
     error::{Error, Result, is_duplicate},
     guild, mention,
     push::Subscription,
@@ -56,6 +56,14 @@ pub struct SessionDoc {
     pub user_id: ObjectId,
     name: String,
     expires_at: DateTime,
+    /// How the browser describes itself. This and the times are missing in older sessions.
+    #[serde(default)]
+    pub browser: Option<String>,
+    #[serde(default)]
+    pub created_at: Option<DateTime>,
+    /// When it was last used, to within `devices::SEEN_EVERY`.
+    #[serde(default)]
+    pub seen_at: Option<DateTime>,
     /// Where notifications for this device go. Part of the session, so that they end with it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub push: Option<Subscription>,
@@ -84,11 +92,17 @@ pub struct User {
     session: String,
 }
 
-/// All login sessions of a user have ended, except one.
+/// Login sessions of a user have ended.
 #[derive(Clone)]
 pub struct Revoked {
     user_id: ObjectId,
-    except: String,
+    which: Which,
+}
+
+#[derive(Clone)]
+enum Which {
+    One(String),
+    AllExcept(String),
 }
 
 impl User {
@@ -98,8 +112,25 @@ impl User {
 }
 
 impl Revoked {
+    pub fn one(user_id: ObjectId, session: String) -> Self {
+        let which = Which::One(session);
+        Self { user_id, which }
+    }
+
+    /// All but the one that this user is using.
+    pub fn others(user: &User) -> Self {
+        Self {
+            user_id: user.id,
+            which: Which::AllExcept(user.session.clone()),
+        }
+    }
+
     pub fn applies_to(&self, user: &User) -> bool {
-        user.id == self.user_id && user.session != self.except
+        user.id == self.user_id
+            && match &self.which {
+                Which::One(session) => user.session == *session,
+                Which::AllExcept(session) => user.session != *session,
+            }
     }
 }
 
@@ -369,11 +400,7 @@ pub async fn change_password(
     sessions(&app.db)
         .delete_many(doc! { "user_id": user.id, "_id": { "$ne": &user.session } })
         .await?;
-    // An error only means that nobody is connected.
-    let _ = app.revoked.send(Revoked {
-        user_id: user.id,
-        except: user.session,
-    });
+    app.revoke(Revoked::others(&user));
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -398,9 +425,13 @@ pub async fn reset_password(db: &Database, name: &str) -> anyhow::Result<()> {
 
 pub async fn logout(State(app): State<App>, headers: HeaderMap) -> Result<Response> {
     if let Some(token) = session_token(&headers) {
-        sessions(&app.db)
-            .delete_one(doc! { "_id": digest(token) })
+        let ended = sessions(&app.db)
+            .find_one_and_delete(doc! { "_id": digest(token) })
             .await?;
+        if let Some(session) = ended {
+            // For other tabs.
+            app.revoke(Revoked::one(session.user_id, session._id));
+        }
     }
     let clear = format!("{COOKIE}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0");
     Ok((StatusCode::NO_CONTENT, [(header::SET_COOKIE, clear)]).into_response())
@@ -421,6 +452,15 @@ impl FromRequestParts<App> for User {
             .find_one(doc! { "_id": &id, "expires_at": { "$gt": DateTime::now() } })
             .await?
             .ok_or_else(signed_out)?;
+        let now = DateTime::now();
+        let is_old = |at: DateTime| at.saturating_add_duration(devices::SEEN_EVERY) < now;
+        if session.seen_at.is_none_or(is_old) {
+            // Browsers change how they describe themselves when they are updated.
+            let now = doc! { "browser": browser(&parts.headers), "seen_at": now };
+            sessions(&app.db)
+                .update_one(doc! { "_id": &id }, doc! { "$set": now })
+                .await?;
+        }
         Ok(User {
             id: session.user_id,
             name: session.name,
@@ -444,6 +484,9 @@ async fn start_session(
             user_id,
             name: name.clone(),
             expires_at: DateTime::now().saturating_add_duration(lifetime),
+            browser: browser(headers),
+            created_at: Some(DateTime::now()),
+            seen_at: Some(DateTime::now()),
             push: None,
         })
         .await?;
@@ -463,6 +506,11 @@ async fn start_session(
         name,
     });
     Ok((status, [(header::SET_COOKIE, cookie)], body).into_response())
+}
+
+fn browser(headers: &HeaderMap) -> Option<String> {
+    let text = headers.get(header::USER_AGENT)?.to_str().ok()?;
+    Some(text.chars().take(300).collect())
 }
 
 fn session_token(headers: &HeaderMap) -> Option<&str> {
@@ -578,6 +626,23 @@ mod tests {
         assert!(attempts.begin("bob").is_ok());
         attempts.succeeded("ada");
         assert!(attempts.begin("ada").is_ok());
+    }
+
+    #[test]
+    fn revoking_ends_the_right_sessions() {
+        let id = ObjectId::new();
+        let user = |id, session: &str| User {
+            id,
+            name: "ada".into(),
+            session: session.into(),
+        };
+        let one = Revoked::one(id, "phone".into());
+        assert!(one.applies_to(&user(id, "phone")));
+        assert!(!one.applies_to(&user(id, "laptop")));
+        let others = Revoked::others(&user(id, "laptop"));
+        assert!(others.applies_to(&user(id, "phone")));
+        assert!(!others.applies_to(&user(id, "laptop")));
+        assert!(!others.applies_to(&user(ObjectId::new(), "phone")));
     }
 
     #[test]
