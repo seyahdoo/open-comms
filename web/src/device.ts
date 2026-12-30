@@ -65,7 +65,7 @@ export function prepare(openChannel: (id: string) => void) {
 export async function restore() {
   if (native.inApp) {
     const chosen = localStorage.getItem(IN_APP);
-    // The app for Windows needs no permission, and people expect them from it.
+    // The app for Windows and Macs needs no permission here, and people expect them from it.
     const active = native.onDesktop ? chosen !== 'off' : chosen === 'on';
     notifications.value = active ? 'on' : 'off';
     if (active) await subscribeApp();

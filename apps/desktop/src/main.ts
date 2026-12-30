@@ -1,18 +1,31 @@
-// The app for Windows. It shows the page of the server and does what a page cannot. What the two
-// tell each other is in web/src/native.ts.
+// The app for Windows and Macs. It shows the page of the server and does what a page cannot. What
+// the two tell each other is in web/src/native.ts.
 
-import { app, BrowserWindow, ipcMain, Menu, net, screen, session, Tray } from 'electron';
+import {
+  app,
+  BrowserWindow,
+  dialog,
+  ipcMain,
+  Menu,
+  net,
+  screen,
+  session,
+  Tray,
+  type MediaAccessPermissionRequest,
+} from 'electron';
 import { join } from 'node:path';
 import { showContextMenu } from './context-menu.js';
 import { KeyWatcher } from './keys.js';
 import * as notifications from './notifications.js';
+import { mayRecord } from './permissions.js';
 import { preparePicker } from './picker.js';
 import * as pictures from './pictures.js';
 import { isServer, openOutside, SERVER } from './server.js';
 import { remember, state } from './state.js';
+import { MAC } from './system.js';
 import * as updates from './updates.js';
 
-/** Windows starts the app with this when someone signs in. */
+/** Windows starts the app with this when someone signs in. macOS cannot, but tells us. */
 const HIDDEN = '--hidden';
 const NAME = 'Open Comms';
 
@@ -97,7 +110,8 @@ function receive(message: FromPage) {
     }
     case 'pings':
       pings = message.count;
-      window?.setOverlayIcon(pings ? pictures.dot : null, pings ? 'New messages for you' : '');
+      if (MAC) app.dock?.setBadge(pings ? String(pings) : '');
+      else window?.setOverlayIcon(pings ? pictures.dot : null, pings ? 'New messages for you' : '');
       updateTray();
       break;
     case 'watch_key':
@@ -121,6 +135,13 @@ function savedBounds() {
   return visible ? bounds : undefined;
 }
 
+/** A Mac would keep an empty screen in place of a hidden window that was filling it. */
+function hide(created: BrowserWindow) {
+  if (!MAC || !created.isFullScreen()) return created.hide();
+  created.once('leave-full-screen', () => created.hide());
+  created.setFullScreen(false);
+}
+
 function createWindow(hidden: boolean) {
   const created = new BrowserWindow({
     width: 1200,
@@ -142,7 +163,7 @@ function createWindow(hidden: boolean) {
     },
   });
   window = created;
-  created.setMenuBarVisibility(false);
+  if (!MAC) created.setMenuBarVisibility(false);
   if (!hidden) {
     if (state.maximized) created.maximize();
     created.show();
@@ -152,10 +173,11 @@ function createWindow(hidden: boolean) {
     remember({ bounds: created.getNormalBounds(), maximized: created.isMaximized() });
     if (quitting) return;
     e.preventDefault();
-    created.hide();
+    hide(created);
     if (state.toldAboutTray) return;
     remember({ toldAboutTray: true });
-    const body = 'So that calls and messages reach you. Quit it with a right-click on its icon next to the clock.';
+    const how = MAC ? 'its icon in the menu bar' : 'a right-click on its icon next to the clock';
+    const body = `So that calls and messages reach you. Quit it with ${how}.`;
     notifications.showMessage({ title: 'Open Comms keeps running', body, channel: '', tag: 'tray' }, show);
   });
   created.on('query-session-end', () => (quitting = true));
@@ -254,11 +276,12 @@ function install() {
   updates.install();
 }
 
-// The icon next to the clock
+// The icon next to the clock, which is in the menu bar on a Mac
 
 function updateTray() {
   if (!tray) return;
-  tray.setImage(pings ? pictures.trayIconWithDot : pictures.trayIcon);
+  if (MAC) tray.setTitle(pings ? String(pings) : '');
+  else tray.setImage(pings ? pictures.trayIconWithDot : pictures.trayIcon);
   tray.setToolTip(pings ? `${NAME} (${pings} for you)` : NAME);
   const login = { args: [HIDDEN] };
   tray.setContextMenu(
@@ -267,7 +290,7 @@ function updateTray() {
       { label: 'Leave call', visible: inCall, click: () => send({ type: 'hang_up' }) },
       { type: 'separator' },
       {
-        label: 'Start with Windows',
+        label: MAC ? 'Open at login' : 'Start with Windows',
         type: 'checkbox',
         checked: app.getLoginItemSettings(login).openAtLogin,
         click: ({ checked }) => app.setLoginItemSettings({ ...login, openAtLogin: checked }),
@@ -280,7 +303,8 @@ function updateTray() {
 
 function createTray() {
   tray = new Tray(pictures.trayIcon);
-  tray.on('click', show);
+  // On a Mac, a click opens the menu.
+  if (!MAC) tray.on('click', show);
   updateTray();
 }
 
@@ -289,18 +313,25 @@ function createTray() {
 function preparePermissions() {
   const allowed = ['media', 'display-capture', 'clipboard-sanitized-write', 'fullscreen', 'speaker-selection'];
   const { defaultSession } = session;
-  defaultSession.setPermissionRequestHandler((contents, permission, answer) => {
-    answer(isServer(contents.getURL()) && allowed.includes(permission));
+  defaultSession.setPermissionRequestHandler(async (contents, permission, answer, details) => {
+    if (!isServer(contents.getURL()) || !allowed.includes(permission)) return answer(false);
+    if (permission !== 'media') return answer(true);
+    const { mediaTypes = [] } = details as MediaAccessPermissionRequest;
+    if (mediaTypes.includes('audio') && !(await mayRecord('microphone'))) return answer(false);
+    if (mediaTypes.includes('video') && !(await mayRecord('camera'))) return answer(false);
+    answer(true);
   });
   defaultSession.setPermissionCheckHandler((_, permission, origin) => {
     return isServer(origin) && allowed.includes(permission);
   });
 }
 
-/** They have no bar in the window, but their keys work. */
+/** Windows does not show them, but their keys work. */
 function prepareMenu() {
   Menu.setApplicationMenu(
     Menu.buildFromTemplate([
+      // Without these, keys such as the one for copying would not work on a Mac.
+      ...(MAC ? ([{ role: 'appMenu' }, { role: 'editMenu' }] as const) : []),
       {
         label: 'View',
         submenu: [
@@ -313,12 +344,31 @@ function prepareMenu() {
           { role: 'toggleDevTools' },
         ],
       },
+      ...(MAC ? ([{ role: 'windowMenu' }] as const) : []),
     ]),
   );
 }
 
+/** From elsewhere, such as the window that it was downloaded in, it could not replace itself with newer versions. */
+async function moveToApplications(): Promise<boolean> {
+  if (!MAC || !app.isPackaged || app.isInApplicationsFolder()) return false;
+  const { response } = await dialog.showMessageBox({
+    message: `Move ${NAME} to the Applications folder?`,
+    detail: 'It can only keep itself up to date from there.',
+    buttons: ['Move', 'Not now'],
+    cancelId: 1,
+  });
+  try {
+    return response === 0 && app.moveToApplicationsFolder();
+  } catch (e) {
+    console.warn('Could not move the app:', e);
+    return false;
+  }
+}
+
 async function start() {
   await app.whenReady();
+  if (await moveToApplications()) return; // It starts again from there.
   const { defaultSession } = session;
   // The list of signed-in devices recognizes the app by this.
   const agent = defaultSession.getUserAgent().replace(/ (Electron|open-comms|OpenComms)\/\S+/gi, '');
@@ -335,7 +385,8 @@ async function start() {
     app.setLoginItemSettings({ openAtLogin: true, args: [HIDDEN] });
     remember({ startsWithWindows: true });
   }
-  const hidden = process.argv.includes(HIDDEN) || state.stayHidden === true;
+  const atLogin = process.argv.includes(HIDDEN) || (MAC && app.getLoginItemSettings().wasOpenedAtLogin);
+  const hidden = atLogin || state.stayHidden === true;
   if (state.stayHidden) remember({ stayHidden: false });
   createTray();
   createWindow(hidden);
@@ -346,11 +397,13 @@ async function start() {
   setInterval(() => void keepUpToDate(), 10 * 60_000);
 }
 
-app.setAppUserModelId('com.seyahdoo.opencomms');
+app.setAppUserModelId('com.seyahdoo.opencomms'); // For Windows.
 if (app.requestSingleInstanceLock()) {
   app.on('second-instance', (_, args) => {
     if (!args.includes(HIDDEN)) show();
   });
+  // A click on the icon in the Dock.
+  app.on('activate', show);
   app.on('before-quit', () => (quitting = true));
   // These would no longer lead anywhere.
   app.on('will-quit', notifications.clearAll);

@@ -11,7 +11,7 @@
   "scripts": {
     "build": "tsc",
     "start": "tsc && electron .",
-    "dist": "tsc && electron-builder --win --publish never"
+    "dist": "tsc && electron-builder --publish never"
   },
   "dependencies": {
     "electron-updater": "^6.8.11",

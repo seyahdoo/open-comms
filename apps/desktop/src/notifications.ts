@@ -1,4 +1,4 @@
-// Messages and calls, as notifications of Windows.
+// Messages and calls, as notifications of the system.
 
 import { Notification } from 'electron';
 

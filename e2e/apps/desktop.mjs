@@ -1,7 +1,7 @@
-// Tries the app for Windows. See friend.mjs for what it needs.
+// Tries the app for Windows and Macs. See friend.mjs for what it needs.
 //
-// APP is the installed program. Without it, this uses what `npm run build` made in apps/windows,
-// which also works on Linux, except for what only Windows has.
+// APP is the installed program. Without it, this uses what `npm run build` made in apps/desktop,
+// which also works on Linux, except for push to talk.
 
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
@@ -16,7 +16,8 @@ import { BASE, meet, PASSWORD } from './friend.mjs';
 
 const { APP } = process.env;
 const windows = process.platform === 'win32';
-const source = join(import.meta.dirname, '../../apps/windows');
+const mac = process.platform === 'darwin';
+const source = join(import.meta.dirname, '../../apps/desktop');
 mkdirSync('results', { recursive: true });
 
 async function until(what, check, seconds = 20) {
@@ -47,7 +48,7 @@ const program = APP ?? createRequire(join(source, 'package.json'))('electron');
 const options = (server, ...args) => ({
   args: [
     ...(APP ? [] : [source]),
-    ...(windows ? [] : ['--no-sandbox']),
+    ...(windows || mac ? [] : ['--no-sandbox']),
     `--user-data-dir=${mkdtempSync(join(tmpdir(), 'open-comms-'))}`,
     '--use-fake-device-for-media-stream',
     ...args,
@@ -82,7 +83,7 @@ await step('waits for the server when it cannot be reached', async () => {
 });
 
 // Not with Playwright, under which every page believes that it is on screen.
-await step('starts hidden with Windows', async () => {
+await step('starts hidden with the computer', async () => {
   const asked = [];
   const server = createServer((request, answer) => {
     asked.push(request.url);
@@ -102,7 +103,7 @@ await friend.join();
 const app = await start(BASE);
 const page = await app.firstWindow();
 page.setDefaultTimeout(10_000);
-const shot = (name) => page.screenshot({ path: `results/windows-${name}.png` });
+const shot = (name) => page.screenshot({ path: `results/desktop-${name}.png` });
 const isVisible = () => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isVisible());
 /** Tells the page what it would notice by itself without Playwright. */
 const setHidden = (hidden) =>
@@ -120,12 +121,30 @@ const shown = () => app.evaluate(() => globalThis.shown.map((n) => `${n.title}: 
 /** Does what happens when someone uses the last notification. */
 const use = (event, details = {}) =>
   app.evaluate((_, [event, details]) => globalThis.shown.at(-1).emit(event, details), [event, details]);
-/** What Windows itself shows. */
-const inActionCenter = () =>
-  powershell(`
+/** What the system itself shows. */
+const inSystem = () => {
+  if (mac) {
+    return app.evaluate(async ({ Notification }) => {
+      const all = await Notification.getHistory();
+      return all.map((n) => `${n.title}: ${n.body} ${n.actions.map((a) => a.text)}`).join('\n');
+    });
+  }
+  return powershell(`
     [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null
     [Windows.UI.Notifications.ToastNotificationManager]::History.GetHistory('com.seyahdoo.opencomms') |
       ForEach-Object { $_.Content.GetXml() }`);
+};
+/** Presses or releases the key for push to talk, without the app in front. */
+const press = (down) => {
+  if (mac) {
+    return execFileSync('osascript', ['-l', 'JavaScript', '-e', `
+      ObjC.import('CoreGraphics');
+      $.CGEventPost($.kCGHIDEventTap, $.CGEventCreateKeyboardEvent($(), 0x32, ${down}));`]);
+  }
+  return powershell(`
+    Add-Type -Name Keys -Namespace Native -MemberDefinition '[DllImport("user32.dll")] public static extern void keybd_event(byte key, byte scan, uint flags, UIntPtr extra); [DllImport("user32.dll")] public static extern uint MapVirtualKeyW(uint code, uint kind);'
+    [Native.Keys]::keybd_event([Native.Keys]::MapVirtualKeyW(0x29, 3), 0x29, ${down ? 0 : 2}, [UIntPtr]::Zero)`);
+};
 /** The test microphone beeps once a second. Everything below is as good as silent. */
 const QUIET = 0.0001;
 /** How loud the app is for the friend. */
@@ -161,7 +180,7 @@ try {
     await page.getByRole('button', { name: 'Share screen' }).first().click();
     const picker = await opened;
     await picker.locator('section label').first().waitFor();
-    await picker.screenshot({ path: 'results/windows-picker.png' });
+    await picker.screenshot({ path: 'results/desktop-picker.png' });
     // Computers without a sound card, such as those of GitHub, have nothing to listen to.
     if (!process.env.SOUND) await picker.locator('#sound').uncheck();
     await picker.getByRole('button', { name: 'Share' }).click();
@@ -190,22 +209,18 @@ try {
     assert.ok((await energy()) > QUIET, 'the call is silent');
   });
 
-  if (windows) {
+  if (windows || mac) {
     await step('hears the key for push to talk from another window', async () => {
-      const press = (flags) =>
-        powershell(`
-          Add-Type -Name Keys -Namespace Native -MemberDefinition '[DllImport("user32.dll")] public static extern void keybd_event(byte key, byte scan, uint flags, UIntPtr extra); [DllImport("user32.dll")] public static extern uint MapVirtualKeyW(uint code, uint kind);'
-          [Native.Keys]::keybd_event([Native.Keys]::MapVirtualKeyW(0x29, 3), 0x29, ${flags}, [UIntPtr]::Zero)`);
       await page.evaluate(() => document.querySelector('button[aria-label="Sound settings"]').click());
       await page.evaluate(() => {
         [...document.querySelectorAll('input[name=mode]')].at(-1).click();
       });
       await sleep(1500);
       const silent = await energy();
-      press(0);
+      press(true);
       await sleep(500);
       const loud = await energy();
-      press(2);
+      press(false);
       await sleep(1000);
       const after = await energy();
       console.log(`     ${silent} before, ${loud} while held, ${after} after`);
@@ -220,7 +235,7 @@ try {
   await step('shows a message, which opens the window', async () => {
     await friend.write('Hello computer');
     await until('the notification', async () => /Hello computer/.test((await shown()).at(-1)));
-    if (APP) await until('the notification in Windows', () => /Hello computer/.test(inActionCenter()));
+    if (APP) await until('the notification in the system', async () => /Hello computer/.test(await inSystem()));
     await use('click');
     await until('the window', isVisible);
     await setHidden(false);
@@ -238,9 +253,10 @@ try {
   await step('rings, and declines', async () => {
     await friend.call();
     await until('the call', async () => /friend is calling/.test((await shown()).at(-1)));
-    if (APP) await until('the call in Windows', () => /friend is calling[^]*Decline/.test(inActionCenter()));
+    if (APP) await until('the call in the system', async () => /friend is calling[^]*Decline/.test(await inSystem()));
+    const file = join(process.cwd(), 'results/desktop-ringing.png');
+    if (mac) execFileSync('screencapture', [file]);
     if (windows) {
-      const file = join(process.cwd(), 'results/windows-ringing.png');
       powershell(`
         Add-Type -AssemblyName System.Windows.Forms, System.Drawing
         $all = [System.Windows.Forms.SystemInformation]::VirtualScreen
@@ -268,7 +284,7 @@ try {
 } catch (e) {
   await shot('problem').catch(() => {});
   console.log(await shown().catch(() => 'The app has ended'));
-  if (APP) console.log(inActionCenter());
+  if (APP) console.log(await inSystem());
   throw e;
 } finally {
   await friend.browser.close();

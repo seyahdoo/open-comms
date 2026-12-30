@@ -4,8 +4,8 @@ name: Windows app
 on:
   pull_request:
     paths: &paths
-      - apps/windows/**
-      - e2e/apps/windows*.mjs
+      - apps/desktop/**
+      - e2e/apps/desktop*.mjs
       - e2e/apps/friend.mjs
       - web/src/native.ts
       - .github/workflows/windows.yml
@@ -45,22 +45,22 @@ jobs:
             target
           key: &key windows-${{ hashFiles('Cargo.lock') }}
       - name: Build the app
-        working-directory: apps/windows
+        working-directory: apps/desktop
         run: |
           npm ci --no-audit --no-fund
-          npm run dist -- -c.extraMetadata.version=1.0.${{ github.run_number }}
-          npm run dist -- -c.extraMetadata.version=1.1.0 -c.directories.output=out-newer
+          npm run dist -- --win -c.extraMetadata.version=1.0.${{ github.run_number }}
+          npm run dist -- --win -c.extraMetadata.version=1.1.0 -c.directories.output=out-newer
       # Before trying it, so that it can also be looked at when that fails.
       - uses: actions/upload-artifact@v5
         with:
           name: open-comms-setup
           path: |
-            apps/windows/out/open-comms-setup.exe
-            apps/windows/out/latest.yml
+            apps/desktop/out/open-comms-setup.exe
+            apps/desktop/out/latest.yml
       - name: Install it
         shell: pwsh
         run: |
-          Start-Process apps/windows/out/open-comms-setup.exe /S -Wait
+          Start-Process apps/desktop/out/open-comms-setup.exe /S -Wait
           $app = Get-ChildItem "$env:LOCALAPPDATA/Programs/*/Open Comms.exe"
           "APP=$($app.FullName)" >> $env:GITHUB_ENV
       - name: Start a server
@@ -84,11 +84,11 @@ jobs:
           BROWSER_CHANNEL: chrome
         run: |
           npm ci --no-audit --no-fund
-          node apps/windows.mjs
+          node apps/desktop.mjs
       - name: Try an update, and to remove it
         if: success() || failure()
         working-directory: e2e
-        run: node apps/windows-update.mjs
+        run: node apps/desktop-update.mjs
       - if: failure()
         run: tail -40 server.log
       - if: always()
@@ -114,7 +114,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           TITLE: Apps
-          NOTES: The newest apps. Open the .apk on an Android phone, or the .exe on a computer with Windows.
+          NOTES: The newest apps. Open the .apk on an Android phone, the .exe on a computer with Windows, or the .dmg on a Mac.
         run: |
           gh release view apps > /dev/null 2>&1 || gh release create apps --title "$TITLE" --notes "$NOTES"
           gh release edit apps --title "$TITLE" --notes "$NOTES"

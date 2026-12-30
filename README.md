@@ -162,7 +162,8 @@ The headphones stop everything you hear, and mute you until you turn them back o
 "Sound settings", behind the gear in a call, are kept on each device and also change a call that is going on:
 
 - The microphone is on when you speak, always, or while you hold a key or the button that shows up during calls (push
-  to talk). In browsers, the key works only while the page is in front. In [the app for Windows](#the-app-for-windows) it always works.
+  to talk). In browsers, the key works only while the page is in front. In the apps for [Windows](#the-app-for-windows) and
+  [Macs](#the-app-for-macs) it always works.
 - "Strong" noise removal takes out everything that is not a voice, such as typing and fans, on your own device. That
   includes music and singing without words, so choose "Always" and "Off" to play something for others. "Basic" is the
   noise removal of the browser.
@@ -385,6 +386,26 @@ It looks for newer versions on GitHub every 4 hours and installs them while its 
 with "Restart to update" in the menu. Notifications are on from the start and come directly from the server, not through a
 push service, so there are none while the app is not running.
 
+### The app for Macs
+
+It adds the same things to what the browser shows as [the app for Windows](#the-app-for-windows). It keeps running in the
+menu bar when its window is closed; "Quit" in the menu of its icon there ends it. It also opens at login, which the same
+menu turns off.
+
+1. Download [open-comms.dmg](https://github.com/seyahdoo/open-comms/releases/download/apps/open-comms.dmg), for macOS 14.2 or
+   later, with an Apple or Intel processor. Open it and drag the app into the Applications folder.
+2. Open the app. macOS refuses, because Apple has not checked it: choose "Done".
+3. In the system settings, under "Privacy & Security", choose "Open Anyway" at the bottom. This is only needed once.
+
+macOS asks before the app may send notifications, use the microphone or the camera, or record the screen and the sound of
+the computer. After allowing it to record the screen, quit the app and open it again. "Answer" and "Decline" are under
+"Options" when the pointer is on the notification. To keep the notification of a call on screen, choose the persistent
+style for the app in the notification settings of macOS.
+
+It installs newer versions like the app for Windows. macOS recognizes them by the name of the app alone, because the app has
+no certificate from Apple. So another program that already runs on the same Mac could pretend to be this app and use what
+you have allowed it.
+
 ### As an app, with notifications
 
 Both need HTTPS with a proper certificate (or localhost). The buttons are at the top of the channel list.
@@ -522,18 +543,18 @@ base64 -w0 open-comms.keystore
 Put the output of the last line into a repository secret named `ANDROID_KEYSTORE` (Settings > Secrets and variables >
 Actions on GitHub) and the password into `ANDROID_KEYSTORE_PASSWORD`. Keep the file and the password somewhere safe.
 
-### The app for Windows
+### The apps for Windows and Macs
 
-GitHub builds it for every pull request that changes it, installs it and tries it with a real server, and publishes it from
-`main`. It is made with [Electron](https://www.electronjs.org). To try it yourself, with Node.js on Windows, or on Linux
-without push to talk:
+They are the same program, made with [Electron](https://www.electronjs.org). GitHub builds them for every pull request that
+changes it, installs them, tries them with a real server, and publishes them from `main`. To try it yourself, with Node.js
+on Windows or a Mac, or on Linux without push to talk:
 
 ```
-cd apps/windows && npm ci && npm start
+cd apps/desktop && npm ci && npm start
 ```
 
-`npm run dist` makes the installer, on Windows. For another server, change `src/server.ts`, or set `OPEN_COMMS_SERVER` to its
-address to only try it.
+`npm run dist` makes the installer for Windows on Windows. How the one for Macs is made is in `.github/workflows/mac.yml`.
+For another server, change `src/server.ts`, or set `OPEN_COMMS_SERVER` to its address to only try it.
 
 ## How it fits together
 
@@ -593,7 +614,7 @@ address to only try it.
 | `web/src/device.ts` | Installing the app, and turning on notifications |
 | `web/src/native.ts` | What the page and the app for Android tell each other |
 | `apps/android/` | The app for Android, which shows the page |
-| `apps/windows/` | The app for Windows, which shows the page |
+| `apps/desktop/` | The app for Windows and Macs, which shows the page |
 | `web/public/sw.js` | Shows the notifications, also while the app is closed |
 | `web/src/voice.ts` | The client's side of voice and video |
 | `web/src/voice-view.tsx`, `voice-buttons.tsx`, `voice-person.tsx` | What a call looks like, its buttons, and the options for a person |
@@ -601,7 +622,7 @@ address to only try it.
 | `web/src/soundboard.tsx` | Playing and adding sounds |
 | `web/src/microphone.ts`, `microphone-filter.ts` | Takes noise out of the microphone with [RNNoise](https://github.com/xiph/rnnoise), and notices when someone speaks |
 | `web/src/sound.ts` | Plays the call, on the loudspeaker or the earpiece |
-| `e2e/` | Browser tests, and in `e2e/apps/` those of the apps for Android and Windows |
+| `e2e/` | Browser tests, and in `e2e/apps/` those of the apps for Android, Windows and Macs |
 
 Voice uses two WebRTC connections per person: one to send, which only the browser offers, and one to
 receive, which only the server offers. Because neither can be offered from both ends, there are no

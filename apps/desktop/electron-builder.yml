@@ -1,0 +1,51 @@
+appId: com.seyahdoo.opencomms
+productName: Open Comms
+directories:
+  output: out
+files:
+  - dist
+  - pages
+  - package.json
+extraResources:
+  - from: ../../web/public
+    to: .
+    filter: [icon-192.png, badge.png]
+# Leaves out what Chromium says in other languages. All of our own text is in English.
+electronLanguages: [en-US]
+win:
+  target: [{ target: nsis, arch: [x64] }]
+  icon: ../../web/public/icon-512.png
+nsis:
+  # Installs for this person only, which needs no administrator, and without questions.
+  oneClick: true
+  perMachine: false
+  # Parts of an installer would not fit, because the newest one is always at the same address.
+  differentialPackage: false
+  include: build/installer.nsh
+  artifactName: open-comms-setup.${ext}
+mac:
+  # The app replaces itself with what is in the .zip.
+  target: [{ target: dmg, arch: [universal] }, { target: zip, arch: [universal] }]
+  icon: build/icon-mac.png
+  category: public.app-category.social-networking
+  artifactName: open-comms.${ext}
+  # Apple's processors run nothing without a signature. This one says nothing about who made the app.
+  identity: '-'
+  hardenedRuntime: false
+  # Libraries for one processor only, which are in both halves.
+  x64ArchFiles: '**/koffi-darwin-*/**'
+  # Before that, the app cannot share the sound of the computer.
+  minimumSystemVersion: '14.2'
+  extendInfo:
+    NSMicrophoneUsageDescription: So that others hear you in calls and recordings.
+    NSCameraUsageDescription: So that others see you in calls and recordings.
+    NSAudioCaptureUsageDescription: So that others hear the sound of the computer when you share your screen.
+    # It would hold back messages while the window is closed.
+    LSAppNapIsDisabled: true
+dmg:
+  writeUpdateInfo: false
+afterSign: build/sign-mac.cjs
+# Where installed apps look for newer versions.
+publish:
+  provider: generic
+  url: https://github.com/seyahdoo/open-comms/releases/download/apps
