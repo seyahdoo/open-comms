@@ -7,6 +7,9 @@
 //   element, which is why everyone in the call then shares a single element.
 // - Chrome on Android only lists microphones. Each stands for a place to hold the phone, and opening
 //   "Headset earpiece" moves the sound there too. `voice.ts` does that part.
+//
+// The detour through Web Audio also makes single people louder than normal, or quieter on iPhones,
+// which ignore the volume of an audio element.
 
 import { signal } from '@preact/signals';
 
@@ -29,24 +32,78 @@ export const soundBlocked = signal(false);
 const byElement = 'standalone' in navigator && 'setSinkId' in HTMLMediaElement.prototype;
 export const byMicrophone = /Android/.test(navigator.userAgent);
 
-let tracks: MediaStreamTrack[] = [];
+/** Something to play. A volume of 1 is normal, 0 is silent and 2 is the maximum. */
+export interface Playing {
+  track: MediaStreamTrack;
+  volume: number;
+}
+
+const canSetVolume = (() => {
+  const test = document.createElement('audio');
+  test.volume = 0.5;
+  return test.volume === 0.5;
+})();
+
+let playing: Playing[] = [];
+/** Whether nothing of the call is to be heard. */
+let deaf = false;
+/** How many sounds of the soundboard are playing. */
+let clips = 0;
 const players = new Map<string, HTMLAudioElement>();
 let relay: {
   context: AudioContext;
   mix: MediaStreamAudioDestinationNode;
   player: HTMLAudioElement;
-  sources: Map<string, MediaStreamAudioSourceNode>;
+  sources: Map<string, { source: MediaStreamAudioSourceNode; gain: GainNode }>;
 } | null = null;
 
 // The system stops Web Audio for a phone call, for example.
 document.addEventListener('visibilitychange', () => {
-  if (!document.hidden && byElement && output.value !== AUTOMATIC) update();
+  if (!document.hidden && relay) update();
 });
 
 /** Plays exactly the given tracks. */
-export function playTracks(wanted: MediaStreamTrack[]) {
-  tracks = wanted;
+export function playTracks(wanted: Playing[], deafened: boolean) {
+  playing = wanted;
+  deaf = deafened;
   update();
+}
+
+/** Sounds of the soundboard that have been loaded, by id. */
+const loaded = new Map<string, Promise<ArrayBuffer>>();
+
+async function load(id: string): Promise<ArrayBuffer> {
+  const response = await fetch(`/api/sounds/${id}`);
+  if (!response.ok) throw new Error(`The server answered ${response.status}`);
+  return response.arrayBuffer();
+}
+
+/** Plays a sound of the soundboard where the call is heard. */
+export async function playClip(id: string, volume: number) {
+  if (deaf || volume === 0) return;
+  if (!loaded.has(id)) loaded.set(id, load(id));
+  let data: ArrayBuffer;
+  try {
+    data = await loaded.get(id)!;
+  } catch (e) {
+    loaded.delete(id);
+    return console.warn('Could not load a sound:', e);
+  }
+  relay ??= createRelay();
+  const { context, mix } = relay;
+  const source = context.createBufferSource();
+  source.buffer = await context.decodeAudioData(data.slice(0)); // Takes the data for itself.
+  const gain = context.createGain();
+  gain.gain.value = volume;
+  source.connect(gain).connect(mix);
+  clips++;
+  update();
+  source.onended = () => {
+    gain.disconnect();
+    clips--;
+    update();
+  };
+  source.start();
 }
 
 /** Called from a click, which is what browsers wait for before playing sound. */
@@ -71,10 +128,9 @@ export async function findOutputs() {
 /** Sends the sound to an output, on iPhones. Has to be called directly from a click. */
 export async function sendTo(id: string) {
   if (!byElement) return;
-  if (id !== AUTOMATIC) {
-    relay ??= createRelay();
-    await relay.player.setSinkId(id);
-  }
+  if (id !== AUTOMATIC) relay ??= createRelay();
+  // An empty id is the usual output. The relay may go on for someone with a volume of their own.
+  await relay?.player.setSinkId(id);
   output.value = id;
   update();
 }
@@ -93,31 +149,47 @@ function createRelay() {
   const player = document.createElement('audio');
   player.srcObject = mix.stream;
   document.body.append(player);
-  return { context, mix, player, sources: new Map<string, MediaStreamAudioSourceNode>() };
+  return { context, mix, player, sources: new Map() };
+}
+
+/** Whether something has to take the detour through Web Audio. */
+function takesDetour({ volume }: Playing): boolean {
+  if (volume === 0) return false;
+  if (byElement && output.value !== AUTOMATIC) return true;
+  return volume > 1 || (volume !== 1 && !canSetVolume);
 }
 
 function update() {
-  const relayed = byElement && output.value !== AUTOMATIC;
-  updateRelay(relayed ? tracks : []);
-  updatePlayers(relayed);
+  updateRelay(playing.filter(takesDetour));
+  updatePlayers();
 }
 
-function updateRelay(wanted: MediaStreamTrack[]) {
-  if (!relay) return;
+function updateRelay(wanted: Playing[]) {
+  if (!relay) {
+    if (!wanted.length) return;
+    relay = createRelay();
+  }
   const { context, mix, player, sources } = relay;
-  const keep = new Set(wanted.map((t) => t.id));
-  for (const [id, source] of sources) {
+  const keep = new Set(wanted.map((p) => p.track.id));
+  for (const [id, { source, gain }] of sources) {
     if (keep.has(id)) continue;
     source.disconnect();
+    gain.disconnect();
     sources.delete(id);
   }
-  for (const track of wanted) {
-    if (sources.has(track.id)) continue;
-    const source = context.createMediaStreamSource(new MediaStream([track]));
-    source.connect(mix);
-    sources.set(track.id, source);
+  for (const { track, volume } of wanted) {
+    let entry = sources.get(track.id);
+    if (!entry) {
+      const source = context.createMediaStreamSource(new MediaStream([track]));
+      const gain = context.createGain();
+      source.connect(gain).connect(mix);
+      entry = { source, gain };
+      sources.set(track.id, entry);
+    }
+    entry.gain.gain.value = volume;
   }
-  if (wanted.length > 0) {
+  player.muted = deaf;
+  if (wanted.length > 0 || clips > 0) {
     context.resume().catch(() => {}); // Tried again when the app is back on screen.
     play(player);
   } else {
@@ -126,20 +198,26 @@ function updateRelay(wanted: MediaStreamTrack[]) {
   }
 }
 
-/** While the relay plays, these are silent. Chrome feeds Web Audio only from tracks that play. */
-function updatePlayers(muted: boolean) {
-  const keep = new Set(tracks.map((t) => t.id));
+/**
+ * One element for each track. Those that take the detour are silent here, but still play, because
+ * Chrome feeds Web Audio only from tracks that do.
+ */
+function updatePlayers() {
+  const keep = new Set(playing.map((p) => p.track.id));
   for (const [id, player] of players) {
     if (keep.has(id)) continue;
     player.srcObject = null;
     player.remove();
     players.delete(id);
   }
-  players.forEach((player) => (player.muted = muted));
-  for (const track of tracks) {
-    if (players.has(track.id)) continue;
-    const player = document.createElement('audio');
-    player.muted = muted;
+  for (const wanted of playing) {
+    const { track, volume } = wanted;
+    let player = players.get(track.id);
+    const isNew = !player;
+    player ??= document.createElement('audio');
+    player.muted = deaf || volume === 0 || takesDetour(wanted);
+    player.volume = Math.min(1, volume);
+    if (!isNew) continue;
     player.srcObject = new MediaStream([track]);
     // Safari only plays elements that are part of the page.
     document.body.append(player);

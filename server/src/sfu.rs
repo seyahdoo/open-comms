@@ -42,12 +42,23 @@ const KEYFRAME_INTERVAL: Duration = Duration::from_millis(500);
 /// Quieter than this (in dB below maximum) does not count as speaking.
 const SPEAKING_DB: i8 = -45;
 const SPEAKING_HOLD: Duration = Duration::from_millis(500);
+/// How long someone has to wait before they can play another sound.
+const SOUND_PAUSE: Duration = Duration::from_secs(1);
 
 type Session = u64;
 type Sources = Vec<(Mid, Source)>;
 type Out = mpsc::UnboundedSender<ServerMsg>;
-/// Who is in which voice channel, and who can see that.
-type Rooms = Arc<RwLock<HashMap<String, (To, Vec<Participant>)>>>;
+/// Who is in which voice channel.
+type Rooms = Arc<RwLock<HashMap<String, Room>>>;
+/// People in guilds that nobody hears there, because a moderator muted them.
+pub type Silenced = HashSet<(ObjectId, ObjectId)>;
+
+struct Room {
+    guild_id: Option<ObjectId>,
+    /// Who can see it.
+    to: To,
+    participants: Vec<Participant>,
+}
 
 pub enum Command {
     Join {
@@ -72,6 +83,7 @@ pub enum Command {
         muted: bool,
         sharing: bool,
         camera: bool,
+        deafened: bool,
     },
     Leave {
         session: Session,
@@ -90,6 +102,25 @@ pub enum Command {
     SetAudience {
         channel_id: String,
         to: To,
+    },
+    /// Mutes someone in all calls of a guild until a moderator undoes it.
+    Silence {
+        guild_id: ObjectId,
+        user: ObjectId,
+        on: bool,
+    },
+    /// Takes someone out of the call in this channel, on all their devices. With `into`, their
+    /// apps join that channel instead.
+    Remove {
+        channel_id: String,
+        user: ObjectId,
+        into: Option<String>,
+    },
+    /// Shows everyone in the call that a sound is to be played.
+    PlaySound {
+        session: Session,
+        guild_id: ObjectId,
+        sound_id: String,
     },
     /// Ends the call in a voice channel.
     Close {
@@ -115,10 +146,10 @@ impl SfuHandle {
         let rooms = self.rooms.read().expect("rooms lock");
         rooms
             .iter()
-            .filter(|(_, (to, _))| to.includes(user, guilds))
-            .map(|(channel_id, (_, participants))| VoiceRoom {
+            .filter(|(_, room)| room.to.includes(user, guilds))
+            .map(|(channel_id, room)| VoiceRoom {
                 channel_id: channel_id.clone(),
-                participants: participants.clone(),
+                participants: room.participants.clone(),
             })
             .collect()
     }
@@ -127,12 +158,41 @@ impl SfuHandle {
         let rooms = self.rooms.read().expect("rooms lock");
         rooms
             .get(channel_id)
-            .map(|(_, participants)| participants.clone())
+            .map(|room| room.participants.clone())
             .unwrap_or_default()
+    }
+
+    /// The channels of a guild in which `person` is in a call, as far as `viewer` can see them.
+    pub fn calls_of(&self, person: ObjectId, guild: ObjectId, viewer: ObjectId) -> Vec<String> {
+        let person = person.to_hex();
+        let rooms = self.rooms.read().expect("rooms lock");
+        rooms
+            .iter()
+            .filter(|(_, room)| {
+                room.guild_id == Some(guild)
+                    && room.to.includes(viewer, &[guild])
+                    && room.participants.iter().any(|p| p.user_id == person)
+            })
+            .map(|(channel_id, _)| channel_id.clone())
+            .collect()
+    }
+
+    /// The guild in which a client is in a call.
+    pub fn guild_of(&self, session: Session) -> Option<ObjectId> {
+        let rooms = self.rooms.read().expect("rooms lock");
+        let mut rooms = rooms.values();
+        rooms
+            .find(|room| room.participants.iter().any(|p| p.session == session))?
+            .guild_id
     }
 }
 
-pub async fn start(port: u16, addrs: Vec<SocketAddr>, bus: Bus) -> anyhow::Result<SfuHandle> {
+pub async fn start(
+    port: u16,
+    addrs: Vec<SocketAddr>,
+    bus: Bus,
+    silenced: Silenced,
+) -> anyhow::Result<SfuHandle> {
     let socket = UdpSocket::bind(("0.0.0.0", port))
         .await
         .with_context(|| format!("open UDP port {port} for voice"))?;
@@ -143,6 +203,7 @@ pub async fn start(port: u16, addrs: Vec<SocketAddr>, bus: Bus) -> anyhow::Resul
         addrs,
         bus,
         rooms: rooms.clone(),
+        silenced,
         peers: HashMap::new(),
         events: VecDeque::new(),
     };
@@ -159,6 +220,7 @@ struct Sfu {
     addrs: Vec<SocketAddr>,
     bus: Bus,
     rooms: Rooms,
+    silenced: Silenced,
     peers: HashMap<Session, Peer>,
     events: VecDeque<(Session, Side, Event)>,
 }
@@ -177,6 +239,9 @@ struct Peer {
     muted: bool,
     sharing: bool,
     camera: bool,
+    deafened: bool,
+    silenced: bool,
+    last_sound: Option<Instant>,
     out: Out,
     publish: Conn,
     sources: Sources,
@@ -406,7 +471,7 @@ impl Sfu {
             return;
         };
         match source {
-            Source::Mic if peer.muted => return,
+            Source::Mic if peer.muted || peer.silenced => return,
             Source::Mic => {
                 if data.ext_vals.audio_level.is_some_and(|l| l > SPEAKING_DB) {
                     peer.last_loud = Some(Instant::now());
@@ -503,6 +568,8 @@ impl Sfu {
             } => {
                 self.leave(session);
                 let name = user.name.clone();
+                let silenced =
+                    guild_id.is_some_and(|guild| self.silenced.contains(&(guild, user.id)));
                 match self.publisher(&sdp, &mids) {
                     Ok((publish, sources, sdp)) => {
                         let _ = out.send(ServerMsg::VoiceAnswer { sdp });
@@ -514,6 +581,9 @@ impl Sfu {
                             muted,
                             sharing: false,
                             camera: false,
+                            deafened: false,
+                            silenced,
+                            last_sound: None,
                             out,
                             publish,
                             sources,
@@ -544,6 +614,7 @@ impl Sfu {
                 muted,
                 sharing,
                 camera,
+                deafened,
             } => {
                 let Some(peer) = self.peers.get_mut(&session) else {
                     return;
@@ -551,6 +622,7 @@ impl Sfu {
                 peer.muted = muted;
                 peer.sharing = sharing;
                 peer.camera = camera;
+                peer.deafened = deafened;
                 let (to, channel_id) = (peer.to.clone(), peer.channel_id.clone());
                 self.room_changed(to, &channel_id);
             }
@@ -573,6 +645,67 @@ impl Sfu {
                 }
                 if occupied {
                     self.room_changed(to, &channel_id);
+                }
+            }
+            Command::Silence { guild_id, user, on } => {
+                if on {
+                    self.silenced.insert((guild_id, user));
+                } else {
+                    self.silenced.remove(&(guild_id, user));
+                }
+                let mut changed = Vec::new();
+                for peer in self.peers.values_mut() {
+                    if peer.guild_id == Some(guild_id) && peer.user.id == user {
+                        peer.silenced = on;
+                        changed.push((peer.to.clone(), peer.channel_id.clone()));
+                    }
+                }
+                for (to, channel_id) in changed {
+                    self.room_changed(to, &channel_id);
+                }
+            }
+            Command::Remove {
+                channel_id,
+                user,
+                into,
+            } => {
+                let peers = self.peers.iter();
+                let present: Vec<Session> = peers
+                    .filter(|(_, peer)| peer.channel_id == channel_id && peer.user.id == user)
+                    .map(|(&session, _)| session)
+                    .collect();
+                for session in present {
+                    let message = match &into {
+                        Some(channel_id) => ServerMsg::VoiceMoved {
+                            channel_id: channel_id.clone(),
+                        },
+                        None => ServerMsg::VoiceEnded {
+                            message: "A moderator disconnected you from the call".to_owned(),
+                        },
+                    };
+                    let _ = self.peers[&session].out.send(message);
+                    self.leave(session);
+                }
+            }
+            Command::PlaySound {
+                session,
+                guild_id,
+                sound_id,
+            } => {
+                let Some(peer) = self.peers.get_mut(&session) else {
+                    return;
+                };
+                let too_soon = peer.last_sound.is_some_and(|t| t.elapsed() < SOUND_PAUSE);
+                if peer.guild_id != Some(guild_id) || peer.silenced || too_soon {
+                    return;
+                }
+                peer.last_sound = Some(Instant::now());
+                let channel_id = peer.channel_id.clone();
+                for peer in self.peers.values().filter(|p| p.channel_id == channel_id) {
+                    let _ = peer.out.send(ServerMsg::SoundPlayed {
+                        session,
+                        sound_id: sound_id.clone(),
+                    });
                 }
             }
             Command::Close { channel_id } => {
@@ -716,6 +849,8 @@ impl Sfu {
                     muted: peer.muted,
                     sharing: peer.sharing,
                     camera: peer.camera,
+                    deafened: peer.deafened,
+                    silenced: peer.silenced,
                 }
             })
             .collect();
@@ -724,7 +859,12 @@ impl Sfu {
             if participants.is_empty() {
                 rooms.remove(channel_id);
             } else {
-                rooms.insert(channel_id.to_owned(), (to.clone(), participants.clone()));
+                let room = Room {
+                    guild_id: self.peers[&members[0]].guild_id,
+                    to: to.clone(),
+                    participants: participants.clone(),
+                };
+                rooms.insert(channel_id.to_owned(), room);
             }
         }
         let message = ServerMsg::VoiceState(VoiceRoom {
@@ -764,6 +904,10 @@ impl Sfu {
     /// Brings a receiving connection in line with `wanted`, offering the change if any.
     fn sync(&mut self, session: Session) {
         let wanted = self.wanted(session);
+        let users: HashMap<Session, String> = wanted
+            .iter()
+            .map(|(from, _)| (*from, self.peers[from].user.id.to_hex()))
+            .collect();
         let Some(peer) = self.peers.get_mut(&session) else {
             return;
         };
@@ -839,6 +983,7 @@ impl Sfu {
                 .map(|t| TrackInfo {
                     mid: t.mid.to_string(),
                     session: t.from,
+                    user_id: users.get(&t.from).cloned().unwrap_or_default(),
                     source: t.source,
                 })
                 .collect();

@@ -2626,6 +2626,371 @@ test('three people hear each other, and mute works', async ({ browser }) => {
   expect([...bob.errors, ...cem.errors]).toEqual([]);
 });
 
+const speakerOf = (page: Page, person: string) => page.locator('.people li', { hasText: person });
+
+async function options(page: Page, person: string) {
+  await speakerOf(page, person).getByRole('button', { name: `Options for ${person}` }).click();
+  return page.getByRole('dialog', { name: person });
+}
+
+/** The loudest sample that the audio elements play within a bit more than a second. */
+const loudness = (page: Page) =>
+  page.evaluate(async () => {
+    const context = new AudioContext();
+    const probes = [...document.querySelectorAll('audio')]
+      .filter((el) => !el.paused && !el.muted && el.srcObject)
+      .map((el) => {
+        const analyser = context.createAnalyser();
+        analyser.fftSize = 8192;
+        context.createMediaStreamSource(el.srcObject as MediaStream).connect(analyser);
+        return { el, analyser };
+      });
+    let peak = 0;
+    // The test microphone beeps once per second.
+    for (let i = 0; i < 30; i++) {
+      await new Promise((done) => setTimeout(done, 50));
+      for (const { el, analyser } of probes) {
+        const samples = new Float32Array(analyser.fftSize);
+        analyser.getFloatTimeDomainData(samples);
+        peak = Math.max(peak, ...samples.map((v) => Math.abs(v) * el.volume));
+      }
+    }
+    await context.close();
+    return peak;
+  });
+
+const slide = (dialog: Locator, label: string, value: number) =>
+  dialog.getByLabel(label, { exact: true }).fill(String(value));
+
+test('everyone chooses how loud they hear the others', async ({ browser }) => {
+  const [ada, bob] = await Promise.all([newUser(browser, 'ada'), newUser(browser, 'bob')]);
+  await joinVoice(ada.page);
+  await joinVoice(bob.page);
+  await expectNewSound(ada.page, 1);
+  const normal = await loudness(ada.page);
+  expect(normal).toBeGreaterThan(0.02);
+
+  const dialog = await options(ada.page, bob.name);
+  // Nobody manages calls here, so there is nothing else to choose.
+  await expect(dialog.getByRole('button')).toHaveText(['Close']);
+  await slide(dialog, 'Volume', 25);
+  if (process.env.SHOTS) await ada.page.screenshot({ path: `${process.env.SHOTS}/volume.png` });
+  await expect.poll(() => loudness(ada.page)).toBeLessThan(normal * 0.5);
+  await slide(dialog, 'Volume', 200);
+  await expect.poll(() => loudness(ada.page)).toBeGreaterThan(normal * 1.4);
+  await slide(dialog, 'Volume', 0);
+  expect(await loudness(ada.page)).toBe(0);
+  await slide(dialog, 'Volume', 50);
+
+  // It is kept for the next call. The sound that someone shares has a volume of its own.
+  await ada.page.reload();
+  await joinVoice(ada.page);
+  await expect.poll(() => loudness(ada.page)).toBeGreaterThan(0);
+  expect(await loudness(ada.page)).toBeLessThan(normal * 0.8);
+  await bob.page.getByRole('main').getByRole('button', { name: 'Share screen' }).click();
+  await expect.poll(() => loudness(ada.page)).toBeGreaterThan(0.7);
+  await options(ada.page, bob.name);
+  await expect(dialog.getByLabel('Volume', { exact: true })).toHaveValue('50');
+  await slide(dialog, 'Volume of the shared screen', 0);
+  await expect.poll(() => loudness(ada.page)).toBeLessThan(normal * 0.8);
+  expect([...ada.errors, ...bob.errors]).toEqual([]);
+});
+
+test('deafening silences everyone, and mutes until it is undone', async ({ browser }) => {
+  const [ada, bob] = await Promise.all([newUser(browser, 'ada'), newUser(browser, 'bob')]);
+  await joinVoice(ada.page);
+  await joinVoice(bob.page);
+  const own = ada.page.getByRole('main');
+  await expect.poll(() => loudness(ada.page)).toBeGreaterThan(0.02);
+  await own.getByRole('button', { name: 'Deafen', exact: true }).click();
+  expect(await loudness(ada.page)).toBe(0);
+  await expect(own.getByRole('button', { name: 'Unmute' })).toBeVisible();
+  await expect(speakerOf(bob.page, ada.name).locator('.flags .icon')).toHaveCount(2);
+  await bob.page.waitForTimeout(500);
+  await expectNewSound(bob.page, 0);
+  if (process.env.SHOTS) await bob.page.screenshot({ path: `${process.env.SHOTS}/deafened.png` });
+  await own.getByRole('button', { name: 'Undeafen' }).click();
+  await expect(own.getByRole('button', { name: 'Mute', exact: true })).toBeVisible();
+  await expect.poll(() => loudness(ada.page)).toBeGreaterThan(0.02);
+  await expectNewSound(bob.page, 1);
+
+  // Speaking ends it too. Someone who was muted before stays muted.
+  await own.getByRole('button', { name: 'Deafen', exact: true }).click();
+  await own.getByRole('button', { name: 'Unmute' }).click();
+  await expect(own.getByRole('button', { name: 'Deafen', exact: true })).toBeVisible();
+  await own.getByRole('button', { name: 'Mute', exact: true }).click();
+  await own.getByRole('button', { name: 'Deafen', exact: true }).click();
+  await own.getByRole('button', { name: 'Undeafen' }).click();
+  await expect(own.getByRole('button', { name: 'Unmute' })).toBeVisible();
+  expect([...ada.errors, ...bob.errors]).toEqual([]);
+});
+
+test('push to talk sends only while a key or button is held', async ({ browser }) => {
+  const [ada, bob] = await Promise.all([newUser(browser, 'ada'), newUser(browser, 'bob')]);
+  await joinVoice(ada.page);
+  await joinVoice(bob.page);
+  const own = ada.page.getByRole('main');
+  await own.getByRole('button', { name: 'Microphone settings' }).click();
+  const dialog = ada.page.getByRole('dialog', { name: 'Microphone settings' });
+  await dialog.getByLabel('Push to talk').check();
+  await dialog.getByRole('button', { name: 'Change' }).click();
+  await ada.page.keyboard.press('t');
+  await expect(dialog.getByText('Key: T')).toBeVisible();
+  if (process.env.SHOTS) await ada.page.screenshot({ path: `${process.env.SHOTS}/microphone.png` });
+  await dialog.getByRole('button', { name: 'Done' }).click();
+  await ada.page.waitForTimeout(500);
+  await expectNewSound(bob.page, 0);
+  // Not pressing it is not the same as being muted.
+  await expect(speakerOf(bob.page, ada.name).locator('.flags .icon')).toHaveCount(0);
+
+  await ada.page.keyboard.down('t');
+  await expect(own.getByRole('button', { name: 'Talking' })).toBeVisible();
+  await expectNewSound(bob.page, 1);
+  await ada.page.keyboard.up('t');
+  await expect(own.getByRole('button', { name: 'Hold to talk' })).toBeVisible();
+  await ada.page.waitForTimeout(500);
+  await expectNewSound(bob.page, 0);
+
+  await own.getByRole('button', { name: 'Hold to talk' }).hover();
+  await ada.page.mouse.down();
+  await expectNewSound(bob.page, 1);
+  if (process.env.SHOTS) await ada.page.screenshot({ path: `${process.env.SHOTS}/talk.png` });
+  await ada.page.mouse.up();
+  await expect(own.getByRole('button', { name: 'Hold to talk' })).toBeVisible();
+
+  // Writing the letter in a message does not turn on the microphone.
+  await ada.page.getByRole('button', { name: 'general' }).click();
+  await ada.page.getByRole('textbox', { name: /^Message #/ }).focus();
+  await ada.page.keyboard.down('t');
+  await expect(ada.page.getByRole('textbox', { name: /^Message #/ })).toHaveValue('t');
+  await expect(ada.page.locator('.voice-bar').getByRole('button', { name: 'Hold to talk' })).toBeVisible();
+  await ada.page.keyboard.up('t');
+  expect([...ada.errors, ...bob.errors]).toEqual([]);
+});
+
+test('moderators can mute, move and disconnect people in calls', async ({ browser }) => {
+  const { people, guild } = await newCrew(browser, 'ada', 'bob', 'cem');
+  const [ada, bob, cem] = people as [Person, Person, Person];
+  const { request } = ada.context;
+  const make = async (name: string) =>
+    (await request.post('/api/channels', { data: { guild_id: guild, name, kind: 'voice' } })).json();
+  const quiet = await make('Quiet room');
+  const closed = await make('Closed');
+  const view = { permission: 'view', everyone: false, group_ids: [], admins: true };
+  expect((await request.put(`/api/channels/${closed.id}/rules`, { data: [view] })).status()).toBe(204);
+  for (const u of people) await joinVoice(u.page);
+  await expectNewSound(cem.page, 2);
+
+  // Muted for everyone, which joining again does not undo.
+  let dialog = await options(ada.page, bob.name);
+  if (process.env.SHOTS) await ada.page.screenshot({ path: `${process.env.SHOTS}/moderate.png` });
+  await dialog.getByRole('button', { name: 'Mute for everyone' }).click();
+  await expect(dialog.getByRole('button', { name: 'Let them speak again' })).toBeVisible();
+  const own = bob.page.getByRole('main');
+  await expect(own.getByRole('button', { name: 'Muted by a moderator' })).toBeDisabled();
+  await cem.page.waitForTimeout(500);
+  await expectNewSound(cem.page, 1);
+  await own.getByRole('button', { name: 'Leave voice' }).click();
+  await joinVoice(bob.page);
+  await expect(own.getByRole('button', { name: 'Muted by a moderator' })).toBeDisabled();
+  await expectNewSound(cem.page, 1);
+  await expect(dialog).toBeHidden(); // It was about someone who had left.
+  dialog = await options(ada.page, bob.name);
+  await dialog.getByRole('button', { name: 'Let them speak again' }).click();
+  await expect(own.getByRole('button', { name: 'Mute', exact: true })).toBeEnabled();
+  await expectNewSound(cem.page, 2);
+
+  // Moved, with what they had turned on. Only to where they can be.
+  await own.getByRole('button', { name: 'Turn camera on' }).click();
+  await expect(ada.page.locator('video')).toHaveCount(1);
+  await dialog.getByLabel('Channel to move to').selectOption('Closed');
+  await dialog.getByRole('button', { name: 'Move' }).click();
+  await expect(dialog.getByRole('alert')).toHaveText('This person is not allowed to join calls there');
+  await dialog.getByLabel('Channel to move to').selectOption('Quiet room');
+  await dialog.getByRole('button', { name: 'Move' }).click();
+  await expect(bob.page.getByRole('heading', { name: 'Quiet room' })).toBeVisible();
+  await expect(bob.page.getByRole('alert')).toHaveText('A moderator moved you to Quiet room');
+  await expect(bob.page.locator('.voice-status strong')).toHaveText('Connected');
+  await expect(ada.page.locator('.people li')).toHaveCount(2);
+  await joinVoice(cem.page, 'Quiet room');
+  await expectNewSound(cem.page, 1);
+  await expect(cem.page.getByLabel(`${bob.name}'s camera`)).toBeVisible();
+
+  // Also from outside of the call.
+  await ada.page.getByRole('button', { name: 'Quiet room', exact: true }).click();
+  dialog = await options(ada.page, bob.name);
+  await expect(dialog.getByLabel('Volume')).toHaveCount(0);
+  await dialog.getByRole('button', { name: 'Disconnect' }).click();
+  await expect(bob.page.locator('.voice-status')).toHaveCount(0);
+  await expect(bob.page.getByRole('alert')).toHaveText('A moderator disconnected you from the call');
+  await expect(cem.page.locator('.people li')).toHaveCount(1);
+
+  // Others may only if they are allowed to, and never to the owner.
+  const [adaId, bobId, cemId] = await Promise.all([idOf(ada), idOf(bob), idOf(cem)]);
+  const calls = `/api/guilds/${guild}/calls`;
+  const byBob = bob.context.request;
+  for (const attempt of [
+    () => byBob.delete(`${calls}/${cemId}`),
+    () => byBob.put(`${calls}/${cemId}/mute`),
+    () => byBob.put(`${calls}/${cemId}/channel`, { data: { channel_id: quiet.id } }),
+  ]) {
+    expect((await attempt()).status()).toBe(403);
+  }
+  const everyone = ['voice', 'manage_calls'];
+  const helpers = await (await request.post(`/api/guilds/${guild}/groups`, { data: { name: 'Helpers', permissions: everyone } })).json();
+  await request.put(`/api/guilds/${guild}/groups/${helpers.id}/members/${bobId}`);
+  expect((await byBob.put(`${calls}/${adaId}/mute`)).status()).toBe(403);
+  expect((await byBob.put(`${calls}/${cemId}/channel`, { data: { channel_id: closed.id } })).status()).toBe(404);
+  expect((await byBob.delete(`${calls}/${cemId}`)).status()).toBe(204);
+  await expect(cem.page.locator('.voice-status')).toHaveCount(0);
+  expect((await byBob.delete(`${calls}/${cemId}`)).status()).toBe(404);
+  // The refused move is in the console of whoever tried it.
+  expect([...ada.errors, ...bob.errors, ...cem.errors].filter((e) => !e.includes('403'))).toEqual([]);
+});
+
+test('calling someone rings until they answer or decline', async ({ browser }) => {
+  test.setTimeout(120_000);
+  const [ada, bob] = await Promise.all([newUser(browser, 'ada'), newUser(browser, 'bob')]);
+  await openChat(ada.page, bob.name);
+  await ada.page.getByRole('button', { name: 'Call', exact: true }).click();
+  await expect(ada.page.getByRole('status').filter({ hasText: `Calling ${bob.name}…` })).toBeVisible();
+  const incoming = bob.page.getByRole('alertdialog', { name: `${ada.name} is calling` });
+  await expect(incoming).toBeVisible();
+  if (process.env.SHOTS) await bob.page.screenshot({ path: `${process.env.SHOTS}/incoming.png` });
+  // Opening the app during a call shows it too.
+  await bob.page.reload();
+  await expect(incoming).toBeVisible();
+  await incoming.getByRole('button', { name: 'Answer' }).click();
+  await expect(incoming).toBeHidden();
+  await expect(bob.page.getByRole('heading', { name: ada.name })).toBeVisible();
+  for (const u of [ada, bob]) {
+    await expect(u.page.locator('.people li')).toHaveCount(2);
+    await expectNewSound(u.page, 1);
+  }
+  await expect(ada.page.getByText(/^Calling/)).toHaveCount(0);
+
+  // Writing goes on next to it, and pictures fit.
+  await say(bob.page, 'during the call');
+  await expect(message(ada.page, 'during the call')).toBeVisible();
+  await ada.page.getByRole('main').getByRole('button', { name: 'Turn camera on' }).click();
+  await expect(bob.page.getByLabel(`${ada.name}'s camera`)).toBeVisible();
+  if (process.env.SHOTS) {
+    await bob.page.waitForTimeout(500);
+    await bob.page.screenshot({ path: `${process.env.SHOTS}/direct-call.png` });
+    await bob.page.setViewportSize({ width: 390, height: 780 });
+    await bob.page.waitForTimeout(500);
+    await bob.page.screenshot({ path: `${process.env.SHOTS}/direct-call-phone.png` });
+    await bob.page.setViewportSize({ width: 1280, height: 720 });
+  }
+  for (const u of [bob, ada]) {
+    await u.page.getByRole('main').getByRole('button', { name: 'Leave voice' }).click();
+  }
+  await expect(ada.page.locator('.people li')).toHaveCount(0);
+  await ada.page.waitForTimeout(5000); // Until the server is sure that it is over.
+  await expect(ada.page.getByText('Missed call')).toHaveCount(0);
+
+  await ada.page.getByRole('button', { name: 'Call', exact: true }).click();
+  await incoming.getByRole('button', { name: 'Decline' }).click();
+  await expect(ada.page.getByRole('alert')).toHaveText(`${bob.name} declined the call`);
+  await ada.page.getByRole('main').getByRole('button', { name: 'Leave voice' }).click();
+  await ada.page.waitForTimeout(5000);
+  await expect(ada.page.getByText('Missed call')).toHaveCount(0);
+
+  // Giving up stops the ringing and leaves a message.
+  await ada.page.getByRole('button', { name: 'Call', exact: true }).click();
+  await expect(incoming).toBeVisible();
+  await ada.page.getByRole('main').getByRole('button', { name: 'Leave voice' }).click();
+  await expect(incoming).toBeHidden();
+  await expect(message(bob.page, '📞 Missed call')).toContainText(ada.name);
+
+  // Whoever does not want to be disturbed only gets the message.
+  await bob.context.request.put('/api/me/quiet', { data: { until: Date.now() + 600_000, hours: null } });
+  await ada.page.getByRole('button', { name: 'Call', exact: true }).click();
+  await ada.page.waitForTimeout(1500);
+  await expect(incoming).toHaveCount(0);
+  await ada.page.getByRole('main').getByRole('button', { name: 'Leave voice' }).click();
+  await expect(bob.page.getByText('📞 Missed call')).toHaveCount(2);
+  expect([...ada.errors, ...bob.errors]).toEqual([]);
+});
+
+test('a guild has sounds that everyone in a call hears', async ({ browser }) => {
+  const { people, guild, name } = await newCrew(browser, 'ada', 'bob', 'cem');
+  const [ada, bob, cem] = people as [Person, Person, Person];
+  /** A tone, in stereo, as a file. */
+  const tone = async (seconds: number) => {
+    const rate = 8000;
+    const data = Buffer.alloc(44 + rate * seconds * 4);
+    data.write('RIFF', 0);
+    data.writeUInt32LE(data.length - 8, 4);
+    data.write('WAVEfmt ', 8);
+    data.writeUInt32LE(16, 16);
+    data.writeUInt16LE(1, 20);
+    data.writeUInt16LE(2, 22);
+    data.writeUInt32LE(rate, 24);
+    data.writeUInt32LE(rate * 4, 28);
+    data.writeUInt16LE(4, 32);
+    data.writeUInt16LE(16, 34);
+    data.write('data', 36);
+    data.writeUInt32LE(data.length - 44, 40);
+    for (let i = 0; i < rate * seconds * 2; i++) {
+      data.writeInt16LE(Math.round(Math.sin((i >> 1) / 3) * 30_000), 44 + i * 2);
+    }
+    return { name: 'Air horn.wav', mimeType: 'audio/wav', buffer: data };
+  };
+  const window = ada.page.getByRole('dialog', { name: 'Guild' });
+  await ada.page.getByRole('button', { name: `Guild: ${name}` }).click();
+  const file = window.getByLabel('File for a new sound');
+  await file.setInputFiles(await tone(11));
+  await window.getByRole('button', { name: 'Add sound' }).click();
+  await expect(window.getByRole('alert')).toHaveText('Sounds can be up to 10 seconds long');
+  await file.setInputFiles(await tone(3));
+  await expect(window.getByLabel('Name of the new sound')).toHaveValue('Air horn');
+  await window.getByRole('button', { name: 'Add sound' }).click();
+  await expect(window.locator('.sound-list li')).toHaveText(['Air horn']);
+  if (process.env.SHOTS) {
+    await window.locator('.sound-list').scrollIntoViewIfNeeded();
+    await ada.page.screenshot({ path: `${process.env.SHOTS}/sounds-guild.png` });
+  }
+  await window.getByRole('button', { name: 'Close' }).click();
+
+  for (const u of [ada, bob]) await joinVoice(u.page);
+  // Without microphones, only the sound is left to hear.
+  for (const u of [ada, bob]) await u.page.getByRole('main').getByRole('button', { name: 'Mute', exact: true }).click();
+  await bob.page.waitForTimeout(1000);
+  expect(await loudness(bob.page)).toBeLessThan(0.01);
+  await ada.page.getByRole('main').getByRole('button', { name: 'Soundboard' }).click();
+  const board = ada.page.getByRole('dialog', { name: 'Soundboard' });
+  if (process.env.SHOTS) await ada.page.screenshot({ path: `${process.env.SHOTS}/soundboard.png` });
+  await board.getByRole('button', { name: 'Air horn' }).click();
+  await expect(speakerOf(bob.page, ada.name).locator('.played')).toHaveText('🔊 Air horn');
+  if (process.env.SHOTS) await bob.page.screenshot({ path: `${process.env.SHOTS}/played.png` });
+  for (const u of [ada, bob]) expect(await loudness(u.page)).toBeGreaterThan(0.5);
+  await expect(speakerOf(bob.page, ada.name).locator('.played')).toHaveCount(0);
+
+  // Only for us, quieter or not at all.
+  await bob.page.getByRole('main').getByRole('button', { name: 'Soundboard' }).click();
+  await slide(bob.page.getByRole('dialog', { name: 'Soundboard' }), 'Volume of all sounds', 0);
+  await board.getByRole('button', { name: 'Air horn' }).click();
+  await expect(speakerOf(bob.page, ada.name).locator('.played')).toBeVisible();
+  expect(await loudness(bob.page)).toBeLessThan(0.01);
+
+  // Only those who may can change them.
+  const base = `/api/guilds/${guild}/sounds`;
+  const data = (await tone(1)).buffer;
+  const add = async (who: Person, title: string, body = data) =>
+    (await who.context.request.post(`${base}?name=${title}`, { data: body })).status();
+  expect(await add(cem, 'mine')).toBe(403);
+  expect(await add(ada, 'AIR%20horn')).toBe(409);
+  expect(await add(ada, 'text', Buffer.from('<svg/>'))).toBe(400);
+  expect(await add(ada, 'long', Buffer.concat([data, Buffer.alloc(700_000)]))).toBe(413);
+  const [{ sounds: [horn] }] = (await (await ada.context.request.get('/api/guilds')).json()).filter((g: any) => g.id === guild);
+  expect((await cem.context.request.delete(`${base}/${horn.id}`)).status()).toBe(403);
+  expect((await ada.context.request.delete(`${base}/${horn.id}`)).status()).toBe(204);
+  expect((await ada.context.request.get(`/api/sounds/${horn.id}`)).status()).toBe(404);
+  await expect(board.getByText('There are no sounds yet.')).toBeVisible();
+  expect([...ada.errors, ...bob.errors, ...cem.errors]).toEqual([]);
+});
+
 test('a shared screen reaches others, with sound, also when they join later', async ({ browser }) => {
   const [ada, bob, cem] = await Promise.all(['ada', 'bob', 'cem'].map((n) => newUser(browser, n)));
   await joinVoice(ada!.page);

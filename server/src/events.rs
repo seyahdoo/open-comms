@@ -20,6 +20,8 @@ pub enum ServerMsg {
     Hello {
         session: u64,
         voice: Vec<VoiceRoom>,
+        /// Calls that this user has not answered yet.
+        ringing: Vec<Ringing>,
         /// Largest file that can be sent, in bytes.
         max_upload: u64,
     },
@@ -109,6 +111,37 @@ pub enum ServerMsg {
     VoiceError {
         message: String,
     },
+    /// A moderator took this client out of its call.
+    VoiceEnded {
+        message: String,
+    },
+    /// A moderator moved this client to another voice channel, which it now has to join.
+    VoiceMoved {
+        channel_id: String,
+    },
+    /// Someone in the same call played a sound of the guild.
+    SoundPlayed {
+        session: u64,
+        sound_id: String,
+    },
+    /// Someone calls this user in a conversation.
+    Ringing(Ringing),
+    /// This user answered or declined on some device, or the caller gave up.
+    RingingEnded {
+        channel_id: String,
+    },
+    /// Only for the other people in the conversation.
+    CallDeclined {
+        channel_id: String,
+        name: String,
+    },
+}
+
+#[derive(Clone, Serialize)]
+pub struct Ringing {
+    pub channel_id: String,
+    /// Who is calling.
+    pub name: String,
 }
 
 #[derive(Deserialize)]
@@ -133,8 +166,18 @@ pub enum ClientMsg {
         sharing: bool,
         #[serde(default)]
         camera: bool,
+        #[serde(default)]
+        deafened: bool,
     },
     VoiceLeave,
+    /// Plays a sound of the guild to everyone in the call.
+    PlaySound {
+        sound_id: String,
+    },
+    /// Stops the ringing on all devices of this user.
+    DeclineCall {
+        channel_id: String,
+    },
     /// The user is writing something in this channel.
     Typing {
         channel_id: String,
@@ -174,6 +217,7 @@ impl Source {
 pub struct TrackInfo {
     pub mid: String,
     pub session: u64,
+    pub user_id: String,
     pub source: Source,
 }
 
@@ -191,6 +235,10 @@ pub struct Participant {
     pub muted: bool,
     pub sharing: bool,
     pub camera: bool,
+    /// Hears nothing at the moment.
+    pub deafened: bool,
+    /// A moderator muted them, so nobody hears them.
+    pub silenced: bool,
 }
 
 /// Who a message is for.

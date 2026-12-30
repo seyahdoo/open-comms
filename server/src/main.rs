@@ -1,4 +1,5 @@
 mod auth;
+mod call;
 mod chat;
 mod config;
 mod devices;
@@ -18,6 +19,7 @@ mod search;
 mod second_factor;
 mod section;
 mod sfu;
+mod sound;
 mod status;
 mod ws;
 
@@ -44,6 +46,7 @@ pub struct App {
     pub db: Database,
     pub bus: Bus,
     pub sfu: SfuHandle,
+    pub rings: call::Rings,
     pub push: push::Push,
     pub alarm: later::Alarm,
     pub presence: profile::Presences,
@@ -115,12 +118,20 @@ async fn main() -> anyhow::Result<()> {
     let push = push::Push::new(&db).await?;
 
     let bus = Bus::new();
-    let sfu = sfu::start(config.media_port, config.media_addrs.clone(), bus.clone()).await?;
+    let silenced = guild::silenced(&db).await?;
+    let sfu = sfu::start(
+        config.media_port,
+        config.media_addrs.clone(),
+        bus.clone(),
+        silenced,
+    )
+    .await?;
 
     let app = App {
         db,
         bus,
         sfu,
+        rings: call::Rings::default(),
         push,
         alarm: later::Alarm::default(),
         presence: profile::Presences::default(),
@@ -187,6 +198,18 @@ async fn main() -> anyhow::Result<()> {
         )
         .route("/guilds/{id}/emoji/{emoji}", delete(emoji::remove))
         .route("/emoji/{id}", get(emoji::picture))
+        .route(
+            "/guilds/{id}/sounds",
+            post(sound::add).layer(DefaultBodyLimit::max(sound::MAX_SIZE + 1)),
+        )
+        .route("/guilds/{id}/sounds/{sound}", delete(sound::remove))
+        .route("/sounds/{id}", get(sound::download))
+        .route("/guilds/{id}/calls/{user}", delete(call::disconnect))
+        .route("/guilds/{id}/calls/{user}/channel", put(call::move_to))
+        .route(
+            "/guilds/{id}/calls/{user}/mute",
+            put(call::silence).delete(call::unsilence),
+        )
         .route("/guilds/{id}/sections", post(section::add))
         .route(
             "/guilds/{id}/sections/{section}",
