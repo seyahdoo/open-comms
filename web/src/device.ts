@@ -2,6 +2,7 @@
 
 import { signal } from '@preact/signals';
 import { api } from './api';
+import * as native from './native';
 
 /** Chrome and Edge offer an install dialog. Its type is not in TypeScript's library. */
 interface InstallPrompt extends Event {
@@ -12,7 +13,7 @@ const installPrompt = signal<InstallPrompt | null>(null);
 
 /** Only iPhones and iPads have this. There, people add the app by hand, in the Share menu. */
 const homeScreen = (navigator as { standalone?: boolean }).standalone;
-const addByHand = homeScreen === false;
+const addByHand = homeScreen === false && !native.inApp;
 
 /** Whether an install button makes sense: not when installed, or when the browser cannot. */
 export const canInstall = () => installPrompt.value !== null || addByHand;
@@ -38,6 +39,9 @@ export const busy = signal(false);
 const VOICE_JOINS = 'notify-voice-joins';
 export const voiceJoins = signal(localStorage.getItem(VOICE_JOINS) === 'on');
 
+/** Whether they were turned on in our own app. Browsers know this themselves. */
+const IN_APP = 'notify-in-app';
+
 let worker: Promise<ServiceWorkerRegistration> | undefined;
 
 /** Runs once, when the page opens. */
@@ -48,7 +52,7 @@ export function prepare(openChannel: (id: string) => void) {
   });
   addEventListener('appinstalled', () => (installPrompt.value = null));
 
-  if (!('serviceWorker' in navigator)) return;
+  if (native.inApp || !('serviceWorker' in navigator)) return;
   worker = navigator.serviceWorker.register('/sw.js').then(() => navigator.serviceWorker.ready);
   worker.catch((e) => console.warn('No service worker:', e));
   navigator.serviceWorker.addEventListener('message', (event) => openChannel(event.data.channel));
@@ -59,6 +63,12 @@ export function prepare(openChannel: (id: string) => void) {
  * address again, because it forgets it at the end of a login and browsers can change it.
  */
 export async function restore() {
+  if (native.canNotify) {
+    const active = localStorage.getItem(IN_APP) === 'on';
+    notifications.value = active ? 'on' : 'off';
+    if (active) await subscribeApp();
+    return;
+  }
   if (!worker) return;
   const { pushManager } = await worker;
   if (!pushManager || !('Notification' in window)) {
@@ -71,6 +81,12 @@ export async function restore() {
 }
 
 export async function turnOn() {
+  if (native.canNotify) {
+    await subscribeApp();
+    localStorage.setItem(IN_APP, 'on');
+    notifications.value = 'on';
+    return;
+  }
   // First, because browsers only allow the question right after a click.
   if ((await Notification.requestPermission()) !== 'granted') {
     throw new Error('Notifications are blocked. Allow them for this app in the browser or system settings');
@@ -83,7 +99,8 @@ export async function setVoiceJoins(on: boolean) {
   const before = voiceJoins.value;
   voiceJoins.value = on;
   try {
-    await subscribe((await worker!).pushManager);
+    if (native.canNotify) await subscribeApp();
+    else await subscribe((await worker!).pushManager);
   } catch (e) {
     voiceJoins.value = before;
     throw e;
@@ -98,9 +115,20 @@ export async function turnOff() {
 
 /** For signing out, after which the server no longer has the address either. */
 export async function dropSubscription() {
+  if (native.inApp) {
+    if (native.canNotify) notifications.value = 'off';
+    localStorage.removeItem(IN_APP);
+    native.unsubscribe();
+    return;
+  }
   notifications.value = 'off';
   const subscription = await (await worker)?.pushManager?.getSubscription();
   await subscription?.unsubscribe();
+}
+
+async function subscribeApp() {
+  const { key } = await api.pushKey();
+  await api.subscribe(await native.subscribe(key), voiceJoins.value, true);
 }
 
 async function subscribe(pushManager: PushManager) {

@@ -2,7 +2,9 @@
 
 import { useEffect } from 'preact/hooks';
 import type { Channel } from './api';
+import { notifications } from './device';
 import { Icon } from './icons';
+import { canNotify } from './native';
 import { Avatar } from './profile';
 import * as store from './store';
 import * as voice from './voice';
@@ -69,6 +71,8 @@ const RING_EVERY = 3;
 
 /** Rings until the returned function is called. Browsers keep it silent before the first click. */
 function ring(): () => void {
+  // In the background, our own app rings by itself.
+  if (canNotify && document.hidden && notifications.value === 'on') return () => {};
   const context = new AudioContext();
   // Two short notes, twice, and then a pause. A loop goes on evenly in background tabs too.
   const buffer = context.createBuffer(1, context.sampleRate * RING_EVERY, context.sampleRate);

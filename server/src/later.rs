@@ -383,6 +383,7 @@ pub fn push(
             title,
             body,
             channel_id: channel.to_hex(),
+            ring: None,
             tag: tag.to_hex(),
             keep: KEEP_MESSAGE,
         };

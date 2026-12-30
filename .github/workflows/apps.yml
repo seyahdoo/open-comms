@@ -1,0 +1,196 @@
+# Builds the apps for phones, tries them on simulated ones, and publishes what is on `main`.
+name: Phone apps
+
+on:
+  pull_request:
+    paths: &paths
+      - apps/**
+      - e2e/apps/**
+      - web/src/native.ts
+      - .github/workflows/apps.yml
+  push:
+    branches: [main]
+    paths: *paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: apps-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: apps/android
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: gradle
+      - name: Build
+        env:
+          BUILD_NUMBER: ${{ github.run_number }}
+          ANDROID_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEYSTORE_FILE: ${{ runner.temp }}/open-comms.keystore
+        run: |
+          echo "$ANDROID_KEYSTORE" | base64 -d > "$ANDROID_KEYSTORE_FILE"
+          ./gradlew --console=plain lintDebug assembleRelease
+          cp app/build/outputs/apk/release/app-release.apk ../open-comms.apk
+      - uses: actions/upload-artifact@v5
+        with:
+          name: open-comms.apk
+          path: apps/open-comms.apk
+
+  android-try:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: gradle
+      - name: Start a server
+        run: |
+          echo "MEDIA_HOST=$(hostname -I | cut -d' ' -f1)" > .env
+          docker compose up --build --detach --wait --quiet-pull
+          echo "INVITE=$(docker compose exec -T app open-comms invite | grep -oE '[0-9a-f]{32}')" >> "$GITHUB_ENV"
+      - name: Build
+        working-directory: apps/android
+        run: ./gradlew --console=plain assembleDebug -PserverUrl=http://localhost:8080
+      - name: Prepare
+        run: |
+          npm --prefix e2e ci
+          # Lets the emulator use the processor directly.
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Try it
+        uses: reactivecircus/android-emulator-runner@v2
+        env:
+          BROWSER_CHANNEL: chrome
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_7
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          script: |
+            adb install apps/android/app/build/outputs/apk/debug/app-debug.apk
+            cd e2e && node apps/android.mjs
+      - if: always()
+        uses: actions/upload-artifact@v5
+        with:
+          name: android-pictures
+          path: e2e/results
+          if-no-files-found: ignore
+
+  ios:
+    runs-on: macos-26
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: apps/ios
+    steps:
+      - uses: actions/checkout@v5
+      - run: brew install --quiet xcodegen && xcodegen
+      # Without a signature, which whoever installs it adds with their own Apple account.
+      - name: Build
+        run: |
+          xcodebuild -quiet -project OpenComms.xcodeproj -target OpenComms -configuration Release \
+            -sdk iphoneos CODE_SIGNING_ALLOWED=NO CURRENT_PROJECT_VERSION=${{ github.run_number }} \
+            SYMROOT="$PWD/build"
+          mkdir -p build/ipa/Payload
+          cp -R build/Release-iphoneos/OpenComms.app build/ipa/Payload/
+          cd build/ipa && zip -qry ../../../open-comms.ipa Payload
+      - uses: actions/upload-artifact@v5
+        with:
+          name: open-comms.ipa
+          path: apps/open-comms.ipa
+
+  ios-try:
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: macos-${{ hashFiles('Cargo.lock') }}
+      - name: Install
+        run: |
+          brew tap mongodb/brew
+          brew install --quiet xcodegen mongodb/brew/mongodb-community@7.0
+      - name: Build
+        run: |
+          cargo build &
+          (npm --prefix web ci && npm --prefix web run build && npm --prefix e2e ci) &
+          (cd apps/ios && xcodegen && xcodebuild -quiet build-for-testing -project OpenComms.xcodeproj \
+            -scheme OpenComms -destination 'generic/platform=iOS Simulator' -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO SERVER_URL='http:/$()/localhost:8080') &
+          for job in $(jobs -p); do wait "$job"; done
+      - name: Start a server and a friend
+        run: |
+          mkdir -p /tmp/db e2e/results
+          "$(brew --prefix mongodb-community@7.0)/bin/mongod" --dbpath /tmp/db > /tmp/mongo.log &
+          sleep 5
+          export MEDIA_HOST=$(ipconfig getifaddr en0)
+          target/debug/open-comms > /tmp/server.log 2>&1 &
+          sleep 5
+          export INVITE=$(target/debug/open-comms invite | grep -oE '[0-9a-f]{32}')
+          cd e2e && BROWSER_CHANNEL=chrome node apps/friend.mjs > /tmp/friend.log 2>&1 &
+          for i in $(seq 60); do curl -sf localhost:9000 && exit; sleep 1; done
+          cat /tmp/friend.log /tmp/server.log && exit 1
+      - name: Try it
+        run: |
+          xcrun simctl boot 'iPhone 17' && xcrun simctl bootstatus 'iPhone 17'
+          cd apps/ios
+          xcodebuild test-without-building -project OpenComms.xcodeproj -scheme OpenComms \
+            -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath build \
+            -resultBundlePath ../../e2e/results/ios.xcresult 2>&1 | grep -vE '^\s*$' | tail -80
+      - if: always()
+        run: |
+          cat /tmp/friend.log /tmp/server.log | tail -40
+          cd e2e/results && xcrun xcresulttool export attachments --path ios.xcresult --output-path ios || true
+          rm -rf ios.xcresult
+      - if: always()
+        uses: actions/upload-artifact@v5
+        with:
+          name: ios-pictures
+          path: e2e/results
+          if-no-files-found: ignore
+
+  publish:
+    if: github.ref == 'refs/heads/main'
+    needs: [android, android-try, ios, ios-try]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v5
+        with:
+          merge-multiple: true
+          pattern: open-comms.*
+      # Always the same addresses, which lead to the newest version.
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release view apps > /dev/null 2>&1 || gh release create apps --title 'Phone apps' \
+            --notes 'The newest Open Comms for Android (.apk) and iPhone (.ipa). The README says how to install them.'
+          gh release upload apps open-comms.apk open-comms.ipa --clobber

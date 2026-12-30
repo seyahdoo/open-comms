@@ -2,6 +2,7 @@
 // already chooses them while the page loads, so that it does not flash.
 
 import { signal } from '@preact/signals';
+import { showColor } from './native';
 
 const THEME = 'theme';
 
@@ -30,7 +31,11 @@ export function showTheme() {
   document.documentElement.dataset.theme = theme.value;
   const background = getComputedStyle(document.body).backgroundColor;
   bars.forEach((bar, i) => (bar.content = theme.value === 'system' ? usualBars[i]! : background));
+  showColor(background);
 }
+
+// "Like the system" can change while the app is open.
+matchMedia('(prefers-color-scheme: dark)').addEventListener('change', showTheme);
 
 function choose(next: Theme) {
   theme.value = next;

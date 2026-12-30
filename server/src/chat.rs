@@ -2386,6 +2386,7 @@ async fn try_notify(
             title: format!("{author}{action}{place}"),
             body: body.clone(),
             channel_id: channel._id.to_hex(),
+            ring: None,
             tag: channel._id.to_hex(),
             keep: KEEP_MESSAGE,
         };

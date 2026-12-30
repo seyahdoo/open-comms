@@ -25,7 +25,8 @@ import {
   type Unread,
 } from './api';
 import * as device from './device';
-import { connect, disconnect, send } from './socket';
+import * as native from './native';
+import { connected, connect, disconnect, send } from './socket';
 import * as sound from './sound';
 import * as voice from './voice';
 
@@ -395,9 +396,26 @@ export async function start() {
     history.replaceState(null, '', location.pathname);
   }
   takeLink();
-  device.prepare((id) => {
+  const open = (id: string) => {
     if (id !== shownId.value && channels.value.some((c) => c.id === id)) void select(id);
-  });
+  };
+  device.prepare(open);
+  const actions = {
+    open,
+    answer: (id: string) => {
+      // Whoever called may have given up in the meantime. Then this shows the conversation.
+      if (ringing.value.some((r) => r.channel_id === id)) void answer(id);
+      else open(id);
+    },
+    hangUp: voice.leave,
+  };
+  const currentCall = () => {
+    const channel = channels.value.find((c) => c.id === voice.channelId.value);
+    // Not before the microphone was asked for, because the app has to know whether it is used.
+    if (!channel || voice.status.value === 'connecting') return null;
+    return { name: titleOf(channel), microphone: !voice.listenOnly.value, earpiece: sound.atEar() };
+  };
+  native.prepare(actions, () => loaded.value && connected.value, currentCall);
   try {
     signedIn(await api.me());
   } catch (e) {

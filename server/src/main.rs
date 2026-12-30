@@ -350,6 +350,7 @@ async fn main() -> anyhow::Result<()> {
                 .put(push::subscribe)
                 .delete(push::unsubscribe),
         )
+        .route("/channels/{id}/ring", delete(call::decline_ring))
         .route("/ws", get(ws::upgrade))
         .fallback(|| async { error::Error::NotFound("No such endpoint") })
         .layer(DefaultBodyLimit::max(64 * 1024))

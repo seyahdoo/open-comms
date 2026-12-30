@@ -677,8 +677,9 @@ export const api = {
     call<void>(on ? 'PUT' : 'DELETE', `/blocks/${person}`),
 
   pushKey: () => call<{ key: string }>('GET', '/push'),
-  subscribe: (subscription: PushSubscriptionJSON, voice: boolean) =>
-    call<void>('PUT', '/push', { ...subscription, voice }),
+  /** `app` is for our own app, which can also be told to stop ringing. */
+  subscribe: (subscription: PushSubscriptionJSON, voice: boolean, app = false) =>
+    call<void>('PUT', '/push', { ...subscription, voice, app }),
   unsubscribe: () => call<void>('DELETE', '/push'),
 
   guilds: () => call<Guild[]>('GET', '/guilds'),
