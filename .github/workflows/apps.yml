@@ -16,9 +16,9 @@ on:
 permissions:
   contents: read
 
+# So that an older version is never published after a newer one.
 concurrency:
-  group: apps-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: apps-${{ github.event_name == 'pull_request' && github.run_id || github.ref }}
 
 defaults:
   run:
@@ -91,6 +91,8 @@ jobs:
           script: |
             adb install apps/android/app/build/outputs/apk/debug/app-debug.apk
             cd e2e && node apps/android.mjs
+      - if: failure()
+        run: docker compose logs --tail 40 app
       - if: always() # TEMPORARY
         run: |
           which convert || (sudo apt-get update -qq; sudo apt-get install -qqy imagemagick > /dev/null)

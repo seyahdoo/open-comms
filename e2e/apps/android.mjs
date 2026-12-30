@@ -132,8 +132,14 @@ try {
     await done.click();
   });
 
-  await step('shows a message', async () => {
+  await step('shows a message while it is closed', async () => {
     shell('input keyevent KEYCODE_HOME');
+    // While these tests are connected to the page, it thinks that it is on screen. So the system
+    // ends the app, like it does when it needs the memory.
+    await until('the end of the app', () => {
+      shell(`am kill ${APP}`);
+      return !shell(`pidof ${APP}; true`).trim();
+    });
     await sleep(3000);
     await friend.write('Hello phone');
     await until('the notification', () => notifications().includes('Hello phone'), 60);
