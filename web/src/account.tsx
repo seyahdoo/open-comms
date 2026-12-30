@@ -7,6 +7,7 @@ import { encode } from 'uqr';
 import { api, type Device } from './api';
 import { BlockedPeople } from './block';
 import { ConfirmInputs, confirmationIn, Problem, Section, useAction, useSecurity } from './confirm';
+import { inApp } from './native';
 import { Avatar, BioChoice, PictureChoice } from './profile';
 import { CodeInput, RESET } from './sign-in';
 import { QuietChoice, StatusChoice, StatusSigns } from './status';
@@ -322,9 +323,12 @@ function NewCodes({ codes }: { codes: string[] }) {
         <button class="primary" onClick={() => copy(codes.join('\n'), 'Recovery codes copied')}>
           Copy
         </button>
-        <button class="link" onClick={download}>
-          Download
-        </button>
+        {/* Our own app cannot save files that the page makes itself. */}
+        {!inApp && (
+          <button class="link" onClick={download}>
+            Download
+          </button>
+        )}
       </div>
     </>
   );
@@ -441,6 +445,7 @@ async function copy(text: string, done: string) {
 
 /** The first match counts, because most browsers also claim to be others. */
 const BROWSERS: [RegExp, string][] = [
+  [/OpenComms/, 'The app'],
   [/Edg/, 'Edge'],
   [/OPR/, 'Opera'],
   [/SamsungBrowser/, 'Samsung Internet'],

@@ -12,7 +12,7 @@ use axum::{
     extract::{Path, State},
     http::StatusCode,
 };
-use bson::{Document, oid::ObjectId};
+use bson::{Document, doc, oid::ObjectId};
 use serde::Deserialize;
 use tracing::warn;
 
@@ -24,7 +24,7 @@ use crate::{
     error::{Error, Result},
     events::{Ringing, ServerMsg, To},
     guild, log,
-    push::Notification,
+    push::{Notification, Ring as RingPush},
     sfu::Command,
     status,
 };
@@ -129,6 +129,7 @@ async fn try_ring(app: &App, caller: User, channel: &ChannelDoc) -> Result<bool>
         title: format!("📞 {} is calling", caller.name),
         body: "Open the app to answer".to_owned(),
         channel_id: channel_id.clone(),
+        ring: Some(RingPush::Start(caller.name.clone())),
         tag: channel_id.clone(),
         keep: RING_FOR,
     };
@@ -165,6 +166,20 @@ async fn try_ring(app: &App, caller: User, channel: &ChannelDoc) -> Result<bool>
 }
 
 fn show_ended(app: &App, channel_id: &str, people: Vec<ObjectId>) {
+    let notification = Notification {
+        title: String::new(),
+        body: String::new(),
+        channel_id: channel_id.to_owned(),
+        ring: Some(RingPush::Stop),
+        // Not that of the channel, or it could take the place of "Missed call".
+        tag: format!("ring{channel_id}"),
+        keep: RING_FOR,
+    };
+    let (background, to) = (app.clone(), people.iter().copied().collect());
+    tokio::spawn(async move {
+        let (db, only) = (&background.db, doc! { "push.app": true });
+        background.push.send(db, to, only, &notification).await;
+    });
     let message = ServerMsg::RingingEnded {
         channel_id: channel_id.to_owned(),
     };
@@ -188,6 +203,16 @@ pub fn decline(app: &App, user: &User, channel_id: String) {
         name: user.name.clone(),
     };
     app.bus.send(To::People(present.into()), &message);
+}
+
+/// For the notification of the app for phones, which has no WebSocket.
+pub async fn decline_ring(
+    State(app): State<App>,
+    user: User,
+    Path(channel): Path<String>,
+) -> StatusCode {
+    decline(&app, &user, channel);
+    StatusCode::NO_CONTENT
 }
 
 /// Mutes someone in the calls of a guild. It lasts, also when they join again.

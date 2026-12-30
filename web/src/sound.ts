@@ -234,6 +234,9 @@ export async function sendTo(id: string) {
 
 const EARPIECE = 'Phone (earpiece)';
 
+/** Whether the phone is held to the ear, as far as we can tell from the name. */
+export const atEar = () => outputs.value.find((o) => o.id === output.value)?.label === EARPIECE;
+
 /** iPhones translate these names into the language of the phone. Those are shown as they are. */
 function describe(label: string): string {
   if (/earpiece|receiver/i.test(label)) return EARPIECE;

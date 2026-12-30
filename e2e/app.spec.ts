@@ -4314,6 +4314,73 @@ test('calling someone rings until they answer or decline', async ({ browser }) =
   expect([...ada.errors, ...bob.errors]).toEqual([]);
 });
 
+test('the app for Android can ring, hang up and turn on notifications', async ({ browser }) => {
+  test.setTimeout(120_000);
+  const ada = await newUser(browser, 'ada');
+  const agent = 'Mozilla/5.0 (Linux; Android 16) Chrome/140.0 Mobile Safari/537.36 OpenComms/1.1';
+  const context = await browser.newContext({ userAgent: agent });
+  contexts.push(context);
+  // Does what the app does around the page.
+  await context.addInitScript(() => {
+    const w = window as any;
+    w.received = [];
+    w.openCommsApp = {
+      onmessage: null,
+      postMessage(text: string) {
+        const message = JSON.parse(text);
+        w.received.push(message);
+        if (message.type !== 'subscribe') return;
+        const bytes = (n: number) => btoa('x'.repeat(n)).replace(/=/g, '');
+        const keys = { p256dh: bytes(65), auth: bytes(16) };
+        const subscription = { endpoint: 'https://fcm.googleapis.com/fcm/send/none', keys };
+        w.tell({ type: 'subscribed', subscription });
+      },
+    };
+    w.tell = (message: object) => w.openCommsApp.onmessage({ data: JSON.stringify(message) });
+  });
+  const phone = await context.newPage();
+  const received = (type: string) =>
+    phone.evaluate((type) => (window as any).received.filter((m: any) => m.type === type), type);
+  const tell = (message: object) => phone.evaluate((m) => (window as any).tell(m), message);
+  const name = `bob-${unique()}`;
+  const invite = await newInvite(browser);
+  await context.request.post('/api/register', { data: { name, password: PASSWORD, invite } });
+  await phone.goto('/');
+  await expect.poll(() => received('ready')).toHaveLength(1);
+  expect((await received('theme'))[0].color).toMatch(/^rgb/);
+
+  await phone.getByRole('button', { name: 'Turn on notifications' }).click();
+  await phone.getByRole('dialog', { name: 'Notifications' }).getByRole('button', { name: 'Done' }).click();
+  await expect(phone.getByRole('button', { name: 'Notification settings' })).toBeVisible();
+  const refused = await context.request.put('/api/push', { data: { endpoint: 'https://example.com', keys: {} } });
+  expect(refused.status()).toBeGreaterThanOrEqual(400);
+
+  await openChat(ada.page, name);
+  const call = ada.page.getByRole('button', { name: 'Call', exact: true });
+  await call.click();
+  await expect(phone.getByRole('alertdialog', { name: `${ada.name} is calling` })).toBeVisible();
+  const channels = await (await context.request.get('/api/channels')).json();
+  const { id } = channels.find((c: any) => c.kind === 'direct');
+  expect((await context.request.delete(`/api/channels/${id}/ring`)).status()).toBe(204);
+  await expect(phone.getByRole('alertdialog')).toHaveCount(0);
+  await expect(ada.page.getByText(`${name} declined`)).toBeVisible();
+  await ada.page.getByRole('button', { name: /^Leave/ }).first().click();
+
+  // The server waits this long for a caller to come back before it is a new call.
+  await ada.page.waitForTimeout(6000);
+  await call.click();
+  await expect(phone.getByRole('alertdialog')).toBeVisible();
+  await tell({ type: 'answer', channel: id });
+  await expect.poll(() => received('call')).toEqual([
+    { type: 'call', name: ada.name, microphone: true, earpiece: false },
+  ]);
+  await tell({ type: 'hang_up' });
+  await expect(phone.locator('.voice-status')).toHaveCount(0);
+  await expect.poll(async () => (await received('call_ended')).length).toBeGreaterThan(1);
+  await tell({ type: 'open', channel: channels.find((c: any) => c.name === 'general').id });
+  await expect(phone.getByRole('heading', { name: 'general' })).toBeVisible();
+});
+
 test('a guild has sounds that everyone in a call hears', async ({ browser }) => {
   const { people, guild, name } = await newCrew(browser, 'ada', 'bob', 'cem');
   const [ada, bob, cem] = people as [Person, Person, Person];

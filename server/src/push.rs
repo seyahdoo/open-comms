@@ -73,6 +73,20 @@ pub struct Subscription {
     /// Whether this device also wants to know when someone joins a voice channel.
     #[serde(default)]
     voice: bool,
+    /// Whether this is our own app for phones, which can ring for a call and stop again.
+    /// Browsers have to show a notification every time.
+    #[serde(default)]
+    app: bool,
+}
+
+/// What the app for phones does differently from an ordinary notification.
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Ring {
+    /// With the name of who is calling.
+    Start(String),
+    /// Shows nothing. Only for our own app.
+    Stop,
 }
 
 #[derive(Serialize)]
@@ -80,6 +94,8 @@ pub struct Notification {
     pub title: String,
     pub body: String,
     pub channel_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ring: Option<Ring>,
     /// A notification replaces an earlier one with the same tag.
     pub tag: String,
     #[serde(skip)]
@@ -206,6 +222,7 @@ impl Push {
             },
             tag: channel_id.clone(),
             channel_id,
+            ring: None,
             keep: KEEP_VOICE,
         };
         self.send(db, to, doc! { "push.voice": true }, &notification)
@@ -378,6 +395,8 @@ pub struct NewSubscription {
     keys: Keys,
     #[serde(default)]
     voice: bool,
+    #[serde(default)]
+    app: bool,
 }
 
 #[derive(Deserialize)]
@@ -408,6 +427,7 @@ pub async fn subscribe(
         auth: input.keys.auth,
         contact: format!("https://{}", host.unwrap_or("localhost")),
         voice: input.voice,
+        app: input.app,
     };
     // An earlier login on this device may still have it, which would notify twice.
     auth::sessions(&app.db)
