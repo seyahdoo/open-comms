@@ -131,7 +131,9 @@ export function TextChannel({ channel }: { channel: Channel }) {
           onSend={(body, files) => store.post(channel.id, body, files)}
         />
       ) : (
-        <p class="read-only">You can read here, but not write.</p>
+        <p class="read-only">
+          {channel.archived ? 'This channel is archived. You can still read it.' : 'You can read here, but not write.'}
+        </p>
       )}
       <Typing channel={channel.id} />
     </>
@@ -287,15 +289,17 @@ function MessageRow({ message, children }: { message: Message; children?: Compon
                 <Icon name="reply" />
               </button>
             )}
-            <button
-              class="icon-button"
-              aria-label="Add reaction"
-              title="Add reaction"
-              aria-expanded={picking.value}
-              onClick={() => (picking.value = !picking.value)}
-            >
-              <Icon name="smile" />
-            </button>
+            {!channel.archived && (
+              <button
+                class="icon-button"
+                aria-label="Add reaction"
+                title="Add reaction"
+                aria-expanded={picking.value}
+                onClick={() => (picking.value = !picking.value)}
+              >
+                <Icon name="smile" />
+              </button>
+            )}
             <Menu label="More" icon="more">
               {message.author_id === mine && canWrite && (
                 <button onClick={() => (editing.value = !editing.value)}>
@@ -345,7 +349,7 @@ function MessageRow({ message, children }: { message: Message; children?: Compon
             </Menu>
           </div>
         </div>
-        {picking.value && <ReactionPicker channel={channel} onPick={react} />}
+        {picking.value && !channel.archived && <ReactionPicker channel={channel} onPick={react} />}
         {message.reactions.length > 0 && (
           <div class="reactions">
             {message.reactions.map((r) => (
@@ -353,6 +357,7 @@ function MessageRow({ message, children }: { message: Message; children?: Compon
                 key={r.emoji}
                 aria-label={`${reactionName(r.emoji)} ${r.user_ids.length}`}
                 aria-pressed={r.user_ids.includes(mine)}
+                disabled={channel.archived}
                 onClick={() => react(r.emoji)}
               >
                 <ReactionSign reaction={r.emoji} /> <span>{r.user_ids.length}</span>

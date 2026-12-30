@@ -36,6 +36,7 @@ use crate::{
     mention::{self, Mention},
     preview::{self, Preview},
     push::{KEEP_MESSAGE, Notification, shorten},
+    section,
     sfu::Command,
     status,
 };
@@ -86,6 +87,12 @@ pub struct ChannelDoc {
     /// Who has a direct conversation in their list while there are no messages in it.
     #[serde(default)]
     pub opened_by: Vec<ObjectId>,
+    /// The section of the guild that it is in.
+    #[serde(default)]
+    pub section_id: Option<ObjectId>,
+    /// Kept to read, but nothing can be added.
+    #[serde(default)]
+    pub archived: bool,
     /// The newest message, including replies.
     #[serde(default)]
     pub last_message: Option<ObjectId>,
@@ -253,6 +260,8 @@ pub struct Channel {
     members: Vec<Member>,
     topic: String,
     rules: Vec<ChannelRule>,
+    section_id: Option<String>,
+    archived: bool,
 }
 
 /// See `Rule`.
@@ -349,6 +358,8 @@ impl Channel {
                     admins: r.admins,
                 })
                 .collect(),
+            section_id: doc.section_id.map(|id| id.to_hex()),
+            archived: doc.archived,
         }
     }
 }
@@ -610,6 +621,8 @@ fn new_channel(guild_id: ObjectId, name: &str, kind: ChannelKind) -> ChannelDoc 
         topic: String::new(),
         rules: Vec::new(),
         opened_by: Vec::new(),
+        section_id: None,
+        archived: false,
         last_message: None,
         created_at: DateTime::now(),
     }
@@ -662,10 +675,24 @@ async fn check_allowed(
     let Some(guild) = channel.guild_id else {
         return Ok(());
     };
+    let adds = matches!(
+        what,
+        Permission::Write | Permission::Voice | Permission::Pin
+    );
+    if adds {
+        check_not_archived(channel)?;
+    }
     if guild::allows(&app.db, guild, &channel.rules, &[person], what).await? {
         return Ok(());
     }
     Err(what.refusal())
+}
+
+fn check_not_archived(channel: &ChannelDoc) -> Result<()> {
+    if channel.archived {
+        return Err(Error::Forbidden("This channel is archived"));
+    }
+    Ok(())
 }
 
 /// Finds a voice channel, provided the user can see it and may be in calls.
@@ -963,6 +990,7 @@ pub async fn create_channel(
 }
 
 /// Channels that not everyone sees may have the same name as others. An error would give away that they exist.
+/// Archived ones leave their name to others too.
 fn private_key(id: ObjectId) -> String {
     format!("private {}", id.to_hex())
 }
@@ -1000,6 +1028,8 @@ pub async fn managed_channel(app: &App, user: &User, id: &str) -> Result<Channel
 pub struct ChannelSettings {
     name: Option<String>,
     topic: Option<String>,
+    /// Empty for none.
+    section_id: Option<String>,
 }
 
 pub async fn update_channel(
@@ -1014,7 +1044,7 @@ pub async fn update_channel(
         let name = valid_name(name)?;
         change.insert("name", name);
         // Conversations and private channels may have the same name as others.
-        if channel.guild_id.is_some() && !channel.private {
+        if channel.guild_id.is_some() && !channel.private && !channel.archived {
             change.insert("name_key", name.to_lowercase());
         }
     }
@@ -1026,6 +1056,16 @@ pub async fn update_channel(
             ));
         }
         change.insert("topic", topic);
+    }
+    if let Some(section) = &input.section_id {
+        let Some(guild) = channel.guild_id else {
+            return Err(Error::Invalid("Conversations are not in sections"));
+        };
+        let section = match section.as_str() {
+            "" => None,
+            id => Some(section::find(&guild::sections(&app.db, guild).await?, id)?),
+        };
+        change.insert("section_id", section);
     }
     if change.is_empty() {
         return Err(Error::Invalid("There is nothing to change"));
@@ -1108,7 +1148,9 @@ pub async fn set_rules(
         set.insert("name_key", private_key(channel._id));
     } else {
         set.insert("members", Bson::Array(Vec::new()));
-        set.insert("name_key", channel.name.to_lowercase());
+        if !channel.archived {
+            set.insert("name_key", channel.name.to_lowercase());
+        }
     }
     set.insert("private", view.is_some());
     set.insert("view", to_bson(&view)?);
@@ -1171,6 +1213,71 @@ pub async fn forget_group(
     Ok(())
 }
 
+/// Leaves the channels of a section that is gone without one. The app already shows them so.
+pub async fn forget_section(
+    db: &Database,
+    guild: ObjectId,
+    section: ObjectId,
+) -> mongodb::error::Result<()> {
+    channels(db)
+        .update_many(
+            doc! { "guild_id": guild, "section_id": section },
+            doc! { "$unset": { "section_id": "" } },
+        )
+        .await?;
+    Ok(())
+}
+
+/// Puts a channel away: it can still be read, but nothing can be added. A call in it ends.
+pub async fn archive(
+    State(app): State<App>,
+    user: User,
+    Path(id): Path<String>,
+) -> Result<StatusCode> {
+    let channel = managed_channel(&app, &user, &id).await?;
+    if channel.guild_id.is_none() {
+        return Err(Error::Invalid("Conversations cannot be archived"));
+    }
+    check_not_last(&app.db, &channel).await?;
+    let set = doc! { "archived": true, "name_key": private_key(channel._id) };
+    set_archived(&app, &channel, set).await?;
+    app.sfu.send(Command::Close {
+        channel_id: channel._id.to_hex(),
+    });
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn unarchive(
+    State(app): State<App>,
+    user: User,
+    Path(id): Path<String>,
+) -> Result<StatusCode> {
+    let channel = managed_channel(&app, &user, &id).await?;
+    if channel.archived {
+        let key = if channel.private {
+            private_key(channel._id)
+        } else {
+            channel.name.to_lowercase()
+        };
+        set_archived(&app, &channel, doc! { "archived": false, "name_key": key }).await?;
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn set_archived(app: &App, channel: &ChannelDoc, set: Document) -> Result<()> {
+    // Not if someone just renamed it or chose who sees it, because the key depends on that.
+    let filter = doc! { "_id": channel._id, "name": &channel.name, "private": channel.private };
+    let changed = channels(&app.db)
+        .find_one_and_update(filter, doc! { "$set": set })
+        .return_document(ReturnDocument::After)
+        .await
+        .map_err(name_taken)?
+        .ok_or(Error::Conflict(
+            "Someone else just changed this channel. Try again",
+        ))?;
+    show_changed(app, &changed).await
+}
+
 /// Shows a change of the channel itself to everyone in it.
 pub async fn show_changed(app: &App, channel: &ChannelDoc) -> Result<()> {
     let message = ServerMsg::ChannelChanged {
@@ -1229,8 +1336,9 @@ pub async fn delete_channel(
 
 /// The app shows a guild through its channels, so there has to be one that everyone sees.
 async fn check_not_last(db: &Database, channel: &ChannelDoc) -> Result<()> {
-    let public = doc! { "guild_id": channel.guild_id, "private": { "$ne": true } };
-    if !channel.private && channels(db).count_documents(public).await? <= 1 {
+    let not = doc! { "$ne": true };
+    let public = doc! { "guild_id": channel.guild_id, "private": &not, "archived": &not };
+    if !channel.private && !channel.archived && channels(db).count_documents(public).await? <= 1 {
         return Err(Error::Invalid(
             "A guild needs at least one channel that everyone sees",
         ));
@@ -1954,6 +2062,7 @@ async fn change_reaction(
     }
     let id = parse_id(&id)?;
     let channel = channel_of(&app, &user, id).await?;
+    check_not_archived(&channel)?;
     // Reactions that are there can be joined and taken back in any case, also when the emoji is
     // from a guild that this person is not in, or gone.
     if custom {

@@ -90,6 +90,7 @@ export function allows(guild: Guild, member: string | undefined, what: Permissio
  */
 export function may(channel: Channel, what: Permission): boolean {
   if (channel.guild_id === null) return what !== 'delete_messages';
+  if (channel.archived && ['write', 'voice', 'pin', 'mention_everyone'].includes(what)) return false;
   const home = guilds.value.find((g) => g.id === channel.guild_id);
   if (!home) return false;
   const own = me.value?.id ?? '';
@@ -425,7 +426,9 @@ async function tellRead(id: string) {
 
 async function selectOneOf(list: Channel[], preferred: string | null) {
   const channel =
-    list.find((c) => c.id === preferred) ?? list.find((c) => c.kind === 'text') ?? list[0];
+    list.find((c) => c.id === preferred) ??
+    list.find((c) => c.kind === 'text' && !c.archived) ??
+    list[0];
   if (channel) await select(channel.id, true);
 }
 
@@ -856,7 +859,11 @@ function leaveForbiddenCall() {
   const channel = channels.value.find((c) => c.id === voice.channelId.value);
   if (!channel || may(channel, 'voice')) return;
   voice.leave();
-  notify(`You are no longer allowed to join calls in ${channel.name}`);
+  notify(
+    channel.archived
+      ? `The call ended because ${channel.name} was archived`
+      : `You are no longer allowed to join calls in ${channel.name}`,
+  );
 }
 
 /** Loads the current state, both at the start and after a lost connection. */

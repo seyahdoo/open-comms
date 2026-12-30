@@ -127,7 +127,7 @@ the guild above the channels to see its members or leave it, and to manage it.
 | Mention everyone or a group | unless turned off | yes | yes |
 | Invite people | if allowed | yes | yes |
 | Delete other people's messages | if allowed | yes | yes |
-| Add, change and delete channels | if allowed | yes | yes |
+| Add, change, archive and delete channels, and sort them into sections | if allowed | yes | yes |
 | Remove people | if allowed, but nobody who may do so too | only members | yes |
 | Add and delete emoji | if allowed | yes | yes |
 | Rename the guild, cancel open invites | if allowed | yes | yes |
@@ -143,6 +143,15 @@ The settings of a channel can choose who may write, pin, mention everyone and gr
 its calls: the same people as in the rest of the guild, everyone, or only some groups. For an announcements
 channel, let only some groups write, or nobody but the owner and admins by choosing no group. Only the
 owner and admins choose this.
+
+Channels can be sorted under sections, such as "Projects". Those who manage channels add, rename and move
+sections in the guild's window, and choose the section of a channel in its settings. Sections are the same for everyone;
+which ones are folded is up to each device. A folded one still shows channels with something new. Everyone in the guild
+can find out the names of sections, also of those where they see no channel.
+
+Archiving puts a channel away without deleting anything, in its settings. It moves to "Archived" at the
+bottom, where everyone who saw it can still read and search it, but not write, react, pin or join calls. Whoever
+manages channels can bring it back. Its name is free for a new channel in the meantime.
 
 Whoever creates a guild owns it. Removing someone also cancels the invites they made. Deleting a channel
 deletes its messages for good.
@@ -283,6 +292,7 @@ docker compose -p open-comms-test down -v
 | `server/src/mention.rs` | Finds who a message mentions |
 | `server/src/emoji.rs` | The emoji that guilds have added |
 | `server/src/preview.rs` | Previews of the pages that messages link to |
+| `server/src/section.rs` | Sections that channels are sorted under |
 | `server/src/files.rs` | Files in messages |
 | `server/src/search.rs` | Finds messages |
 | `server/src/profile.rs` | Profile pictures, and who is online |

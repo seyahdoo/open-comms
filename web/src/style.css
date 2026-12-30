@@ -557,6 +557,26 @@ dialog h2 {
   text-align: center;
 }
 
+.section-list {
+  display: grid;
+  gap: 4px;
+}
+
+.section-list li {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.section-list input {
+  flex: 1;
+  width: 0;
+}
+
+.section-list .up .icon {
+  rotate: -90deg;
+}
+
 .guild-settings {
   gap: 20px;
 }
@@ -733,6 +753,30 @@ dialog.wide {
   flex-wrap: wrap;
   gap: 6px;
   padding: 4px 0 8px;
+}
+
+.fold {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  min-height: 28px;
+  margin-left: -6px;
+  padding: 0;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+
+.fold .icon {
+  width: 16px;
+  height: 16px;
+  flex: none;
+}
+
+.fold[aria-expanded='true'] .icon {
+  rotate: 90deg;
 }
 
 .channel {

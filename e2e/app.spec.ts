@@ -1636,6 +1636,126 @@ test('people see pictures, who is there and who is writing', async ({ browser })
   expect([...ada.errors, ...bob.errors]).toEqual([]);
 });
 
+test('channels are sorted into sections and can be archived', async ({ browser }) => {
+  const { people, guild, name } = await newCrew(browser, 'ada', 'bob');
+  const [ada, bob] = people as [Person, Person];
+  const id = unique();
+  const owner = ada.context.request;
+  const create = async (name: string, kind: string) =>
+    (await (await owner.post('/api/channels', { data: { guild_id: guild, name, kind } })).json()).id;
+  const [plans, studio] = [await create('plans', 'text'), await create('studio', 'voice')];
+  const window = ada.page.getByRole('dialog', { name: 'Guild' });
+  const list = window.getByRole('list', { name: 'Channel sections' }).getByRole('textbox');
+  const names = () => list.evaluateAll((all) => all.map((i) => (i as HTMLInputElement).value));
+  await ada.page.getByRole('button', { name: `Guild: ${name}` }).click();
+  for (const section of ['Work', 'Fun']) {
+    await window.getByLabel('Name of the new section').fill(section);
+    await window.getByRole('button', { name: 'Add section' }).click();
+    await expect(window.getByLabel(`Name of ${section}`)).toBeVisible();
+  }
+  await window.getByLabel('Name of the new section').fill('work');
+  await window.getByRole('button', { name: 'Add section' }).click();
+  await expect(window.getByRole('alert')).toHaveText('There is already a section with that name');
+  await window.getByRole('button', { name: 'Move Fun up' }).click();
+  await expect.poll(names).toEqual(['Fun', 'Work']);
+  await window.getByLabel('Name of Work').fill('Projects');
+  await window.getByLabel('Name of Work').press('Enter');
+  await expect(window.getByLabel('Name of Projects')).toBeVisible();
+  if (process.env.SHOTS) await ada.page.screenshot({ path: `${process.env.SHOTS}/sections-guild.png` });
+  await window.getByRole('button', { name: 'Close' }).click();
+
+  // A channel is put into one in its settings, for everyone.
+  const settings = ada.page.getByRole('dialog', { name: 'Channel settings' });
+  const change = async (channel: string, action: () => Promise<void>) => {
+    await ada.page.getByRole('navigation', { name: 'Channels' }).getByRole('button', { name: channel }).click();
+    await ada.page.getByRole('button', { name: 'Channel settings' }).click();
+    await action();
+    await expect(settings).toBeHidden();
+  };
+  for (const channel of ['plans', 'studio']) {
+    await change(channel, async () => {
+      await settings.getByLabel('Section').selectOption('Projects');
+      await settings.getByRole('button', { name: 'Save' }).click();
+    });
+  }
+  const section = bob.page.getByRole('region', { name: 'Projects' });
+  const channels = section.locator('.channel .name');
+  await expect(channels).toHaveText(['plans', 'studio']);
+  await expect(bob.page.getByRole('region', { name: 'Fun' })).toHaveCount(0);
+
+  // Folded, it only shows what is new, also after opening the app again.
+  await section.getByRole('button', { name: 'Projects' }).click();
+  await expect(channels).toHaveCount(0);
+  await ada.page.getByRole('button', { name: 'plans' }).click();
+  await say(ada.page, `kept ${id}`);
+  await expect(channels).toHaveText(['plans']);
+  await bob.page.reload();
+  await expect(channels).toHaveText(['plans']);
+  if (process.env.SHOTS) await bob.page.screenshot({ path: `${process.env.SHOTS}/sections.png` });
+  await section.getByRole('button', { name: 'plans' }).click();
+  await section.getByRole('button', { name: 'Projects' }).click();
+  await expect(channels).toHaveText(['plans', 'studio']);
+
+  // Archiving ends the call and leaves only reading.
+  await section.getByRole('button', { name: 'studio' }).click();
+  await bob.page.getByRole('button', { name: /^Join/ }).click();
+  await expect(bob.page.getByRole('button', { name: 'Leave' }).first()).toBeVisible();
+  const archive = () => settings.getByRole('button', { name: 'Archive', exact: true }).click();
+  await change('studio', archive);
+  await expect(bob.page.getByText('This channel is archived.')).toBeVisible();
+  await expect(bob.page.getByText('The call ended because studio was archived')).toBeVisible();
+  await expect(bob.page.getByRole('button', { name: 'Leave' })).toHaveCount(0);
+  await section.getByRole('button', { name: 'plans' }).click();
+  await change('plans', archive);
+  await expect(section).toHaveCount(0);
+  await expect(bob.page.getByText('This channel is archived. You can still read it.')).toBeVisible();
+  await expect(message(bob.page, `kept ${id}`)).toBeVisible();
+  await expect(bob.page.getByRole('button', { name: 'Add reaction' })).toHaveCount(0);
+  const put = bob.page.getByRole('region', { name: 'Archived' });
+  await expect(put.locator('.channel .name')).toHaveText(['plans']); // Because it is open.
+  await put.getByRole('button', { name: 'Archived' }).click();
+  await expect(put.locator('.channel .name')).toHaveText(['plans', 'studio']);
+  if (process.env.SHOTS) await bob.page.screenshot({ path: `${process.env.SHOTS}/archived.png` });
+
+  // The server refuses it too, even for the owner.
+  const { messages: [kept] } = await (await owner.get(`/api/channels/${plans}/messages`)).json();
+  const of = `/api/messages/${kept.id}`;
+  expect((await owner.post(`/api/channels/${plans}/messages`, { data: { body: 'x' } })).status()).toBe(403);
+  expect((await owner.post(`/api/channels/${plans}/files?name=x`, { data: 'x' })).status()).toBe(403);
+  expect((await owner.patch(of, { data: { body: 'x' } })).status()).toBe(403);
+  expect((await owner.put(`${of}/pin`)).status()).toBe(403);
+  expect((await owner.put(`${of}/reactions/${encodeURIComponent('👍')}`)).status()).toBe(403);
+  // Only those who manage channels do any of this, and one open channel for everyone stays.
+  const other = bob.context.request;
+  expect((await other.delete(`/api/channels/${plans}/archive`)).status()).toBe(403);
+  expect((await other.post(`/api/guilds/${guild}/sections`, { data: { name: 'Mine' } })).status()).toBe(403);
+  const all = await (await owner.get('/api/channels')).json();
+  const general = all.find((c: any) => c.guild_id === guild && c.name === 'general').id;
+  const lounge = all.find((c: any) => c.guild_id === guild && c.name === 'Lounge').id;
+  expect((await owner.put(`/api/channels/${lounge}/archive`)).status()).toBe(204);
+  expect((await owner.put(`/api/channels/${general}/archive`)).status()).toBe(400);
+  expect((await owner.delete(`/api/channels/${general}`)).status()).toBe(400);
+
+  // The name is free in the meantime, and then it cannot come back under the same one.
+  const second = await create('plans', 'text');
+  expect((await owner.delete(`/api/channels/${plans}/archive`)).status()).toBe(409);
+  expect((await owner.delete(`/api/channels/${second}`)).status()).toBe(204);
+  await ada.page.getByRole('region', { name: 'Archived' }).getByRole('button', { name: 'Archived' }).click();
+  await change('plans', () => settings.getByRole('button', { name: 'Unarchive' }).click());
+  await expect(channels).toHaveText(['plans']);
+  await say(bob.page, `back ${id}`);
+  await expect(message(ada.page, `back ${id}`)).toBeVisible();
+
+  // Without its section, a channel is where it was at first.
+  await ada.page.getByRole('button', { name: `Guild: ${name}` }).click();
+  await window.getByRole('button', { name: 'Delete Projects' }).click();
+  await expect(section).toHaveCount(0);
+  await expect(bob.page.getByRole('button', { name: 'plans' })).toBeVisible();
+  expect((await owner.patch(`/api/channels/${studio}`, { data: { section_id: guild } })).status()).toBe(404);
+  // The browser reports the name that was taken.
+  expect([...ada.errors, ...bob.errors].filter((e) => !e.includes('409'))).toEqual([]);
+});
+
 test('voice and video clips can be recorded and played', async ({ browser }) => {
   const { people } = await newCrew(browser, 'ada', 'bob');
   const [ada, bob] = people as [Person, Person];

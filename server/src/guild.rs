@@ -28,6 +28,7 @@ use crate::{
     events::{Event, ServerMsg, To},
     mention::{EVERYONE, Mention},
     profile,
+    section::{Section, SectionJson},
     sfu::Command,
 };
 
@@ -162,6 +163,9 @@ struct GuildDoc {
     groups: Vec<GroupDoc>,
     #[serde(default)]
     emoji: Vec<Emoji>,
+    /// From top to bottom.
+    #[serde(default)]
+    sections: Vec<Section>,
     created_at: DateTime,
     /// The guild that holds everything from before there were guilds. Invites made on the
     /// command line lead to it.
@@ -267,6 +271,7 @@ pub struct Guild {
     everyone: Permissions,
     groups: Vec<Group>,
     emoji: Vec<EmojiJson>,
+    sections: Vec<SectionJson>,
 }
 
 #[derive(Clone, Serialize)]
@@ -322,6 +327,7 @@ impl From<GuildDoc> for Guild {
             admin_ids: g.admins.iter().map(|id| id.to_hex()).collect(),
             groups: g.groups.into_iter().map(Group::from).collect(),
             emoji: g.emoji.iter().map(EmojiJson::from).collect(),
+            sections: g.sections.iter().map(SectionJson::from).collect(),
         }
     }
 }
@@ -402,6 +408,7 @@ fn new_guild(name: &str, created_by: Option<ObjectId>) -> GuildDoc {
         everyone: Some(Permission::usual()),
         groups: Vec::new(),
         emoji: Vec::new(),
+        sections: Vec::new(),
         created_at: DateTime::now(),
         original: false,
     }
@@ -453,6 +460,30 @@ async fn open_to(app: &App, user: &User, id: &str, what: Permission) -> Result<G
 pub async fn open_for_channels(app: &App, user: &User, id: &str) -> Result<ObjectId> {
     let guild = open_to(app, user, id, Permission::ManageChannels).await?;
     Ok(guild._id)
+}
+
+pub async fn sections(db: &Database, id: ObjectId) -> Result<Vec<Section>> {
+    Ok(find(db, id).await?.sections)
+}
+
+/// Changes the list of sections as a whole, unless someone else does at the same moment.
+pub async fn change_sections<T>(
+    app: &App,
+    id: ObjectId,
+    action: impl FnOnce(&mut Vec<Section>) -> Result<T>,
+) -> Result<T> {
+    let before = sections(&app.db, id).await?;
+    let mut after = before.clone();
+    let result = action(&mut after)?;
+    let filter = if before.is_empty() {
+        doc! { "_id": id, "sections.0": { "$exists": false } }
+    } else {
+        doc! { "_id": id, "sections": to_bson(&before)? }
+    };
+    let update = doc! { "$set": { "sections": to_bson(&after)? } };
+    let busy = Error::Conflict("Someone else just changed the sections. Try again");
+    change(app, filter, update).await?.ok_or(busy)?;
+    Ok(result)
 }
 
 /// The id of a guild, provided the user may change its emoji.

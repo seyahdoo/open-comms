@@ -10,6 +10,7 @@ import { Icon } from './icons';
 import { LaterButton } from './later';
 import { PingCount } from './mention';
 import { Avatar, hueOf } from './profile';
+import { Sections } from './sections';
 import { StatusSigns } from './status';
 import * as store from './store';
 
@@ -334,6 +335,7 @@ export function GuildHeader({ guild }: { guild: Guild }) {
               })}
             </ul>
           </section>
+          <Sections guild={guild} run={run} />
           <GuildEmoji guild={guild} run={run} />
           {managing && <Groups guild={guild} members={members.value} run={run} />}
           {error.value && (

@@ -15,6 +15,14 @@ export interface Guild {
   everyone: Permission[];
   groups: Group[];
   emoji: CustomEmoji[];
+  /** From top to bottom. */
+  sections: Section[];
+}
+
+/** A heading that channels are sorted under. */
+export interface Section {
+  id: string;
+  name: string;
 }
 
 /** An emoji that someone added to a guild. */
@@ -63,6 +71,10 @@ export interface Channel {
   topic: string;
   /** Where the channel differs from its guild. At most one for each permission. */
   rules: Rule[];
+  /** May be of a section that is gone. */
+  section_id: string | null;
+  /** Whether it can only be read. */
+  archived: boolean;
 }
 
 /**
@@ -392,6 +404,11 @@ export const api = {
     call<CustomEmoji>('POST', `/guilds/${guild}/emoji?${new URLSearchParams({ name })}`, picture),
   removeEmoji: (guild: string, emoji: string) =>
     call<void>('DELETE', `/guilds/${guild}/emoji/${emoji}`),
+  addSection: (guild: string, name: string) => call<void>('POST', `/guilds/${guild}/sections`, { name }),
+  updateSection: (guild: string, section: string, change: { name?: string; place?: number }) =>
+    call<void>('PATCH', `/guilds/${guild}/sections/${section}`, change),
+  removeSection: (guild: string, section: string) =>
+    call<void>('DELETE', `/guilds/${guild}/sections/${section}`),
   leaveGuild: (guild: string) => call<void>('DELETE', `/guilds/${guild}/members/me`),
   guildMembers: (guild: string) => call<User[]>('GET', `/guilds/${guild}/members`),
   /** Everyone who can see a channel. */
@@ -423,8 +440,11 @@ export const api = {
     call<void>('PUT', `/channels/${channel}/notifications`, { level }),
   createChannel: (guild: string, name: string, kind: 'text' | 'voice') =>
     call<Channel>('POST', '/channels', { guild_id: guild, name, kind }),
-  updateChannel: (channel: string, change: { name?: string; topic?: string }) =>
+  /** An empty section is none. */
+  updateChannel: (channel: string, change: { name?: string; topic?: string; section_id?: string }) =>
     call<void>('PATCH', `/channels/${channel}`, change),
+  setArchived: (channel: string, on: boolean) =>
+    call<void>(on ? 'PUT' : 'DELETE', `/channels/${channel}/archive`),
   setRules: (channel: string, rules: Rule[]) =>
     call<void>('PUT', `/channels/${channel}/rules`, rules),
   deleteChannel: (channel: string) => call<void>('DELETE', `/channels/${channel}`),

@@ -13,6 +13,7 @@ mod preview;
 mod profile;
 mod push;
 mod search;
+mod section;
 mod sfu;
 mod status;
 mod ws;
@@ -155,6 +156,11 @@ async fn main() -> anyhow::Result<()> {
         )
         .route("/guilds/{id}/emoji/{emoji}", delete(emoji::remove))
         .route("/emoji/{id}", get(emoji::picture))
+        .route("/guilds/{id}/sections", post(section::add))
+        .route(
+            "/guilds/{id}/sections/{section}",
+            patch(section::update).delete(section::remove),
+        )
         .route(
             "/guilds/{id}/invites",
             get(guild::count_invites)
@@ -168,6 +174,10 @@ async fn main() -> anyhow::Result<()> {
         .route(
             "/channels/{id}",
             patch(chat::update_channel).delete(chat::delete_channel),
+        )
+        .route(
+            "/channels/{id}/archive",
+            put(chat::archive).delete(chat::unarchive),
         )
         .route("/channels/{id}/read", put(chat::mark_read))
         .route("/channels/{id}/notifications", put(chat::set_level))

@@ -1,7 +1,7 @@
 import { useSignal } from '@preact/signals';
 import { Fragment } from 'preact';
 import { useEffect, useRef } from 'preact/hooks';
-import { api, type Participant } from './api';
+import { api } from './api';
 import { ChannelIcon, ChannelSettings, PinnedMessages, Topic } from './channel';
 import * as device from './device';
 import { Conversations, NewChat, NoConversation } from './direct';
@@ -9,10 +9,11 @@ import { ForwardDialog } from './forward';
 import { codeIn, GuildHeader, GuildRail, Invite, invitedWith, NoGuild } from './guilds';
 import { Icon } from './icons';
 import { TimeDialog } from './later';
-import { NotificationChoice, PingCount } from './mention';
+import { NotificationChoice } from './mention';
 import { Avatar, PictureChoice } from './profile';
 import { SearchButton } from './search';
 import { connected } from './socket';
+import { GuildChannels } from './sections';
 import * as sound from './sound';
 import { QuietChoice, StatusChoice, StatusSigns } from './status';
 import * as store from './store';
@@ -192,12 +193,7 @@ function Sidebar() {
         </div>
         <div class="channels">
           {direct && <Conversations />}
-          {guild && (
-            <Fragment key={guild.id}>
-              <ChannelList guild={guild.id} kind="text" title="Text" />
-              <ChannelList guild={guild.id} kind="voice" title="Voice" />
-            </Fragment>
-          )}
+          {guild && <GuildChannels key={guild.id} guild={guild} />}
         </div>
         <VoiceBar />
         <div class="account">
@@ -367,89 +363,6 @@ function Account() {
         </div>
       </dialog>
     </>
-  );
-}
-
-function ChannelList(props: { guild: string; kind: 'text' | 'voice'; title: string }) {
-  const { guild, kind, title } = props;
-  const adding = useSignal(false);
-  const home = store.guild.value;
-  const manages = !!home && store.allows(home, store.me.value?.id, 'manage_channels');
-
-  async function add(e: SubmitEvent) {
-    e.preventDefault();
-    const data = new FormData(e.currentTarget as HTMLFormElement);
-    if (await store.createChannel(guild, String(data.get('name')), kind)) {
-      adding.value = false;
-    }
-  }
-
-  return (
-    <section>
-      <h2>
-        {title}
-        {manages && (
-          <button
-            class="icon-button"
-            aria-label={`Add ${kind} channel`}
-            aria-expanded={adding.value}
-            onClick={() => (adding.value = !adding.value)}
-          >
-            <Icon name="plus" />
-          </button>
-        )}
-      </h2>
-      {manages && adding.value && (
-        <form class="add-channel" onSubmit={add}>
-          <input
-            name="name"
-            aria-label="Channel name"
-            placeholder="Channel name"
-            maxLength={40}
-            required
-            ref={(el) => el?.focus()}
-            onKeyDown={(e) => e.key === 'Escape' && (adding.value = false)}
-          />
-          <button class="primary">Add</button>
-        </form>
-      )}
-      <ul>
-        {store.channels.value
-          .filter((c) => c.guild_id === guild && c.kind === kind)
-          .map((c) => (
-            <li key={c.id}>
-              <button
-                class={`channel ${store.stateOf(c)}`}
-                aria-current={c.id === store.selectedId.value ? 'page' : undefined}
-                onClick={() => store.select(c.id)}
-              >
-                <ChannelIcon channel={c} />
-                <span class="name">{c.name}</span>
-                {c.private && kind === 'voice' && <Icon name="lock" />}
-                <PingCount count={store.pings.value.get(c.id) ?? 0} />
-              </button>
-              {kind === 'voice' && <Occupants people={store.rooms.value.get(c.id) ?? []} />}
-            </li>
-          ))}
-      </ul>
-    </section>
-  );
-}
-
-function Occupants({ people }: { people: Participant[] }) {
-  if (!people.length) return null;
-  return (
-    <ul class="occupants">
-      {people.map((p) => (
-        <li key={p.session}>
-          <Avatar name={p.name} speaking={store.speaking.value.has(p.session)} />
-          <span class="name">{p.name}</span>
-          {p.camera && <Icon name="camera" />}
-          {p.sharing && <Icon name="screen" />}
-          {p.muted && <Icon name="micOff" />}
-        </li>
-      ))}
-    </ul>
   );
 }
 
