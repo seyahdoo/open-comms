@@ -884,15 +884,15 @@ test('the owner and admins manage a guild, others cannot', async ({ browser }) =
   ]) {
     expect((await attempt).status()).toBe(403);
   }
-  const add = bob.page.getByRole('button', { name: 'Add text channel' });
+  const add = bob.page.getByRole('button', { name: 'Add channel' });
   const invite = bob.page.getByRole('button', { name: 'Invite', exact: true });
-  await expect(add).toHaveCount(0);
   await expect(invite).toHaveCount(0);
   await expect(bob.page.getByRole('button', { name: 'Channel settings' })).toHaveCount(0);
   await bob.page.getByRole('button', { name: `Guild: ${name}` }).click();
   const bobs = bob.page.getByRole('dialog', { name: 'Guild' });
   await expect(bobs.locator('.members > li')).toHaveCount(3);
   await expect(bobs.getByRole('button', { name: /Manage|Rename/ })).toHaveCount(0);
+  await expect(add).toHaveCount(0);
   await bobs.getByRole('button', { name: 'Close' }).click();
 
   // What the owner allows shows up right away.
@@ -909,8 +909,10 @@ test('the owner and admins manage a guild, others cannot', async ({ browser }) =
   if (process.env.SHOTS) await ada.page.screenshot({ path: `${process.env.SHOTS}/roles.png` });
   await settings.getByRole('button', { name: 'Make admin' }).click();
   await expect(settings.locator('.members > li').filter({ hasText: bob.name })).toContainText('Admin');
-  await expect(add).toBeVisible();
   await expect(invite).toBeVisible();
+  await bob.page.getByRole('button', { name: `Guild: ${name}` }).click();
+  await expect(add).toBeVisible();
+  await bobs.getByRole('button', { name: 'Close' }).click();
 
   // Admins manage channels, but not the owner or roles.
   expect((await kick(bob, ada)).status()).toBe(403);
@@ -1294,17 +1296,22 @@ test('groups give their members more, and everyone can be given less', async ({ 
   await settings.getByLabel('Add, change and delete channels').check();
   await settings.getByLabel('Delete other people’s messages').check();
   await settings.getByLabel('Remove members').check();
-  const add = bob.page.getByRole('button', { name: 'Add text channel' });
+  const add = bob.page.getByRole('button', { name: 'Add channel' });
+  await bob.page.getByRole('button', { name: /^Guild: / }).click();
+  await expect(bob.page.locator('.members > li')).toHaveCount(3);
   await expect(add).toHaveCount(0);
   await settings.getByRole('group', { name: 'Members of Helpers' }).getByLabel(bob.name).check();
   await expect(add).toBeVisible();
   await expect(settings.locator('.members > li').filter({ hasText: bob.name })).toContainText('Helpers');
   if (process.env.SHOTS) await ada.page.screenshot({ path: `${process.env.SHOTS}/groups.png` });
-  await expect(cem.page.getByRole('button', { name: 'Add text channel' })).toHaveCount(0);
+  await cem.page.getByRole('button', { name: /^Guild: / }).click();
+  await expect(cem.page.locator('.members > li')).toHaveCount(3);
+  await expect(cem.page.getByRole('button', { name: 'Add channel' })).toHaveCount(0);
+  await cem.page.getByRole('dialog', { name: 'Guild' }).getByRole('button', { name: 'Close' }).click();
 
-  await add.click();
   await bob.page.getByRole('textbox', { name: 'Channel name' }).fill(`desk-${id}`);
-  await bob.page.getByRole('button', { name: 'Add', exact: true }).click();
+  await add.click();
+  await expect(bob.page.getByRole('dialog', { name: 'Guild' })).toBeHidden();
   await expect(bob.page.getByRole('heading', { name: `desk-${id}` })).toBeVisible();
   const post = (who: Person, body: string, files?: string[]) =>
     who.context.request.post(`/api/channels/${text}/messages`, { data: { body, files } });
@@ -2061,11 +2068,24 @@ test('channels are sorted into sections and can be archived', async ({ browser }
   await say(bob.page, `back ${id}`);
   await expect(message(ada.page, `back ${id}`)).toBeVisible();
 
+  // New channels can go right into a section. Those without one are on top, text before voice.
+  await ada.page.getByRole('button', { name: `Guild: ${name}` }).click();
+  await window.getByLabel('Channel name').fill('Radio');
+  await window.getByLabel('Kind of channel').selectOption('Voice');
+  await window.getByLabel('Section of the new channel').selectOption('Projects');
+  await window.getByRole('button', { name: 'Add channel' }).click();
+  await expect(window).toBeHidden();
+  await expect(ada.page.getByRole('heading', { name: 'Radio' })).toBeVisible();
+  await expect(channels).toHaveText(['plans', 'Radio']);
+  if (process.env.SHOTS) await ada.page.screenshot({ path: `${process.env.SHOTS}/channels.png` });
+  const lost = { guild_id: guild, name: 'x', kind: 'text', section_id: guild };
+  expect((await owner.post('/api/channels', { data: lost })).status()).toBe(404);
+
   // Without its section, a channel is where it was at first.
   await ada.page.getByRole('button', { name: `Guild: ${name}` }).click();
   await window.getByRole('button', { name: 'Delete Projects' }).click();
   await expect(section).toHaveCount(0);
-  await expect(bob.page.getByRole('button', { name: 'plans' })).toBeVisible();
+  await expect(bob.page.locator('.channels > ul:first-child > li > .channel .name')).toHaveText(['general', 'plans', 'Radio']);
   expect((await owner.patch(`/api/channels/${studio}`, { data: { section_id: guild } })).status()).toBe(404);
   // The browser reports the name that was taken.
   expect([...ada.errors, ...bob.errors].filter((e) => !e.includes('409'))).toEqual([]);
@@ -2559,9 +2579,9 @@ test('older messages load on demand, and unread channels are marked', async ({ b
   const [ada, bob] = await Promise.all([newUser(browser, 'ada'), newUser(browser, 'bob')]);
   const name = `history-${unique()}`;
   await makeAdmin(ada);
-  await ada.page.getByRole('button', { name: 'Add text channel' }).click();
+  await ada.page.getByRole('button', { name: /^Guild: / }).click();
   await ada.page.getByRole('textbox', { name: 'Channel name' }).fill(name);
-  await ada.page.getByRole('button', { name: 'Add', exact: true }).click();
+  await ada.page.getByRole('button', { name: 'Add channel' }).click();
   await expect(ada.page.getByRole('heading', { name })).toBeVisible();
 
   const channels = await (await ada.context.request.get('/api/channels')).json();

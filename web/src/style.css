@@ -827,24 +827,24 @@ dialog.wide {
   font-weight: 600;
 }
 
-.add-channel .choice {
-  display: flex;
-  align-items: center;
+.new-channel {
+  margin-bottom: 12px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
   gap: 8px;
-  width: 100%;
-  padding: 2px 4px;
 }
 
-.add-channel input[name='name'] {
-  flex: 1;
-  width: 0;
+.new-channel button {
+  grid-column: 1 / -1;
 }
 
-.add-channel {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  padding: 4px 0 8px;
+.new-channel select[name='section'] {
+  grid-column: 1 / -1;
+}
+
+/* Channels without a section have no heading above them. */
+.channels > ul:first-child {
+  padding-top: 8px;
 }
 
 .fold {

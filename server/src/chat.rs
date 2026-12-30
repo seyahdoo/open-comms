@@ -957,6 +957,9 @@ pub struct NewChannel {
     guild_id: String,
     name: String,
     kind: ChannelKind,
+    /// Empty for none.
+    #[serde(default)]
+    section_id: String,
     /// Asked for by apps from when there were private channels, which are still open somewhere.
     #[serde(default)]
     private: bool,
@@ -977,7 +980,8 @@ pub async fn create_channel(
             "Reload the app. Who sees a channel is now chosen in its settings",
         ));
     }
-    let channel = new_channel(guild_id, valid_name(&input.name)?, input.kind);
+    let mut channel = new_channel(guild_id, valid_name(&input.name)?, input.kind);
+    channel.section_id = section_in(&app, guild_id, &input.section_id).await?;
     let added = channels(&app.db).insert_one(&channel).await;
     added.map_err(name_taken)?;
     let to = channel.audience();
@@ -1024,6 +1028,17 @@ pub async fn managed_channel(app: &App, user: &User, id: &str) -> Result<Channel
     Ok(channel)
 }
 
+/// The section with this id in a guild. Empty stands for none.
+async fn section_in(app: &App, guild: ObjectId, id: &str) -> Result<Option<ObjectId>> {
+    if id.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(section::find(
+        &guild::sections(&app.db, guild).await?,
+        id,
+    )?))
+}
+
 #[derive(Deserialize)]
 pub struct ChannelSettings {
     name: Option<String>,
@@ -1061,11 +1076,7 @@ pub async fn update_channel(
         let Some(guild) = channel.guild_id else {
             return Err(Error::Invalid("Conversations are not in sections"));
         };
-        let section = match section.as_str() {
-            "" => None,
-            id => Some(section::find(&guild::sections(&app.db, guild).await?, id)?),
-        };
-        change.insert("section_id", section);
+        change.insert("section_id", section_in(&app, guild, section).await?);
     }
     if change.is_empty() {
         return Err(Error::Invalid("There is nothing to change"));
