@@ -9,10 +9,12 @@ interface State {
   maximized?: boolean;
   /** Whether it was already said that closing the window does not end the app. */
   toldAboutTray?: boolean;
-  /** Whether the app was already set to start with Windows, which people can turn off again. */
+  /** Whether the app was already set to start with the computer, which people can turn off again. */
   startsWithWindows?: boolean;
   /** Whether sharing a screen includes the sound, as chosen the last time. */
   shareSound?: boolean;
+  /** Whether macOS already asked if the app may record the screen. */
+  askedForScreen?: boolean;
   /** An update was installed in the background, and should not open the window. */
   stayHidden?: boolean;
 }

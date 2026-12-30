@@ -1,4 +1,5 @@
-// Installs newer versions of the app itself, which GitHub builds. See .github/workflows/windows.yml.
+// Installs newer versions of the app itself, which GitHub builds. See windows.yml and mac.yml in
+// .github/workflows.
 
 import { app } from 'electron';
 import updater from 'electron-updater';
@@ -12,6 +13,8 @@ export const ready = () => downloaded;
 
 export function prepare(onReady: () => void) {
   if (!app.isPackaged) return;
+  // Parts of a version cannot be loaded, because the newest one is always at the same address.
+  autoUpdater.disableDifferentialDownload = true;
   autoUpdater.on('update-downloaded', () => {
     downloaded = true;
     onReady();

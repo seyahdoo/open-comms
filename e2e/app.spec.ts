@@ -4314,7 +4314,7 @@ test('calling someone rings until they answer or decline', async ({ browser }) =
   expect([...ada.errors, ...bob.errors]).toEqual([]);
 });
 
-test('the app for Windows gets notifications from the page', async ({ browser }) => {
+test('the app for Windows and Macs gets notifications from the page', async ({ browser }) => {
   const ada = await newUser(browser, 'ada');
   const context = await browser.newContext();
   contexts.push(context);

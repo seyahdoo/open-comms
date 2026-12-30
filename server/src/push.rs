@@ -65,7 +65,7 @@ const PUBLIC_KEY_LEN: usize = 65;
 /// What the browser hands out when notifications are turned on.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Subscription {
-    /// Empty for our own app for Windows. It is always running and has no push service, so it gets
+    /// Empty for our own app for Windows and Macs. It is always running and has no push service, so it gets
     /// them over its WebSocket.
     endpoint: String,
     p256dh: String,
@@ -429,7 +429,7 @@ pub async fn public_key(State(app): State<App>, _: User) -> Json<PublicKey> {
 
 #[derive(Deserialize)]
 pub struct NewSubscription {
-    /// Left out by our own app for Windows, see `Subscription`.
+    /// Left out by our own app for Windows and Macs, see `Subscription`.
     endpoint: Option<String>,
     keys: Option<Keys>,
     #[serde(default)]

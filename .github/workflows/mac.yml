@@ -1,0 +1,129 @@
+# Builds the app for Macs, tries the installed app and an update of it, and publishes what is on `main`.
+name: Mac app
+
+on:
+  pull_request:
+    paths: &paths
+      - apps/desktop/**
+      - e2e/apps/desktop*.mjs
+      - e2e/apps/friend.mjs
+      - web/src/native.ts
+      - .github/workflows/mac.yml
+  push:
+    branches: [main]
+    paths: *paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# So that an older version is never published after a newer one.
+concurrency:
+  group: mac-${{ github.event_name == 'pull_request' && github.run_id || github.ref }}
+
+jobs:
+  mac:
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+      - uses: actions/cache/restore@v4
+        id: cache
+        with:
+          path: &cached |
+            ~/.cargo/registry
+            target
+          key: &key mac-${{ hashFiles('Cargo.lock') }}
+      - name: Build the app
+        working-directory: apps/desktop
+        env:
+          # It would not sign pull requests, to protect a certificate. There is none.
+          CSC_FOR_PULL_REQUEST: true
+        run: |
+          npm ci --no-audit --no-fund
+          # The app is for both kinds of processors, but npm only installs what this one needs.
+          koffi=$(node -p "require('./package-lock.json').packages['node_modules/koffi'].version")
+          npm install --no-save --no-audit --no-fund --force "@koromix/koffi-darwin-x64@$koffi"
+          npm run dist -- --mac -c.extraMetadata.version=1.0.${{ github.run_number }}
+          npm run dist -- --mac zip --universal -c.extraMetadata.version=1.1.0 -c.directories.output=out-newer
+      # Before trying it, so that it can also be looked at when that fails.
+      - uses: actions/upload-artifact@v5
+        with:
+          name: open-comms-mac
+          path: |
+            apps/desktop/out/open-comms.dmg
+            apps/desktop/out/open-comms.zip
+            apps/desktop/out/latest-mac.yml
+      - name: Install it
+        run: |
+          hdiutil attach apps/desktop/out/open-comms.dmg -mountpoint /tmp/open-comms
+          cp -R '/tmp/open-comms/Open Comms.app' /Applications/
+          hdiutil detach /tmp/open-comms
+          echo 'APP=/Applications/Open Comms.app/Contents/MacOS/Open Comms' >> "$GITHUB_ENV"
+          codesign --display --requirements - '/Applications/Open Comms.app'
+          lipo -archs '/Applications/Open Comms.app/Contents/MacOS/Open Comms'
+          find '/Applications/Open Comms.app' -name '*.node' -exec file {} +
+          du -sh '/Applications/Open Comms.app' apps/desktop/out/open-comms.*
+      - name: Start a server
+        run: |
+          (cd web && npm ci --no-audit --no-fund && npm run build)
+          cargo build --locked
+          brew tap mongodb/brew
+          brew trust mongodb/brew
+          brew install mongodb-community
+          mkdir /tmp/db
+          "$(brew --prefix mongodb-community)/bin/mongod" --dbpath /tmp/db > /tmp/mongo.log 2>&1 &
+          ./target/debug/open-comms > server.log 2>&1 &
+          curl --silent --show-error --fail --retry 20 --retry-connrefused --retry-delay 1 http://localhost:8080/api/health
+          echo "INVITE=$(./target/debug/open-comms invite | grep -oE '[0-9a-f]{32}')" >> "$GITHUB_ENV"
+      # Not only when all of this passes, because it takes long.
+      - if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: *cached
+          key: *key
+      - name: Try it
+        working-directory: e2e
+        env:
+          BROWSER_CHANNEL: chrome
+        run: |
+          npm ci --no-audit --no-fund
+          node apps/desktop.mjs
+      - name: Try an update
+        if: success() || failure()
+        working-directory: e2e
+        run: node apps/desktop-update.mjs
+      - if: failure()
+        run: tail -40 server.log
+      - if: always()
+        uses: actions/upload-artifact@v5
+        with:
+          name: mac-pictures
+          path: e2e/results
+          if-no-files-found: ignore
+
+  publish:
+    if: github.ref == 'refs/heads/main'
+    needs: mac
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v5
+        with:
+          name: open-comms-mac
+      # Always the same address, which leads to the newest version. Installed apps look into
+      # `latest-mac.yml`, so it comes last.
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TITLE: Apps
+          NOTES: The newest apps. Open the .apk on an Android phone, the .exe on a computer with Windows, or the .dmg on a Mac.
+        run: |
+          gh release view apps > /dev/null 2>&1 || gh release create apps --title "$TITLE" --notes "$NOTES"
+          gh release edit apps --title "$TITLE" --notes "$NOTES"
+          gh release upload apps open-comms.dmg open-comms.zip --clobber
+          gh release upload apps latest-mac.yml --clobber

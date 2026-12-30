@@ -2,8 +2,10 @@
 
 import { BrowserWindow, desktopCapturer, type DesktopCapturerSource, type Session } from 'electron';
 import { join } from 'node:path';
+import { mayRecordScreen } from './permissions.js';
 import { isServer } from './server.js';
 import { remember, state } from './state.js';
+import { MAC } from './system.js';
 
 /** What picker-page.cts shows. */
 export interface Choices {
@@ -23,6 +25,7 @@ export function preparePicker(session: Session, window: () => BrowserWindow | un
     if (open || !parent || !isServer(request.securityOrigin)) return answer(null as never);
     open = true;
     try {
+      if (!(await mayRecordScreen())) return answer(null as never);
       const sources = await desktopCapturer.getSources({
         types: ['screen', 'window'],
         thumbnailSize: { width: 320, height: 180 },
@@ -54,7 +57,7 @@ function choose(parent: BrowserWindow, sources: DesktopCapturerSource[]): Promis
     title: 'Share your screen',
     webPreferences: { preload: join(import.meta.dirname, 'picker-page.cjs') },
   });
-  picker.removeMenu();
+  if (!MAC) picker.removeMenu();
   const { ipc } = picker.webContents;
   const choices: Choices = {
     sources: sources.map((s) => ({ id: s.id, name: s.name, picture: s.thumbnail.toDataURL() })),
