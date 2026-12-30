@@ -150,7 +150,7 @@ addEventListener('keydown', (e) => {
 addEventListener('keyup', (e) => {
   if (e.code === talkKey.value.code) talk(false);
 });
-// Nobody tells us when the key is let go in another window, except our own app for Windows and Macs.
+// Nobody tells us when the key is let go in another window, except our own app for Windows, Macs and Linux.
 addEventListener('blur', () => {
   if (!onDesktop) talk(false);
 });

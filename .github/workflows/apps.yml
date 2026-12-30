@@ -117,5 +117,5 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           gh release view apps > /dev/null 2>&1 || gh release create apps --title 'Apps' \
-            --notes 'The newest apps. Open the .apk on an Android phone, the .exe on a computer with Windows, or the .dmg on a Mac.'
+            --notes 'The newest apps. Open the .apk on an Android phone, the .exe on a computer with Windows, or the .dmg on a Mac. The .AppImage is for Linux.'
           gh release upload apps open-comms.apk --clobber

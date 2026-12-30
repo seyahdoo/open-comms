@@ -1,7 +1,7 @@
-// Tries the app for Windows and Macs. See friend.mjs for what it needs.
+// Tries the app for Windows, Macs and Linux. See friend.mjs for what it needs.
 //
-// APP is the installed program. Without it, this uses what `npm run build` made in apps/desktop,
-// which also works on Linux, except for push to talk.
+// APP is the installed program. Without it, this uses what `npm run build` made in apps/desktop.
+// On Linux, start it with `xvfb-run -a dbus-run-session`, or inside Wayland. It also needs xdotool.
 
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
@@ -13,10 +13,13 @@ import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { _electron } from '@playwright/test';
 import { BASE, meet, PASSWORD } from './friend.mjs';
+import { startDesktop } from './linux-desktop.mjs';
 
 const { APP } = process.env;
 const windows = process.platform === 'win32';
 const mac = process.platform === 'darwin';
+const linux = process.platform === 'linux';
+const wayland = linux && !!process.env.WAYLAND_DISPLAY;
 const source = join(import.meta.dirname, '../../apps/desktop');
 mkdirSync('results', { recursive: true });
 
@@ -48,7 +51,7 @@ const program = APP ?? createRequire(join(source, 'package.json'))('electron');
 const options = (server, ...args) => ({
   args: [
     ...(APP ? [] : [source]),
-    ...(windows || mac ? [] : ['--no-sandbox']),
+    ...(linux && process.getuid() === 0 ? ['--no-sandbox'] : []),
     `--user-data-dir=${mkdtempSync(join(tmpdir(), 'open-comms-'))}`,
     '--use-fake-device-for-media-stream',
     ...args,
@@ -98,6 +101,7 @@ await step('starts hidden with the computer', async () => {
   server.close();
 });
 
+const desktop = linux ? await startDesktop() : undefined;
 const friend = await meet();
 await friend.join();
 const app = await start(BASE);
@@ -119,10 +123,14 @@ const closeWindow = async () => {
 /** What the last notifications say. */
 const shown = () => app.evaluate(() => globalThis.shown.map((n) => `${n.title}: ${n.body}`));
 /** Does what happens when someone uses the last notification. */
-const use = (event, details = {}) =>
-  app.evaluate((_, [event, details]) => globalThis.shown.at(-1).emit(event, details), [event, details]);
+const use = (event, details = {}) => {
+  // The real way, which the other systems offer to nobody.
+  if (desktop) return desktop.click(event === 'action' ? ['Answer', 'Decline'][details.actionIndex] : undefined);
+  return app.evaluate((_, [event, details]) => globalThis.shown.at(-1).emit(event, details), [event, details]);
+};
 /** What the system itself shows. */
 const inSystem = () => {
+  if (desktop) return desktop.notifications().map((n) => `${n.title}: ${n.body} ${n.actions}`).join('\n');
   if (mac) {
     return app.evaluate(async ({ Notification }) => {
       const all = await Notification.getHistory();
@@ -136,6 +144,8 @@ const inSystem = () => {
 };
 /** Presses or releases the key for push to talk, without the app in front. */
 const press = (down) => {
+  if (wayland) return desktop.press(down);
+  if (linux) return execFileSync('xdotool', [down ? 'keydown' : 'keyup', 'grave']);
   if (mac) {
     return execFileSync('osascript', ['-l', 'JavaScript', '-e', `
       ObjC.import('CoreGraphics');
@@ -175,14 +185,16 @@ try {
     await until('sound', async () => (await energy()) > QUIET);
   });
 
-  await step('shares a screen', async () => {
+  // With Wayland, the desktop itself asks what to share.
+  if (!wayland) await step('shares a screen', async () => {
     const opened = app.waitForEvent('window');
     await page.getByRole('button', { name: 'Share screen' }).first().click();
     const picker = await opened;
     await picker.locator('section label').first().waitFor();
     await picker.screenshot({ path: 'results/desktop-picker.png' });
     // Computers without a sound card, such as those of GitHub, have nothing to listen to.
-    if (!process.env.SOUND) await picker.locator('#sound').uncheck();
+    if (linux) assert.equal(await picker.locator('#sound').isVisible(), false);
+    else if (!process.env.SOUND) await picker.locator('#sound').uncheck();
     await picker.getByRole('button', { name: 'Share' }).click();
     await page.getByRole('button', { name: 'Stop sharing' }).first().waitFor();
     const video = friend.page.getByLabel(/phone.*screen/i).first();
@@ -192,7 +204,7 @@ try {
     await page.getByRole('button', { name: 'Stop sharing' }).first().click();
   });
 
-  await step('does not share when the choice is cancelled', async () => {
+  if (!wayland) await step('does not share when the choice is cancelled', async () => {
     const opened = app.waitForEvent('window');
     await page.getByRole('button', { name: 'Share screen' }).first().click();
     const picker = await opened;
@@ -209,33 +221,32 @@ try {
     assert.ok((await energy()) > QUIET, 'the call is silent');
   });
 
-  if (windows || mac) {
-    await step('hears the key for push to talk from another window', async () => {
-      await page.evaluate(() => document.querySelector('button[aria-label="Sound settings"]').click());
-      await page.evaluate(() => {
-        [...document.querySelectorAll('input[name=mode]')].at(-1).click();
-      });
-      await sleep(1500);
-      const silent = await energy();
-      press(true);
-      await sleep(500);
-      const loud = await energy();
-      press(false);
-      await sleep(1000);
-      const after = await energy();
-      console.log(`     ${silent} before, ${loud} while held, ${after} after`);
-      assert.ok(silent < QUIET && loud > QUIET && after < QUIET);
-      await page.evaluate(() => {
-        document.querySelectorAll('input[name=mode]')[0].click();
-        document.querySelector('dialog[open]').close();
-      });
+  await step('hears the key for push to talk from another window', async () => {
+    await page.evaluate(() => document.querySelector('button[aria-label="Sound settings"]').click());
+    await page.evaluate(() => {
+      [...document.querySelectorAll('input[name=mode]')].at(-1).click();
     });
-  }
+    await sleep(1500);
+    if (wayland) assert.equal(desktop.key(), 'grave');
+    const silent = await energy();
+    press(true);
+    await sleep(500);
+    const loud = await energy();
+    press(false);
+    await sleep(1000);
+    const after = await energy();
+    console.log(`     ${silent} before, ${loud} while held, ${after} after`);
+    assert.ok(silent < QUIET && loud > QUIET && after < QUIET);
+    await page.evaluate(() => {
+      document.querySelectorAll('input[name=mode]')[0].click();
+      document.querySelector('dialog[open]').close();
+    });
+  });
 
   await step('shows a message, which opens the window', async () => {
     await friend.write('Hello computer');
     await until('the notification', async () => /Hello computer/.test((await shown()).at(-1)));
-    if (APP) await until('the notification in the system', async () => /Hello computer/.test(await inSystem()));
+    if (APP || desktop) await until('the notification in the system', async () => /Hello computer/.test(await inSystem()));
     await use('click');
     await until('the window', isVisible);
     await setHidden(false);
@@ -255,7 +266,7 @@ try {
     await until('the call', async () => /friend is calling/.test((await shown()).at(-1)));
     // On a Mac, Electron does not say which buttons it has.
     const call = mac ? /friend is calling/ : /friend is calling[^]*Decline/;
-    if (APP) await until('the call in the system', async () => call.test(await inSystem()));
+    if (APP || desktop) await until('the call in the system', async () => call.test(await inSystem()));
     const file = join(process.cwd(), 'results/desktop-ringing.png');
     if (mac) execFileSync('screencapture', [file]);
     if (windows) {
@@ -287,9 +298,10 @@ try {
 } catch (e) {
   await shot('problem').catch(() => {});
   console.log(await shown().catch(() => 'The app has ended'));
-  if (APP) console.log(await inSystem());
+  if (APP || desktop) console.log(await inSystem());
   throw e;
 } finally {
   await friend.browser.close();
   await app.close();
+  desktop?.close();
 }

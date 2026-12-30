@@ -1,4 +1,4 @@
-// Talks to our own apps for Android, Windows and Macs (see `apps/`), which show this page and do what a page
+// Talks to our own apps for Android, Windows, Macs and Linux (see `apps/`), which show this page and do what a page
 // cannot: keep a call going in the background, ring, turn the screen off at the ear, or notice a key
 // that is pressed in another window.
 
@@ -14,7 +14,7 @@ type ToApp =
   | { type: 'unsubscribe' }
   | ToDesktop;
 
-/** Only the app for Windows and Macs knows these. */
+/** Only the app for Windows, Macs and Linux knows these. */
 type ToDesktop =
   | { type: 'notify'; title: string; body: string; channel: string; tag: string }
   /** Everyone who is calling us right now. */
@@ -42,7 +42,7 @@ interface Subscribed {
 interface Bridge {
   postMessage(text: string): void;
   onmessage: ((event: { data: string }) => void) | null;
-  /** Only in the app for Windows and Macs, in place of `onmessage`. */
+  /** Only in the app for Windows, Macs and Linux, in place of `onmessage`. */
   listen?(receive: (text: string) => void): void;
 }
 
@@ -50,7 +50,7 @@ const bridge = (window as { openCommsApp?: Bridge }).openCommsApp;
 
 /** Whether this page is shown by our app, and not by a browser. */
 export const inApp = bridge !== undefined;
-/** Whether that is the one for Windows and Macs. */
+/** Whether that is the one for Windows, Macs and Linux. */
 export const onDesktop = bridge?.listen !== undefined;
 
 const post = (message: ToApp) => bridge?.postMessage(JSON.stringify(message));
@@ -94,7 +94,7 @@ export function prepare(actions: Actions, isReady: () => boolean, currentCall: C
   });
 }
 
-/** Does nothing except in the app for Windows and Macs. */
+/** Does nothing except in the app for Windows, Macs and Linux. */
 export const tellDesktop = (message: ToDesktop) => {
   if (onDesktop) post(message);
 };

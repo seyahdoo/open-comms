@@ -1,5 +1,5 @@
-// Installs newer versions of the app itself, which GitHub builds. See windows.yml and mac.yml in
-// .github/workflows.
+// Installs newer versions of the app itself, which GitHub builds. See windows.yml, mac.yml and
+// linux.yml in .github/workflows.
 
 import { app } from 'electron';
 import updater from 'electron-updater';

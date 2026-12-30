@@ -114,7 +114,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           TITLE: Apps
-          NOTES: The newest apps. Open the .apk on an Android phone, the .exe on a computer with Windows, or the .dmg on a Mac.
+          NOTES: The newest apps. Open the .apk on an Android phone, the .exe on a computer with Windows, or the .dmg on a Mac. The .AppImage is for Linux.
         run: |
           gh release view apps > /dev/null 2>&1 || gh release create apps --title "$TITLE" --notes "$NOTES"
           gh release edit apps --title "$TITLE" --notes "$NOTES"

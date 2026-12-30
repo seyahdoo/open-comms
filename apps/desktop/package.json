@@ -1,6 +1,7 @@
 {
   "name": "open-comms",
   "productName": "Open Comms",
+  "desktopName": "com.seyahdoo.opencomms.desktop",
   "version": "1.0.0",
   "description": "Text and voice channels",
   "author": "seyahdoo",
@@ -14,6 +15,7 @@
     "dist": "tsc && electron-builder --publish never"
   },
   "dependencies": {
+    "@particle/dbus-next": "^0.11.4",
     "electron-updater": "^6.8.11",
     "koffi": "^3.6.0"
   },

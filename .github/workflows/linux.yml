@@ -1,0 +1,136 @@
+# Builds the app for Linux, tries it and an update of it, and publishes what is on `main`.
+name: Linux app
+
+on:
+  pull_request:
+    paths: &paths
+      - apps/desktop/**
+      - e2e/apps/desktop*.mjs
+      - e2e/apps/linux-desktop.mjs
+      - e2e/apps/friend.mjs
+      - web/src/native.ts
+      - .github/workflows/linux.yml
+  push:
+    branches: [main]
+    paths: *paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# So that an older version is never published after a newer one.
+concurrency:
+  group: linux-${{ github.event_name == 'pull_request' && github.run_id || github.ref }}
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    services:
+      mongo:
+        image: mongo:7
+        ports: [27017:27017]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+      - uses: actions/cache/restore@v4
+        id: cache
+        with:
+          path: &cached |
+            ~/.cargo/registry
+            target
+          key: &key linux-${{ hashFiles('Cargo.lock') }}
+      - name: Build the app
+        working-directory: apps/desktop
+        run: |
+          npm ci --no-audit --no-fund
+          npm run dist -- --linux -c.extraMetadata.version=1.0.${{ github.run_number }}
+          # To try an update from the first to the second.
+          npm run dist -- --linux -c.extraMetadata.version=1.0.0 -c.directories.output=out-older -c.publish.url=http://localhost:8098
+          npm run dist -- --linux -c.extraMetadata.version=1.1.0 -c.directories.output=out-newer
+      # Before trying it, so that it can also be looked at when that fails.
+      - uses: actions/upload-artifact@v5
+        with:
+          name: open-comms-linux
+          path: |
+            apps/desktop/out/open-comms.AppImage
+            apps/desktop/out/latest-linux.yml
+      - name: Start two servers
+        run: |
+          (cd web && npm ci --no-audit --no-fund && npm run build)
+          cargo build --locked
+          export MEDIA_HOST=$(hostname -I | cut -d ' ' -f 1)
+          ./target/debug/open-comms > server.log 2>&1 &
+          curl --silent --show-error --fail --retry 20 --retry-connrefused --retry-delay 1 http://localhost:8080/api/health
+          echo "INVITE=$(./target/debug/open-comms invite | grep -oE '[0-9a-f]{32}')" >> "$GITHUB_ENV"
+          export BIND=0.0.0.0:8081 MEDIA_PORT=3479 MONGODB_DATABASE=wayland
+          ./target/debug/open-comms > server-wayland.log 2>&1 &
+          curl --silent --show-error --fail --retry 20 --retry-connrefused --retry-delay 1 http://localhost:8081/api/health
+          echo "INVITE_WAYLAND=$(./target/debug/open-comms invite | grep -oE '[0-9a-f]{32}')" >> "$GITHUB_ENV"
+      # Not only when all of this passes, because it takes long.
+      - if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: *cached
+          key: *key
+      - name: Prepare the desktops
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends openbox weston xdotool xvfb
+          echo "APP=$PWD/apps/desktop/out/open-comms.AppImage" >> "$GITHUB_ENV"
+          (cd e2e && npm ci --no-audit --no-fund)
+      - name: Try it
+        working-directory: e2e
+        env:
+          BROWSER_CHANNEL: chrome
+        run: xvfb-run -a dbus-run-session sh -c 'openbox & node apps/desktop.mjs'
+      - name: Try it with Wayland
+        if: success() || failure()
+        working-directory: e2e
+        env:
+          BROWSER_CHANNEL: chrome
+          BASE_URL: http://localhost:8081
+        run: |
+          export INVITE=$INVITE_WAYLAND XDG_SESSION_TYPE=wayland WAYLAND_DISPLAY=wayland-test
+          export XDG_RUNTIME_DIR=$(mktemp -d)
+          weston --backend=headless --socket=$WAYLAND_DISPLAY &
+          sleep 2
+          env --unset=DISPLAY dbus-run-session node apps/desktop.mjs
+      - name: Try an update
+        if: success() || failure()
+        working-directory: e2e
+        run: |
+          APP=$PWD/../apps/desktop/out-older/open-comms.AppImage xvfb-run -a dbus-run-session node apps/desktop-update.mjs
+      - if: failure()
+        run: tail -n 40 server.log server-wayland.log
+      - if: always()
+        uses: actions/upload-artifact@v5
+        with:
+          name: linux-pictures
+          path: e2e/results
+          if-no-files-found: ignore
+
+  publish:
+    if: github.ref == 'refs/heads/main'
+    needs: linux
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v5
+        with:
+          name: open-comms-linux
+      # Always the same address, which leads to the newest version. Installed apps look into
+      # `latest-linux.yml`, so it comes last.
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TITLE: Apps
+          NOTES: The newest apps. Open the .apk on an Android phone, the .exe on a computer with Windows, or the .dmg on a Mac. The .AppImage is for Linux.
+        run: |
+          gh release view apps > /dev/null 2>&1 || gh release create apps --title "$TITLE" --notes "$NOTES"
+          gh release edit apps --title "$TITLE" --notes "$NOTES"
+          gh release upload apps open-comms.AppImage --clobber
+          gh release upload apps latest-linux.yml --clobber

@@ -1,14 +1,18 @@
-// Tries whether the installed app for Windows or Macs (APP) replaces itself with a newer one, which
-// is in apps/desktop/out-newer, and on Windows whether it can be removed again.
+// Tries whether the installed app (APP) replaces itself with a newer one, which is in
+// apps/desktop/out-newer, and on Windows whether it can be removed again.
+//
+// The app for Linux cannot be told to look elsewhere after it was built. So it has to be one that
+// already looks for updates at http://localhost:8098.
 
 import { execFileSync, spawn } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
-import { dirname, join } from 'node:path';
+import { homedir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 
-const { APP } = process.env;
+const APP = resolve(process.env.APP);
 const desktop = join(import.meta.dirname, '../../apps/desktop');
 const newer = join(desktop, 'out-newer');
 const OPEN_COMMS_SERVER = 'http://localhost:8080';
@@ -42,7 +46,17 @@ const mac = {
   startsWithComputer: () => run('sudo', 'sfltool', 'dumpbtm').includes('com.seyahdoo.opencomms'),
 };
 
-const system = process.platform === 'win32' ? windows : mac;
+const entry = (folder) => join(homedir(), folder, 'com.seyahdoo.opencomms.desktop');
+const linux = {
+  versionOf: () => /^X-AppImage-Version=(.*)$/m.exec(run('sh', '-c', `cd /tmp && "${APP}" --appimage-extract '*.desktop' > /dev/null && cat squashfs-root/*.desktop`))[1],
+  isRunning: () => run('ps', '-eo', 'args').includes('/open-comms --type=renderer'),
+  start: windows.start,
+  startsWithComputer: () =>
+    existsSync(entry('.local/share/applications')) &&
+    readFileSync(entry('.config/autostart'), 'utf8').includes(`Exec="${APP}" --hidden`),
+};
+
+const system = { win32: windows, darwin: mac, linux }[process.platform];
 
 async function until(what, check, seconds = 90) {
   const end = Date.now() + seconds * 1000;
@@ -54,8 +68,10 @@ async function until(what, check, seconds = 90) {
   throw new Error(`Waited in vain: ${what}, with version ${system.versionOf()}, running: ${system.isRunning()}`);
 }
 
-const settings = system.settings();
-writeFileSync(settings, readFileSync(settings, 'utf8').replace(/^url: .*/m, 'url: http://localhost:8098'));
+if (system !== linux) {
+  const settings = system.settings();
+  writeFileSync(settings, readFileSync(settings, 'utf8').replace(/^url: .*/m, 'url: http://localhost:8098'));
+}
 // The signature is about this file too.
 if (system === mac) createRequire(import.meta.url)(join(desktop, 'build/sign-mac.cjs')).sign(bundle, 'com.seyahdoo.opencomms');
 createServer((request, answer) => {

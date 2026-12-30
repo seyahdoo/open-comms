@@ -1,6 +1,7 @@
 // Messages and calls, as notifications of the system.
 
 import { Notification } from 'electron';
+import { LINUX } from './system.js';
 
 export interface Message {
   title: string;
@@ -57,6 +58,7 @@ export function showCalls(ringing: Call[], inFront: boolean, actions: CallAction
         { type: 'button', text: 'Decline' },
       ],
       timeoutType: 'never',
+      ...(LINUX && { urgency: 'critical' as const }), // Some desktops would still hide it after a while.
       silent: true, // The page rings.
     });
     notification.on('click', () => actions.open(channel));

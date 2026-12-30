@@ -1,4 +1,4 @@
-// The app for Windows and Macs. It shows the page of the server and does what a page cannot. What
+// The app for Windows, Macs and Linux. It shows the page of the server and does what a page cannot. What
 // the two tell each other is in web/src/native.ts.
 
 import {
@@ -16,18 +16,17 @@ import {
 import { join } from 'node:path';
 import { showContextMenu } from './context-menu.js';
 import { KeyWatcher } from './keys.js';
+import { KeyPortal } from './keys-wayland.js';
+import { addToMenu, forgetLibraries } from './linux.js';
+import { setStartsAtLogin, startsAtLogin, wasOpenedAtLogin } from './login.js';
 import * as notifications from './notifications.js';
 import { mayRecord } from './permissions.js';
 import { preparePicker } from './picker.js';
 import * as pictures from './pictures.js';
 import { isServer, openOutside, SERVER } from './server.js';
 import { remember, state } from './state.js';
-import { MAC } from './system.js';
+import { HIDDEN, ID, LINUX, MAC, NAME, QUIT, WAYLAND } from './system.js';
 import * as updates from './updates.js';
-
-/** Windows starts the app with this when someone signs in. macOS cannot, but tells us. */
-const HIDDEN = '--hidden';
-const NAME = 'Open Comms';
 
 type FromPage =
   | { type: 'ready' | 'call_ended' }
@@ -51,10 +50,8 @@ let pings = 0;
 /** The page as it was when it was loaded, to notice a newer one. */
 let version: string | undefined;
 
-const keys = new KeyWatcher(
-  () => window?.isFocused() ?? false,
-  (down) => send({ type: 'key', down }),
-);
+const tellKey = (down: boolean) => send({ type: 'key', down });
+const keys = WAYLAND ? new KeyPortal(tellKey) : new KeyWatcher(() => window?.isFocused() ?? false, tellKey);
 
 function send(message: object) {
   window?.webContents.send('app', JSON.stringify(message));
@@ -111,6 +108,7 @@ function receive(message: FromPage) {
     case 'pings':
       pings = message.count;
       if (MAC) app.dock?.setBadge(pings ? String(pings) : '');
+      else if (LINUX) app.setBadgeCount(pings);
       else window?.setOverlayIcon(pings ? pictures.dot : null, pings ? 'New messages for you' : '');
       updateTray();
       break;
@@ -176,8 +174,11 @@ function createWindow(hidden: boolean) {
     hide(created);
     if (state.toldAboutTray) return;
     remember({ toldAboutTray: true });
-    const how = MAC ? 'its icon in the menu bar' : 'a right-click on its icon next to the clock';
-    const body = `So that calls and messages reach you. Quit it with ${how}.`;
+    let how = 'Quit it with a right-click on its icon next to the clock.';
+    if (MAC) how = 'Quit it with its icon in the menu bar.';
+    // Not every desktop shows such icons.
+    if (LINUX) how = 'Open it again to see it, and press Ctrl+Q there to quit it.';
+    const body = `So that calls and messages reach you. ${how}`;
     notifications.showMessage({ title: 'Open Comms keeps running', body, channel: '', tag: 'tray' }, show);
   });
   created.on('query-session-end', () => (quitting = true));
@@ -283,17 +284,16 @@ function updateTray() {
   if (MAC) tray.setTitle(pings ? String(pings) : '');
   else tray.setImage(pings ? pictures.trayIconWithDot : pictures.trayIcon);
   tray.setToolTip(pings ? `${NAME} (${pings} for you)` : NAME);
-  const login = { args: [HIDDEN] };
   tray.setContextMenu(
     Menu.buildFromTemplate([
       { label: 'Open', click: show },
       { label: 'Leave call', visible: inCall, click: () => send({ type: 'hang_up' }) },
       { type: 'separator' },
       {
-        label: MAC ? 'Open at login' : 'Start with Windows',
+        label: MAC || LINUX ? 'Open at login' : 'Start with Windows',
         type: 'checkbox',
-        checked: app.getLoginItemSettings(login).openAtLogin,
-        click: ({ checked }) => app.setLoginItemSettings({ ...login, openAtLogin: checked }),
+        checked: startsAtLogin(),
+        click: ({ checked }) => setStartsAtLogin(checked),
       },
       { label: 'Restart to update', visible: updates.ready(), click: install },
       { label: 'Quit', click: () => app.quit() },
@@ -326,7 +326,7 @@ function preparePermissions() {
   });
 }
 
-/** Windows does not show them, but their keys work. */
+/** Only Macs show them, but their keys work everywhere. */
 function prepareMenu() {
   Menu.setApplicationMenu(
     Menu.buildFromTemplate([
@@ -342,6 +342,7 @@ function prepareMenu() {
           { role: 'resetZoom' },
           { role: 'togglefullscreen' },
           { role: 'toggleDevTools' },
+          ...(LINUX ? ([{ role: 'quit', accelerator: 'Ctrl+Q' }] as const) : []),
         ],
       },
       ...(MAC ? ([{ role: 'windowMenu' }] as const) : []),
@@ -369,6 +370,10 @@ async function moveToApplications(): Promise<boolean> {
 async function start() {
   await app.whenReady();
   if (await moveToApplications()) return; // It starts again from there.
+  if (LINUX && app.isPackaged) {
+    forgetLibraries();
+    addToMenu();
+  }
   const { defaultSession } = session;
   // The list of signed-in devices recognizes the app by this.
   const agent = defaultSession.getUserAgent().replace(/ (Electron|open-comms|OpenComms)\/\S+/gi, '');
@@ -382,11 +387,10 @@ async function start() {
   });
 
   if (app.isPackaged && !state.startsWithWindows) {
-    app.setLoginItemSettings({ openAtLogin: true, args: [HIDDEN] });
+    setStartsAtLogin(true);
     remember({ startsWithWindows: true });
   }
-  const atLogin = process.argv.includes(HIDDEN) || (MAC && app.getLoginItemSettings().wasOpenedAtLogin);
-  const hidden = atLogin || state.stayHidden === true;
+  const hidden = wasOpenedAtLogin() || state.stayHidden === true;
   if (state.stayHidden) remember({ stayHidden: false });
   createTray();
   createWindow(hidden);
@@ -397,10 +401,12 @@ async function start() {
   setInterval(() => void keepUpToDate(), 10 * 60_000);
 }
 
-app.setAppUserModelId('com.seyahdoo.opencomms'); // For Windows.
-if (app.requestSingleInstanceLock()) {
+app.setAppUserModelId(ID); // For Windows.
+if (LINUX) app.setDesktopName(`${ID}.desktop`);
+if (app.requestSingleInstanceLock() && !process.argv.includes(QUIT)) {
   app.on('second-instance', (_, args) => {
-    if (!args.includes(HIDDEN)) show();
+    if (args.includes(QUIT)) app.quit();
+    else if (!args.includes(HIDDEN)) show();
   });
   // A click on the icon in the Dock.
   app.on('activate', show);

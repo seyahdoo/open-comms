@@ -162,8 +162,8 @@ The headphones stop everything you hear, and mute you until you turn them back o
 "Sound settings", behind the gear in a call, are kept on each device and also change a call that is going on:
 
 - The microphone is on when you speak, always, or while you hold a key or the button that shows up during calls (push
-  to talk). In browsers, the key works only while the page is in front. In the apps for [Windows](#the-app-for-windows) and
-  [Macs](#the-app-for-macs) it always works.
+  to talk). In browsers, the key works only while the page is in front. In the apps for [Windows](#the-app-for-windows),
+  [Macs](#the-app-for-macs) and [Linux](#the-app-for-linux) it always works.
 - "Strong" noise removal takes out everything that is not a voice, such as typing and fans, on your own device. That
   includes music and singing without words, so choose "Always" and "Off" to play something for others. "Basic" is the
   noise removal of the browser.
@@ -407,6 +407,31 @@ It installs newer versions like the app for Windows. macOS recognizes them by th
 no certificate from Apple. So another program that already runs on the same Mac could pretend to be this app and use what
 you have allowed it.
 
+### The app for Linux
+
+It adds the same things to what the browser shows as [the app for Windows](#the-app-for-windows), except that it cannot
+share the sound of the computer: the others would hear themselves. It is a single file for all distributions, on 64-bit
+Intel and AMD processors:
+
+```
+mkdir -p ~/Applications && cd ~/Applications
+curl -LO https://github.com/seyahdoo/open-comms/releases/download/apps/open-comms.AppImage
+chmod +x open-comms.AppImage && ./open-comms.AppImage
+```
+
+After that it is in the menu of the desktop, and it opens at login. To remove it, quit it and delete the file.
+
+- When its window is closed, it keeps running. Open it again to see the window. Ctrl+Q ends it, and so does "Quit" in the
+  menu of its icon next to the clock, which some desktops, such as GNOME, only show with an extension. The menu of that icon
+  also turns off opening at login. Without the icon, the desktop's own settings for that do.
+- With Wayland, which most desktops use by now, the desktop itself asks which screen or window to share, and which key to use
+  for push to talk. Other programs do not get this key during the call, so choose one that you do not need. This works with
+  KDE Plasma, Hyprland, and GNOME 48 or later. With X11, push to talk works like on Windows.
+
+It installs newer versions like the app for Windows, by replacing the file. Ubuntu 24.04 and later do not let such files
+use the extra protection that browsers have around pages (the sandbox), so the app runs without it there. It only ever shows
+the page of your own server.
+
 ### As an app, with notifications
 
 Both need HTTPS with a proper certificate (or localhost). The buttons are at the top of the channel list.
@@ -544,17 +569,16 @@ base64 -w0 open-comms.keystore
 Put the output of the last line into a repository secret named `ANDROID_KEYSTORE` (Settings > Secrets and variables >
 Actions on GitHub) and the password into `ANDROID_KEYSTORE_PASSWORD`. Keep the file and the password somewhere safe.
 
-### The apps for Windows and Macs
+### The apps for Windows, Macs and Linux
 
 They are the same program, made with [Electron](https://www.electronjs.org). GitHub builds them for every pull request that
-changes it, installs them, tries them with a real server, and publishes them from `main`. To try it yourself, with Node.js
-on Windows or a Mac, or on Linux without push to talk:
+changes it, installs them, tries them with a real server, and publishes them from `main`. To try it yourself, with Node.js:
 
 ```
 cd apps/desktop && npm ci && npm start
 ```
 
-`npm run dist` makes the installer for Windows on Windows. How the one for Macs is made is in `.github/workflows/mac.yml`.
+`npm run dist` makes the installer for Windows on Windows, and the file for Linux on Linux. How the one for Macs is made is in `.github/workflows/mac.yml`.
 For another server, change `src/server.ts`, or set `OPEN_COMMS_SERVER` to its address to only try it.
 
 ## How it fits together
@@ -615,7 +639,7 @@ For another server, change `src/server.ts`, or set `OPEN_COMMS_SERVER` to its ad
 | `web/src/device.ts` | Installing the app, and turning on notifications |
 | `web/src/native.ts` | What the page and the app for Android tell each other |
 | `apps/android/` | The app for Android, which shows the page |
-| `apps/desktop/` | The app for Windows and Macs, which shows the page |
+| `apps/desktop/` | The app for Windows, Macs and Linux, which shows the page |
 | `web/public/sw.js` | Shows the notifications, also while the app is closed |
 | `web/src/voice.ts` | The client's side of voice and video |
 | `web/src/voice-view.tsx`, `voice-buttons.tsx`, `voice-person.tsx` | What a call looks like, its buttons, and the options for a person |
@@ -623,7 +647,7 @@ For another server, change `src/server.ts`, or set `OPEN_COMMS_SERVER` to its ad
 | `web/src/soundboard.tsx` | Playing and adding sounds |
 | `web/src/microphone.ts`, `microphone-filter.ts` | Takes noise out of the microphone with [RNNoise](https://github.com/xiph/rnnoise), and notices when someone speaks |
 | `web/src/sound.ts` | Plays the call, on the loudspeaker or the earpiece |
-| `e2e/` | Browser tests, and in `e2e/apps/` those of the apps for Android, Windows and Macs |
+| `e2e/` | Browser tests, and in `e2e/apps/` those of the apps for Android, Windows, Macs and Linux |
 
 Voice uses two WebRTC connections per person: one to send, which only the browser offers, and one to
 receive, which only the server offers. Because neither can be offered from both ends, there are no
