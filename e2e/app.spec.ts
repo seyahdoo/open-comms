@@ -384,6 +384,105 @@ test('devices are listed and can be signed out from afar', async ({ browser }) =
   expect(errors).toEqual([]);
 });
 
+/** Opens a part of the account window. */
+async function openAccount(page: Page, name: string, section: string) {
+  await page.getByRole('button', { name: `Account: ${name}` }).click();
+  const dialog = page.getByRole('dialog', { name: 'Account' });
+  await dialog.getByRole('button', { name: section }).click();
+  return dialog;
+}
+
+test('whoever runs the server can make a link for a forgotten password', async ({ browser }) => {
+  const [ada, bob, eve] = await Promise.all(['ada', 'bob', 'eve'].map((n) => newUser(browser, n)));
+  command('make-runner', ada!.name);
+  await ada!.page.reload();
+  const dialog = await openAccount(ada!.page, ada!.name, 'Reset someone');
+  await dialog.getByLabel('Their name').fill(bob!.name.toUpperCase());
+  await dialog.getByLabel('Your own password').fill('not my password');
+  await dialog.getByRole('button', { name: 'Create reset link' }).click();
+  await expect(dialog.getByRole('alert')).toHaveText('The current password is wrong');
+  await dialog.getByLabel('Your own password').fill(PASSWORD);
+  await dialog.getByRole('button', { name: 'Create reset link' }).click();
+  const link = await dialog.getByLabel('Reset link').inputValue();
+  if (process.env.SHOTS) await ada!.page.screenshot({ path: `${process.env.SHOTS}/reset-link.png` });
+
+  // Others cannot do this, and it is not a way around the own password.
+  const ask = (context: BrowserContext, name: string) =>
+    context.request.post('/api/resets', { data: { name, password: PASSWORD } });
+  expect((await ask(eve!.context, bob!.name)).status()).toBe(403);
+  expect((await ask(ada!.context, ada!.name)).status()).toBe(400);
+  expect((await ask(ada!.context, 'nobody-here')).status()).toBe(404);
+  await openAccount(eve!.page, eve!.name, 'Password');
+  await expect(eve!.page.getByRole('button', { name: 'Reset someone' })).toHaveCount(0);
+
+  // It also works in a browser where someone else is signed in.
+  await eve!.page.goto(link);
+  await expect(eve!.page.getByText(`For the account ${bob!.name}`)).toBeVisible();
+  if (process.env.SHOTS) await eve!.page.screenshot({ path: `${process.env.SHOTS}/reset.png` });
+  await eve!.page.getByLabel('New password').fill('a brand new one');
+  await eve!.page.getByRole('button', { name: 'Set new password' }).click();
+  await expect(eve!.page.getByRole('button', { name: `Account: ${bob!.name}` })).toBeVisible();
+  expect(eve!.page.url()).not.toContain('reset');
+  await expect(bob!.page.getByRole('button', { name: 'Sign in' })).toBeVisible();
+
+  // Once, and only the newest one.
+  await bob!.page.goto(link);
+  await expect(bob!.page.getByText('This link was used already')).toBeVisible();
+  const again = { data: { code: link.split('#reset=')[1], password: 'yet another one' } };
+  expect((await bob!.context.request.post('/api/resets/use', again)).status()).toBe(403);
+  const codes: string[] = [];
+  for (let i = 0; i < 2; i++) codes.push((await (await ask(ada!.context, bob!.name)).json()).code);
+  const check = async (code: string) =>
+    (await bob!.context.request.post('/api/resets/check', { data: { code } })).status();
+  expect([await check(codes[0]!), await check(codes[1]!)]).toEqual([403, 200]);
+  await bob!.page.getByRole('button', { name: 'Cancel' }).click();
+  await bob!.page.getByLabel('Name').fill(bob!.name);
+  await bob!.page.getByLabel('Password').fill('a brand new one');
+  await bob!.page.getByRole('button', { name: 'Sign in' }).click();
+  await expect(bob!.page.getByRole('button', { name: 'general' })).toBeVisible();
+});
+
+test('a recovery code replaces a forgotten password, once', async ({ browser }) => {
+  const { page, name, context } = await newUser(browser, 'ada');
+  const dialog = await openAccount(page, name, 'Recovery codes');
+  await expect(dialog.getByText('You have none yet')).toBeVisible();
+  await dialog.getByLabel('Current password').fill(PASSWORD);
+  await dialog.getByRole('button', { name: 'Create recovery codes' }).click();
+  await expect(dialog.locator('.codes li')).toHaveCount(8);
+  const codes = await dialog.locator('.codes li').allTextContents();
+  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/codes.png` });
+
+  const other = await browser.newContext();
+  contexts.push(other);
+  // Also while the name is locked because someone was guessing.
+  const guess = { data: { name, password: 'wrong' } };
+  for (let i = 0; i < 11; i++) await other.request.post('/api/login', guess);
+  expect((await other.request.post('/api/login', guess)).status()).toBe(429);
+  const tab = await other.newPage();
+  await tab.goto('/');
+  await tab.getByRole('button', { name: 'Forgot password?' }).click();
+  await tab.getByLabel('Name').fill(name);
+  await tab.getByLabel('Recovery code').fill('0000-0000-0000-0000');
+  await tab.getByLabel('New password').fill('a brand new one');
+  if (process.env.SHOTS) await tab.screenshot({ path: `${process.env.SHOTS}/forgot.png` });
+  await tab.getByRole('button', { name: 'Set new password' }).click();
+  await expect(tab.getByRole('alert')).toHaveText('Wrong name or recovery code');
+  await tab.getByLabel('Recovery code').fill(codes[3]!.toUpperCase().replaceAll('-', ' '));
+  await tab.getByRole('button', { name: 'Set new password' }).click();
+  await expect(tab.getByRole('button', { name: 'general' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Sign in' })).toBeVisible();
+
+  const recover = async (code: string) => {
+    const data = { name, code, password: 'yet another one' };
+    return (await context.request.post('/api/recover', { data })).status();
+  };
+  expect(await recover(codes[3]!)).toBe(401);
+  const left = await (await other.request.get('/api/me/security')).json();
+  expect(left.recovery_codes).toBe(7);
+  // Two at the same time get in once.
+  expect((await Promise.all([1, 2].map(() => recover(codes[0]!)))).sort()).toEqual([200, 401]);
+});
+
 test('guessing passwords is stopped', async ({ browser }) => {
   const { context, name } = await newUser(browser, 'ada');
   const login = async (password: string) =>

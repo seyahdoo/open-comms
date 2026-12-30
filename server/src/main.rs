@@ -12,6 +12,7 @@ mod mention;
 mod preview;
 mod profile;
 mod push;
+mod recovery;
 mod search;
 mod sfu;
 mod ws;
@@ -81,9 +82,14 @@ async fn main() -> anyhow::Result<()> {
             ("make-owner", Some(name)) => {
                 guild::make_owner(&config::database().await?, &name).await
             }
+            ("make-runner", Some(name)) => {
+                recovery::make_runner(&config::database().await?, &name).await
+            }
             ("invite", None) => auth::print_invite(&config::database().await?).await,
             _ => {
-                anyhow::bail!("usage: open-comms [invite | reset-password NAME | make-owner NAME]")
+                anyhow::bail!(
+                    "usage: open-comms [invite | reset-password NAME | make-owner NAME | make-runner NAME]"
+                )
             }
         };
     }
@@ -94,6 +100,7 @@ async fn main() -> anyhow::Result<()> {
     auth::prepare(&db).await?;
     let original = guild::prepare(&db).await?;
     chat::prepare(&db, original).await?;
+    recovery::prepare(&db, original).await?;
     chat::replace_private_channels(&db)
         .await
         .map_err(|e| anyhow::anyhow!("replacing private channels: {e:?}"))?;
@@ -130,6 +137,12 @@ async fn main() -> anyhow::Result<()> {
         .route("/logout", post(auth::logout))
         .route("/me", get(auth::me))
         .route("/password", post(auth::change_password))
+        .route("/me/security", get(recovery::security))
+        .route("/me/recovery-codes", post(recovery::create_codes))
+        .route("/recover", post(recovery::recover))
+        .route("/resets", post(recovery::create_reset))
+        .route("/resets/check", post(recovery::check_reset))
+        .route("/resets/use", post(recovery::use_reset))
         .route(
             "/devices",
             get(devices::list).delete(devices::sign_out_others),

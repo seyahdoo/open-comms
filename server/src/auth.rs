@@ -29,6 +29,7 @@ use crate::{
     error::{Error, Result, is_duplicate},
     guild, mention,
     push::Subscription,
+    recovery,
 };
 
 const COOKIE: &str = "oc_session";
@@ -38,9 +39,9 @@ const MAX_ATTEMPTS: u32 = 10;
 const ATTEMPT_WINDOW: Duration = Duration::from_secs(15 * 60);
 
 #[derive(Serialize, Deserialize)]
-struct UserDoc {
-    _id: ObjectId,
-    name: String,
+pub struct UserDoc {
+    pub _id: ObjectId,
+    pub name: String,
     /// Lowercased name, unique, so "Ada" and "ada" cannot both exist.
     name_key: String,
     password: String,
@@ -48,6 +49,9 @@ struct UserDoc {
     /// The guilds this person is in. Only guild.rs changes it afterwards.
     #[serde(default)]
     guilds: Vec<ObjectId>,
+    /// Hashes of the recovery codes that have not been used, see recovery.rs.
+    #[serde(default)]
+    pub recovery_codes: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -101,6 +105,7 @@ pub struct Revoked {
 
 #[derive(Clone)]
 enum Which {
+    All,
     One(String),
     AllExcept(String),
 }
@@ -117,6 +122,11 @@ impl Revoked {
         Self { user_id, which }
     }
 
+    pub fn all(user_id: ObjectId) -> Self {
+        let which = Which::All;
+        Self { user_id, which }
+    }
+
     /// All but the one that this user is using.
     pub fn others(user: &User) -> Self {
         Self {
@@ -128,6 +138,7 @@ impl Revoked {
     pub fn applies_to(&self, user: &User) -> bool {
         user.id == self.user_id
             && match &self.which {
+                Which::All => true,
                 Which::One(session) => user.session == *session,
                 Which::AllExcept(session) => user.session != *session,
             }
@@ -165,18 +176,21 @@ impl Attempts {
     }
 }
 
+/// The own account.
 #[derive(Serialize)]
 pub struct UserJson {
     id: String,
     name: String,
+    runs_server: bool,
 }
 
-impl From<User> for UserJson {
-    fn from(u: User) -> Self {
-        Self {
-            id: u.id.to_hex(),
-            name: u.name,
-        }
+impl UserJson {
+    async fn load(db: &Database, id: ObjectId, name: String) -> Result<Self> {
+        Ok(Self {
+            id: id.to_hex(),
+            name,
+            runs_server: recovery::runs_server(db, id).await?,
+        })
     }
 }
 
@@ -213,7 +227,7 @@ pub async fn prepare(db: &Database) -> mongodb::error::Result<()> {
     Ok(())
 }
 
-fn users(db: &Database) -> mongodb::Collection<UserDoc> {
+pub fn users(db: &Database) -> mongodb::Collection<UserDoc> {
     db.collection("users")
 }
 
@@ -243,6 +257,7 @@ pub async fn register(
         password: hash_password(&app, input.password).await?,
         created_at: DateTime::now(),
         guilds: vec![guild_id],
+        recovery_codes: Vec::new(),
     };
     let invite = take_invite(&app.db, &input.invite).await?;
     if let Err(e) = users(&app.db).insert_one(&user).await {
@@ -255,6 +270,7 @@ pub async fn register(
         });
     }
     guild::own_if_first(&app.db, user._id, guild_id).await?;
+    recovery::run_if_first(&app.db, user._id).await?;
     chat::update_audiences(&app, guild_id).await?;
     start_session(&app, &headers, StatusCode::CREATED, user._id, user.name).await
 }
@@ -380,28 +396,52 @@ pub async fn change_password(
     Json(input): Json<PasswordChange>,
 ) -> Result<StatusCode> {
     check_new_password(&input.new)?;
-    let stored = users(&app.db)
-        .find_one(doc! { "_id": user.id })
-        .await?
-        .ok_or(Error::NotFound("This account no longer exists"))?;
+    confirm(&app, &user, input.current).await?;
+    let hash = hash_password(&app, input.new).await?;
+    set_password(&app, user.id, hash, Some(&user)).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn account(db: &Database, id: ObjectId) -> Result<UserDoc> {
+    let found = users(db).find_one(doc! { "_id": id }).await?;
+    found.ok_or(Error::NotFound("This account no longer exists"))
+}
+
+/// Checks the password again, before something that an open app is not enough for.
+pub async fn confirm(app: &App, user: &User, password: String) -> Result<()> {
+    let stored = account(&app.db, user.id).await?;
     app.attempts.begin(&stored.name_key)?;
-    if input.current.len() > 256 || !verify_password(&app, input.current, stored.password).await? {
+    if password.len() > 256 || !verify_password(app, password, stored.password).await? {
         return Err(Error::Invalid("The current password is wrong"));
     }
     app.attempts.succeeded(&stored.name_key);
+    Ok(())
+}
 
-    let hash = hash_password(&app, input.new).await?;
-    users(&app.db)
-        .update_one(
-            doc! { "_id": user.id },
-            doc! { "$set": { "password": hash } },
-        )
-        .await?;
-    sessions(&app.db)
-        .delete_many(doc! { "user_id": user.id, "_id": { "$ne": &user.session } })
-        .await?;
-    app.revoke(Revoked::others(&user));
-    Ok(StatusCode::NO_CONTENT)
+/// Replaces the password and signs out all devices, except the one that `keep` is using.
+pub async fn set_password(
+    app: &App,
+    id: ObjectId,
+    hash: String,
+    keep: Option<&User>,
+) -> Result<UserDoc> {
+    let user = users(&app.db)
+        .find_one_and_update(doc! { "_id": id }, doc! { "$set": { "password": hash } })
+        .await?
+        .ok_or(Error::NotFound("This account no longer exists"))?;
+    recovery::cancel_resets(&app.db, id).await?;
+    let mut ended = doc! { "user_id": id };
+    if let Some(keep) = keep {
+        ended.insert("_id", doc! { "$ne": &keep.session });
+    }
+    sessions(&app.db).delete_many(ended).await?;
+    app.revoke(match keep {
+        Some(keep) => Revoked::others(keep),
+        None => Revoked::all(id),
+    });
+    // Whoever tried to guess the old one does not lock out the owner.
+    app.attempts.succeeded(&user.name_key);
+    Ok(user)
 }
 
 /// For the server's administrator: `open-comms reset-password NAME`.
@@ -419,6 +459,7 @@ pub async fn reset_password(db: &Database, name: &str) -> anyhow::Result<()> {
     sessions(db)
         .delete_many(doc! { "user_id": user._id })
         .await?;
+    recovery::cancel_resets(db, user._id).await?;
     println!("New password for {}: {password}", user.name);
     Ok(())
 }
@@ -437,8 +478,8 @@ pub async fn logout(State(app): State<App>, headers: HeaderMap) -> Result<Respon
     Ok((StatusCode::NO_CONTENT, [(header::SET_COOKIE, clear)]).into_response())
 }
 
-pub async fn me(user: User) -> Json<UserJson> {
-    Json(user.into())
+pub async fn me(State(app): State<App>, user: User) -> Result<Json<UserJson>> {
+    Ok(Json(UserJson::load(&app.db, user.id, user.name).await?))
 }
 
 impl FromRequestParts<App> for User {
@@ -469,7 +510,7 @@ impl FromRequestParts<App> for User {
     }
 }
 
-async fn start_session(
+pub async fn start_session(
     app: &App,
     headers: &HeaderMap,
     status: StatusCode,
@@ -501,10 +542,7 @@ async fn start_session(
         if https { "; Secure" } else { "" },
     );
     let cookie = HeaderValue::from_str(&cookie).expect("cookie is ASCII");
-    let body = Json(UserJson {
-        id: user_id.to_hex(),
-        name,
-    });
+    let body = Json(UserJson::load(&app.db, user_id, name).await?);
     Ok((status, [(header::SET_COOKIE, cookie)], body).into_response())
 }
 
@@ -524,13 +562,13 @@ fn session_token(headers: &HeaderMap) -> Option<&str> {
         .map(|(_, value)| value)
 }
 
-fn random_hex<const N: usize>() -> anyhow::Result<String> {
+pub fn random_hex<const N: usize>() -> anyhow::Result<String> {
     let mut bytes = [0u8; N];
     getrandom::fill(&mut bytes).map_err(|e| anyhow::anyhow!("random numbers: {e}"))?;
     Ok(hex(&bytes))
 }
 
-fn digest(token: &str) -> String {
+pub fn digest(token: &str) -> String {
     hex(&Sha256::digest(token.as_bytes()))
 }
 
@@ -557,7 +595,7 @@ fn valid_name(name: &str) -> Result<&str> {
     Ok(name)
 }
 
-fn check_new_password(password: &str) -> Result<()> {
+pub fn check_new_password(password: &str) -> Result<()> {
     if password.chars().count() < 8 {
         return Err(Error::Invalid("Use a password of at least 8 characters"));
     }
@@ -574,7 +612,7 @@ fn hash(password: &str) -> anyhow::Result<String> {
         .map_err(|e| anyhow::anyhow!("hash password: {e}"))
 }
 
-async fn hash_password(app: &App, password: String) -> Result<String> {
+pub async fn hash_password(app: &App, password: String) -> Result<String> {
     blocking(app, move || hash(&password)).await
 }
 
@@ -643,6 +681,7 @@ mod tests {
         assert!(others.applies_to(&user(id, "phone")));
         assert!(!others.applies_to(&user(id, "laptop")));
         assert!(!others.applies_to(&user(ObjectId::new(), "phone")));
+        assert!(Revoked::all(id).applies_to(&user(id, "phone")));
     }
 
     #[test]

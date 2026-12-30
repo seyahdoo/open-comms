@@ -168,11 +168,25 @@ anyone when a person comes back within 5 minutes or after a lost connection.
 
 ### Forgotten password
 
-There is no email involved, so whoever runs the server sets a new one. This prints it and ends the
-person's sessions; they can change it afterwards by clicking their name.
+There is no email involved. There are three ways back into an account, and each signs out its other devices:
+
+- **A link from whoever runs the server.** They open their account window by clicking their name, choose "Reset
+  someone's password" and send the link to the person. It works once, within 24 hours.
+- **A recovery code.** Everyone can make 8 of them in the account window and save them. "Forgot password?" on
+  the sign-in page takes the name, one code and a new password. Each code works once.
+- **A command on the server,** if whoever runs it has forgotten theirs. It prints a new password, which can be
+  changed afterwards in the account window:
 
 ```
 docker compose exec app open-comms reset-password NAME
+```
+
+One person runs the server in this sense: whoever made its first account. On a server from before there were
+reset links, it is the owner of the original guild. Handing over the guild does not change it, because
+these links open an account with all its guilds and conversations. This does:
+
+```
+docker compose exec app open-comms make-runner NAME
 ```
 
 ### From a phone or another computer
@@ -253,6 +267,7 @@ docker compose -p open-comms-test down -v
 | --- | --- |
 | `server/src/auth.rs` | Accounts and login sessions |
 | `server/src/devices.rs` | The devices that an account is signed in on |
+| `server/src/recovery.rs` | Reset links and recovery codes, for people who forgot their password |
 | `server/src/guild.rs` | Guilds and who is in them |
 | `server/src/chat.rs` | Channels, messages, replies, reactions |
 | `server/src/direct.rs` | Direct messages and group chats, which are channels without a guild |
@@ -266,6 +281,7 @@ docker compose -p open-comms-test down -v
 | `server/src/ws.rs` | The WebSocket that carries live updates and voice signalling |
 | `server/src/sfu.rs` | The relay for voice, video and shared screens |
 | `web/src/store.ts` | Client state and actions |
+| `web/src/sign-in.tsx` | Signing in, making an account and choosing a new password |
 | `web/src/account.tsx` | The window for the own account |
 | `web/src/guilds.tsx` | The list of guilds, their settings and invites |
 | `web/src/groups.tsx` | What everyone and the groups in a guild may do |
@@ -296,6 +312,6 @@ conflicting offers to untangle. All media uses a single UDP port.
 - Voice can still cut out on phones while the app is in the background.
 - There is no TURN server, so voice fails on networks that block UDP.
 - After 10 wrong passwords a name is locked for 15 minutes. Someone could use that to keep another
-  person from signing in, though not to sign them out.
+  person from signing in, though not to sign them out, and a recovery code or reset link still works.
 - Guilds cannot be deleted. When the last member leaves a guild, its messages stay in the database, but
   nobody can open it any more.

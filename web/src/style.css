@@ -550,6 +550,26 @@ dialog h2 {
   padding: 8px 4px 16px;
 }
 
+.account-section .row {
+  display: flex;
+  gap: 16px;
+}
+
+.account-section label {
+  width: 100%;
+}
+
+.codes {
+  display: grid;
+  gap: 4px;
+  width: 100%;
+  padding: 12px;
+  border-radius: 8px;
+  background: var(--side);
+  font-family: ui-monospace, monospace;
+  user-select: all;
+}
+
 .devices {
   display: grid;
   gap: 12px;

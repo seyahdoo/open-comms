@@ -3,16 +3,17 @@
 import { useSignal } from '@preact/signals';
 import type { ComponentChildren } from 'preact';
 import { useEffect, useRef } from 'preact/hooks';
-import { api, type Device } from './api';
+import { api, type Device, type Security } from './api';
 import { Icon } from './icons';
 import { Avatar, PictureChoice } from './profile';
+import { RESET } from './sign-in';
 import * as store from './store';
 
 export function Account() {
   const dialog = useRef<HTMLDialogElement>(null);
   /** Shows only the picture and the titles again the next time. */
   const open = useSignal<string | null>(null);
-  const { name } = store.me.value!;
+  const { name, runs_server: runsServer } = store.me.value!;
   const close = () => dialog.current?.close();
   const section = (title: string, content: () => ComponentChildren) => (
     <Section title={title} open={open.value === title} onToggle={(on) => (open.value = on ? title : null)}>
@@ -40,6 +41,13 @@ export function Account() {
           {section('Devices', () => (
             <Devices />
           ))}
+          {section('Recovery codes', () => (
+            <RecoveryCodes />
+          ))}
+          {runsServer &&
+            section('Reset someone’s password', () => (
+              <ResetLink />
+            ))}
           <button class="link" onClick={close}>
             Close
           </button>
@@ -177,6 +185,148 @@ function Devices() {
       <Problem text={error.value} />
     </>
   );
+}
+
+/** Codes that replace a forgotten password. */
+function RecoveryCodes() {
+  const security = useSignal<Security | null>(null);
+  /** Only right after they were made. */
+  const codes = useSignal<string[]>([]);
+  const { error, busy, run } = useAction();
+
+  useEffect(() => void run(async () => void (security.value = await api.security())), []);
+
+  function create(e: SubmitEvent) {
+    e.preventDefault();
+    const data = new FormData(e.currentTarget as HTMLFormElement);
+    void run(async () => {
+      codes.value = (await api.createRecoveryCodes(String(data.get('password')))).codes;
+    });
+  }
+
+  function download() {
+    const about = `Recovery codes for ${store.me.value!.name} at ${location.host}\nEach works once.\n\n`;
+    const file = new Blob([about, codes.value.join('\n'), '\n'], { type: 'text/plain' });
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(file);
+    link.download = 'open-comms-recovery-codes.txt';
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 10_000);
+  }
+
+  if (codes.value.length) {
+    return (
+      <>
+        <p>
+          Save these where you find them without this app. They will not be shown again, and earlier ones
+          no longer work.
+        </p>
+        <ul class="codes">
+          {codes.value.map((code) => (
+            <li key={code}>{code}</li>
+          ))}
+        </ul>
+        <div class="row">
+          <button class="primary" onClick={() => copy(codes.value.join('\n'), 'Recovery codes copied')}>
+            Copy
+          </button>
+          <button class="link" onClick={download}>
+            Download
+          </button>
+        </div>
+      </>
+    );
+  }
+  const left = security.value?.recovery_codes;
+  return (
+    <form onSubmit={create}>
+      <p>
+        With a recovery code you can choose a new password if you forget yours. Each code works once.{' '}
+        {left === 0 && 'You have none yet.'}
+        {!!left && `You have ${left} left. New ones replace them.`}
+      </p>
+      <label>
+        Current password
+        <input name="password" type="password" autocomplete="current-password" required />
+      </label>
+      <Problem text={error.value} />
+      <button class="primary" disabled={busy.value}>
+        Create recovery codes
+      </button>
+    </form>
+  );
+}
+
+/** For whoever runs the server. */
+function ResetLink() {
+  /** Whom the link is for. */
+  const made = useSignal<{ name: string; link: string } | null>(null);
+  const { error, busy, run } = useAction();
+
+  function create(e: SubmitEvent) {
+    e.preventDefault();
+    const data = new FormData(e.currentTarget as HTMLFormElement);
+    const name = String(data.get('person')).trim();
+    void run(async () => {
+      const { code } = await api.createReset(name, String(data.get('password')));
+      made.value = { name, link: `${location.origin}/${RESET}${code}` };
+    });
+  }
+
+  if (made.value) {
+    const { name, link } = made.value;
+    return (
+      <>
+        <p>
+          Send this to {name}, in a way that only they can read it: whoever opens it can take over the
+          account. It works once, within 24 hours.
+        </p>
+        <label>
+          Reset link
+          <input value={link} readOnly onFocus={(e) => e.currentTarget.select()} />
+        </label>
+        <button class="primary" onClick={() => copy(link, 'Reset link copied')}>
+          Copy link
+        </button>
+      </>
+    );
+  }
+  return (
+    <form onSubmit={create}>
+      <p>
+        You run this server, so you can make a link with which someone chooses a new password. Make sure
+        that it is really them who asks.
+      </p>
+      <label>
+        Their name
+        <input name="person" autocomplete="off" autocapitalize="none" list="known-people" required />
+        <datalist id="known-people">
+          {[...store.people.value.keys()]
+            .filter((name) => name !== store.me.value!.name)
+            .map((name) => (
+              <option key={name} value={name} />
+            ))}
+        </datalist>
+      </label>
+      <label>
+        Your own password
+        <input name="password" type="password" autocomplete="current-password" required />
+      </label>
+      <Problem text={error.value} />
+      <button class="primary" disabled={busy.value}>
+        Create reset link
+      </button>
+    </form>
+  );
+}
+
+async function copy(text: string, done: string) {
+  try {
+    await navigator.clipboard.writeText(text);
+    store.notify(done);
+  } catch {
+    store.notify('Select and copy it yourself; the browser did not allow it');
+  }
 }
 
 /** The first match counts, because most browsers also claim to be others. */

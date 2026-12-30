@@ -16,6 +16,17 @@ export interface Device {
   seen_at: number | null;
 }
 
+/** Our own account. */
+export interface Me extends User {
+  /** Whether we can help people who forgot their password. */
+  runs_server: boolean;
+}
+
+export interface Security {
+  /** How many are left. */
+  recovery_codes: number;
+}
+
 export interface Guild {
   id: string;
   name: string;
@@ -305,10 +316,22 @@ export function uploadFile(
 }
 
 export const api = {
-  me: () => call<User>('GET', '/me'),
+  me: () => call<Me>('GET', '/me'),
   register: (name: string, password: string, invite: string) =>
-    call<User>('POST', '/register', { name, password, invite }),
-  login: (name: string, password: string) => call<User>('POST', '/login', { name, password }),
+    call<Me>('POST', '/register', { name, password, invite }),
+  login: (name: string, password: string) => call<Me>('POST', '/login', { name, password }),
+  /** Sets a new password with a recovery code. */
+  recover: (name: string, code: string, password: string) =>
+    call<Me>('POST', '/recover', { name, code, password }),
+  checkReset: (code: string) => call<{ name: string }>('POST', '/resets/check', { code }),
+  useReset: (code: string, password: string) =>
+    call<Me>('POST', '/resets/use', { code, password }),
+  /** For whoever runs the server. `password` is their own. */
+  createReset: (name: string, password: string) =>
+    call<{ code: string }>('POST', '/resets', { name, password }),
+  security: () => call<Security>('GET', '/me/security'),
+  createRecoveryCodes: (password: string) =>
+    call<{ codes: string[] }>('POST', '/me/recovery-codes', { password }),
   setPicture: (picture: Blob) => call<void>('PUT', '/me/picture', picture),
   removePicture: () => call<void>('DELETE', '/me/picture'),
   /** Ourselves and everyone who we see somewhere. */
