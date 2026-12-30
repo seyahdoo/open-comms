@@ -8,6 +8,7 @@ import { FoundMessages } from './found';
 import { ChannelRules } from './groups';
 import { Icon } from './icons';
 import { Avatar } from './profile';
+import { StatusSigns } from './status';
 import * as store from './store';
 
 export function ChannelIcon({ channel }: { channel: Channel }) {
@@ -151,6 +152,7 @@ export function ChannelSettings({ channel }: { channel: Channel }) {
                   <li key={m.id}>
                     <Avatar name={m.name} presence />
                     <span class="name">{m.name}</span>
+                    <StatusSigns name={m.name} text />
                   </li>
                 ))}
               </ul>

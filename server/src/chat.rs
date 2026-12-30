@@ -36,6 +36,7 @@ use crate::{
     preview::{self, Preview},
     push::{KEEP_MESSAGE, Notification, shorten},
     sfu::Command,
+    status,
 };
 
 const PAGE: usize = 50;
@@ -1669,6 +1670,7 @@ async fn try_notify(
         place = format!(" in #{}{place}", channel.name);
     }
     to.remove(&message.author_id);
+    status::keep_reachable(&app.db, &mut to).await?;
     let marks: Vec<MarkDoc> = marks(&app.db)
         .find(doc! { "channel_id": channel._id, "level": { "$in": ["mentions", "none"] } })
         .await?
@@ -1884,7 +1886,7 @@ async fn change_reaction(
 
 /// The emoji becomes a field name, so plain text and MongoDB's special characters must
 /// not get through. ASCII is only valid inside keycaps such as "1️⃣".
-fn is_emoji(s: &str) -> bool {
+pub fn is_emoji(s: &str) -> bool {
     let keycap = s.ends_with('\u{20e3}');
     !s.is_empty()
         && s.len() <= 40

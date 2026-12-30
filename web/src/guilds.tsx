@@ -9,6 +9,7 @@ import { Icon } from './icons';
 import { LaterButton } from './later';
 import { PingCount } from './mention';
 import { Avatar, hueOf } from './profile';
+import { StatusSigns } from './status';
 import * as store from './store';
 
 /** Invite links end in `#invite=CODE`. Browsers do not send that part, so it stays out of logs. */
@@ -289,6 +290,7 @@ export function GuildHeader({ guild }: { guild: Guild }) {
                   <li key={m.id}>
                     <Avatar name={m.name} presence />
                     <span class="name">{m.name}</span>
+                    <StatusSigns name={m.name} text />
                     <GroupNames guild={guild} member={m.id} />
                     {theirs !== 'member' && <small>{theirs === 'owner' ? 'Owner' : 'Admin'}</small>}
                     {m.id !== me && (

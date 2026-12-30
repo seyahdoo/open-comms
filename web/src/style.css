@@ -189,6 +189,56 @@ dialog .presence {
   gap: 4px 16px;
 }
 
+.status {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  max-width: 60%;
+  flex: none;
+  color: var(--dim);
+  font-size: 14px;
+  font-weight: 400;
+}
+
+.status > span:not(.name) {
+  flex: none;
+}
+
+.status .icon {
+  display: block;
+  width: 16px;
+  height: 16px;
+}
+
+.members .status {
+  width: 100%;
+  max-width: 100%;
+  order: 1;
+  padding-left: 38px;
+}
+
+.content > header h1:has(+ .status) {
+  margin-right: 0;
+}
+
+.content > header .status {
+  flex: 0 1 auto;
+  margin-right: auto;
+}
+
+.quiet-choice,
+.quiet-choice form {
+  display: grid;
+  justify-items: start;
+  gap: 8px;
+}
+
+.hours {
+  display: flex;
+  gap: 12px;
+}
+
 .typing {
   height: calc(20px + env(safe-area-inset-bottom));
   padding: 1px 20px 0;
@@ -830,6 +880,16 @@ dialog.wide {
   padding: 4px;
   border-radius: 8px;
   font-weight: 600;
+}
+
+.account-name {
+  display: grid;
+  justify-items: start;
+  min-width: 0;
+}
+
+.account-name .name {
+  max-width: 100%;
 }
 
 .account-button:hover {

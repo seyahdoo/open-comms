@@ -1583,6 +1583,72 @@ test('people see pictures, who is there and who is writing', async ({ browser })
   expect([...ada.errors, ...bob.errors]).toEqual([]);
 });
 
+test('people can set a status, and times when they do not want to be disturbed', async ({ browser }) => {
+  const { people } = await newCrew(browser, 'ada', 'bob');
+  const [ada, bob] = people as [Person, Person];
+  const id = unique();
+  await say(ada.page, `hello ${id}`);
+  const meta = message(bob.page, `hello ${id}`).locator('.meta');
+  const shown = meta.getByRole('img', { name: 'Status: Eating' });
+  const moon = meta.getByRole('img', { name: 'Do not disturb' });
+
+  await ada.page.getByRole('button', { name: `Account: ${ada.name}` }).click();
+  const account = ada.page.getByRole('dialog', { name: 'Account' });
+  await account.getByLabel('Emoji').selectOption('🍕');
+  await account.getByLabel('Status').fill('Eating');
+  await account.getByLabel('How long').selectOption('For 1 hour');
+  await account.getByRole('button', { name: 'Set status' }).click();
+  await expect(shown).toHaveText('🍕');
+  await expect(account.getByText(/^Goes away (today|tomorrow) at/)).toBeVisible();
+
+  // Pausing by hand, and going on.
+  await account.getByRole('button', { name: 'Pause notifications…' }).click();
+  await ada.page.getByRole('dialog', { name: 'Pause notifications until' }).getByRole('button', { name: 'In 1 hour' }).click();
+  await expect(moon).toBeVisible();
+  await expect(account.getByText('Paused until')).toBeVisible();
+  if (process.env.SHOTS) await ada.page.screenshot({ path: `${process.env.SHOTS}/status-account.png` });
+  await openChat(bob.page, ada.name);
+  await expect(bob.page.locator('.content > header')).toContainText('Eating');
+  if (process.env.SHOTS) await bob.page.screenshot({ path: `${process.env.SHOTS}/status-chat.png` });
+  await account.getByRole('button', { name: 'Resume' }).click();
+  const chat = bob.page.getByRole('navigation').getByRole('button', { name: ada.name });
+  await expect(chat.getByRole('img', { name: 'Do not disturb' })).toHaveCount(0);
+
+  // Hours that include this moment, also around midnight.
+  const clock = (hours: number) => {
+    const at = new Date(Date.now() + hours * 3_600_000);
+    return `${String(at.getHours()).padStart(2, '0')}:${String(at.getMinutes()).padStart(2, '0')}`;
+  };
+  await account.getByLabel('Every day from').fill(clock(-1));
+  await account.getByLabel('to', { exact: true }).fill(clock(1));
+  await account.getByRole('button', { name: 'Turn on hours' }).click();
+  await expect(chat.getByRole('img', { name: 'Do not disturb' })).toBeVisible();
+  await account.getByLabel('Every day from').fill(clock(1));
+  await account.getByLabel('to', { exact: true }).fill(clock(2));
+  await account.getByRole('button', { name: 'Change hours' }).click();
+  await expect(chat.getByRole('img', { name: 'Do not disturb' })).toHaveCount(0);
+
+  // A status goes away by itself, for everyone.
+  const { request } = ada.context;
+  const set = (status: object) => request.put('/api/me/status', { data: status });
+  expect((await set({ emoji: '🎧', text: 'Soon over', until: Date.now() + 1500 })).status()).toBe(204);
+  await expect(chat.getByRole('img', { name: 'Status: Soon over' })).toBeVisible();
+  await expect(chat.getByRole('img', { name: 'Status: Soon over' })).toHaveCount(0);
+  await expect(account.getByRole('button', { name: 'Clear status' })).toHaveCount(0);
+  for (const wrong of [
+    { emoji: 'x', text: 'x' },
+    { emoji: '🎧', text: ' ' },
+    { emoji: '🎧', text: 'x'.repeat(81) },
+    { emoji: '🎧', text: 'x', until: 1 },
+  ]) {
+    expect((await set(wrong)).status()).toBe(400);
+  }
+  for (const hours of [{ from: 60, to: 60, zone: 'UTC' }, { from: 0, to: 1440, zone: 'UTC' }, { from: 0, to: 1, zone: 'x' }]) {
+    expect((await request.put('/api/me/quiet', { data: { until: null, hours } })).status()).toBe(400);
+  }
+  expect([...ada.errors, ...bob.errors]).toEqual([]);
+});
+
 test('messages can be kept for later, with a reminder, or be sent later', async ({ browser }) => {
   const { people, guild } = await newCrew(browser, 'ada', 'bob');
   const [ada, bob] = people as [Person, Person];

@@ -13,6 +13,7 @@ mod profile;
 mod push;
 mod search;
 mod sfu;
+mod status;
 mod ws;
 
 use std::sync::Arc;
@@ -113,6 +114,7 @@ async fn main() -> anyhow::Result<()> {
 
     tokio::spawn(profile::watch(app.clone()));
     tokio::spawn(later::watch(app.clone()));
+    tokio::spawn(status::watch(app.clone()));
 
     let api = Router::new()
         .route("/health", get(|| async { "ok" }))
@@ -125,6 +127,8 @@ async fn main() -> anyhow::Result<()> {
             "/me/picture",
             put(profile::set_picture).delete(profile::remove_picture),
         )
+        .route("/me/status", put(status::set).delete(status::clear))
+        .route("/me/quiet", get(status::quiet).put(status::set_quiet))
         .route("/profiles", get(profile::list))
         .route("/pictures/{id}", get(profile::picture))
         .route("/guilds", get(guild::list).post(guild::create))

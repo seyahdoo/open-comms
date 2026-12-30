@@ -37,6 +37,7 @@ use crate::{
     chat::{self, ChannelDoc},
     error::{Error, Result},
     events::Participant,
+    status,
 };
 
 /// How long a push service keeps trying to reach a device that is off.
@@ -176,6 +177,9 @@ impl Push {
         };
         to.remove(&user.id);
         to.retain(|id| !present.iter().any(|p| p.user_id == id.to_hex()));
+        if let Err(e) = status::keep_reachable(db, &mut to).await {
+            return warn!("cannot send notifications: {e}");
+        }
         let mut names: Vec<&str> = present.iter().map(|p| p.name.as_str()).collect();
         names.sort_unstable();
         names.dedup();

@@ -14,6 +14,7 @@ import { Avatar, PictureChoice } from './profile';
 import { SearchButton } from './search';
 import { connected } from './socket';
 import * as sound from './sound';
+import { QuietChoice, StatusChoice, StatusSigns } from './status';
 import * as store from './store';
 import { TextChannel } from './text';
 import * as voice from './voice';
@@ -148,6 +149,7 @@ function Main() {
           </button>
           {channel && <ChannelIcon channel={channel} />}
           <h1>{channel && store.titleOf(channel)}</h1>
+          {channel?.kind === 'direct' && <StatusSigns name={store.titleOf(channel)} text />}
           {!connected.value && <span class="offline">Reconnecting…</span>}
           {store.loaded.value && <SearchButton />}
           {channel && (
@@ -300,6 +302,7 @@ function DeviceButtons() {
 function Account() {
   const dialog = useRef<HTMLDialogElement>(null);
   const error = useSignal('');
+  const open = useSignal(false);
   const { name } = store.me.value!;
 
   async function submit(e: SubmitEvent) {
@@ -323,15 +326,23 @@ function Account() {
       <button
         class="account-button"
         aria-label={`Account: ${name}`}
-        title="Picture and password"
-        onClick={() => dialog.current?.showModal()}
+        title="Picture, status and password"
+        onClick={() => {
+          open.value = true;
+          dialog.current?.showModal();
+        }}
       >
         <Avatar name={name} />
-        <span class="name">{name}</span>
+        <span class="account-name">
+          <span class="name">{name}</span>
+          <StatusSigns name={name} />
+        </span>
       </button>
-      <dialog ref={dialog} aria-label="Account">
+      <dialog ref={dialog} aria-label="Account" onClose={() => (open.value = false)}>
         <div class="forms">
           <PictureChoice />
+          <StatusChoice />
+          {open.value && <QuietChoice />}
           <form onSubmit={submit}>
             <h2>Change password</h2>
             <label>

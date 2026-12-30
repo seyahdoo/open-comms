@@ -11,6 +11,7 @@ import { useSuggestions } from './mention';
 import { Menu } from './menu';
 import { Previews } from './previews';
 import { Avatar, Typing } from './profile';
+import { StatusSigns } from './status';
 import * as store from './store';
 
 const EMOJI = [...'👍👎😂😍😮😢😡🎉🔥👀🙏👏💯✅❌🚀🤔😎🥳💡☕🐛💜🤝'];
@@ -240,6 +241,7 @@ function MessageRow({ message, children }: { message: Message; children?: Compon
         <div class="message-own">
           <div class="meta">
             <strong>{message.author_name}</strong>
+            <StatusSigns name={message.author_name} />
             <time dateTime={sent.toISOString()} title={sent.toLocaleString()}>
               {sent.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
             </time>

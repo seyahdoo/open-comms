@@ -231,6 +231,30 @@ export interface Person extends User {
   /** Id of the picture. */
   picture: string | null;
   presence: Presence;
+  status: {
+    emoji: string;
+    text: string;
+    /** When it goes away by itself. */
+    until: number | null;
+  } | null;
+  /** Whether they get no notifications at the moment. */
+  quiet: boolean;
+}
+
+/** When we get no notifications. */
+export interface QuietTimes {
+  /** Paused by hand until this moment. */
+  until: number | null;
+  /** Every day. */
+  hours: Hours | null;
+}
+
+export interface Hours {
+  /** In minutes since midnight. When the end is before the start, it is on the next day. */
+  from: number;
+  to: number;
+  /** Such as `Europe/Istanbul`. */
+  zone: string;
 }
 
 export type ClientMsg =
@@ -315,6 +339,11 @@ export const api = {
   login: (name: string, password: string) => call<User>('POST', '/login', { name, password }),
   setPicture: (picture: Blob) => call<void>('PUT', '/me/picture', picture),
   removePicture: () => call<void>('DELETE', '/me/picture'),
+  setStatus: (emoji: string, text: string, until: Date | null) =>
+    call<void>('PUT', '/me/status', { emoji, text, until: until?.getTime() }),
+  clearStatus: () => call<void>('DELETE', '/me/status'),
+  quiet: () => call<QuietTimes>('GET', '/me/quiet'),
+  setQuiet: (times: QuietTimes) => call<void>('PUT', '/me/quiet', times),
   /** Ourselves and everyone who we see somewhere. */
   profiles: () => call<Person[]>('GET', '/profiles'),
   changePassword: (current: string, next: string) =>

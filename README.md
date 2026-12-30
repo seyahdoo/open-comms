@@ -86,6 +86,13 @@ A click on your name lets you choose a picture. The dot next to people shows whe
 means online, half yellow means that they have not had the app on screen for 5 minutes, and an empty one means
 that they do not have it open. While someone writes, the others in the channel see it below the input.
 
+The same window sets a status, such as "In a meeting", which can go away by itself.
+
+"Do not disturb" there stops the notifications on all your devices, once until a time you choose, or every day
+between two times. The hours follow the time zone of the device you set them on. Others see a moon next to your
+name. What you missed is marked as unread, but not sent later. Reminders and problems with your scheduled
+messages still arrive.
+
 ### Search
 
 The magnifying glass on top, or Ctrl+K, finds messages in everything you can see. A message has to contain all
@@ -263,6 +270,7 @@ docker compose -p open-comms-test down -v
 | `server/src/files.rs` | Files in messages |
 | `server/src/search.rs` | Finds messages |
 | `server/src/profile.rs` | Profile pictures, and who is online |
+| `server/src/status.rs` | Statuses, and times without notifications |
 | `server/src/later.rs` | Saved messages, reminders and scheduled messages |
 | `server/src/push.rs` | Notifications for devices that do not have the app on screen |
 | `server/src/ws.rs` | The WebSocket that carries live updates and voice signalling |
