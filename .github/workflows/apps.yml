@@ -138,8 +138,9 @@ jobs:
           key: macos-${{ hashFiles('Cargo.lock') }}
       - name: Install
         run: |
-          brew tap mongodb/brew
-          brew install --quiet xcodegen mongodb/brew/mongodb-community@7.0
+          brew install --quiet xcodegen
+          mkdir /tmp/mongo
+          curl -sSf https://fastdl.mongodb.org/osx/mongodb-macos-arm64-7.0.14.tgz | tar -xz -C /tmp/mongo --strip-components 1
       - name: Build
         run: |
           cargo build &
@@ -151,7 +152,7 @@ jobs:
       - name: Start a server and a friend
         run: |
           mkdir -p /tmp/db e2e/results
-          "$(brew --prefix mongodb-community@7.0)/bin/mongod" --dbpath /tmp/db > /tmp/mongo.log &
+          /tmp/mongo/bin/mongod --dbpath /tmp/db > /tmp/mongo.log &
           sleep 5
           export MEDIA_HOST=$(ipconfig getifaddr en0)
           target/debug/open-comms > /tmp/server.log 2>&1 &
@@ -169,7 +170,7 @@ jobs:
             -resultBundlePath ../../e2e/results/ios.xcresult 2>&1 | grep -vE '^\s*$' | tail -80
       - if: always()
         run: |
-          cat /tmp/friend.log /tmp/server.log | tail -40
+          cat /tmp/friend.log /tmp/server.log | tail -40 || true
           cd e2e/results && xcrun xcresulttool export attachments --path ios.xcresult --output-path ios || true
           rm -rf ios.xcresult
       - if: always() # TEMPORARY
