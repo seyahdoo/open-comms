@@ -4,8 +4,9 @@ name: Android app
 on:
   pull_request:
     paths: &paths
-      - apps/**
-      - e2e/apps/**
+      - apps/android/**
+      - e2e/apps/android.mjs
+      - e2e/apps/friend.mjs
       - web/src/native.ts
       - .github/workflows/apps.yml
   push:
@@ -115,6 +116,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          gh release view apps > /dev/null 2>&1 || gh release create apps --title 'Android app' \
-            --notes 'The newest Open Comms for Android. Open the .apk on the phone to install it.'
+          gh release view apps > /dev/null 2>&1 || gh release create apps --title 'Apps' \
+            --notes 'The newest apps. Open the .apk on an Android phone, or the .exe on a computer with Windows.'
           gh release upload apps open-comms.apk --clobber

@@ -39,7 +39,7 @@ export const busy = signal(false);
 const VOICE_JOINS = 'notify-voice-joins';
 export const voiceJoins = signal(localStorage.getItem(VOICE_JOINS) === 'on');
 
-/** Whether they were turned on in our own app. Browsers know this themselves. */
+/** Whether they were turned on or off in our own app. Browsers know this themselves. */
 const IN_APP = 'notify-in-app';
 
 let worker: Promise<ServiceWorkerRegistration> | undefined;
@@ -64,7 +64,9 @@ export function prepare(openChannel: (id: string) => void) {
  */
 export async function restore() {
   if (native.inApp) {
-    const active = localStorage.getItem(IN_APP) === 'on';
+    const chosen = localStorage.getItem(IN_APP);
+    // The app for Windows needs no permission, and people expect them from it.
+    const active = native.onDesktop ? chosen !== 'off' : chosen === 'on';
     notifications.value = active ? 'on' : 'off';
     if (active) await subscribeApp();
     return;
@@ -111,6 +113,7 @@ export async function setVoiceJoins(on: boolean) {
 export async function turnOff() {
   await api.unsubscribe();
   await dropSubscription();
+  if (native.onDesktop) localStorage.setItem(IN_APP, 'off');
 }
 
 /** For signing out, after which the server no longer has the address either. */
@@ -127,6 +130,8 @@ export async function dropSubscription() {
 }
 
 async function subscribeApp() {
+  // The server hands them to this page, which passes them on. See `Subscription` in push.rs.
+  if (native.onDesktop) return api.subscribe({}, voiceJoins.value);
   const { key } = await api.pushKey();
   await api.subscribe(await native.subscribe(key), voiceJoins.value, true);
 }

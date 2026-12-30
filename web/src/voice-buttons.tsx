@@ -5,6 +5,7 @@ import { useLayoutEffect, useRef } from 'preact/hooks';
 import { Icon } from './icons';
 import { Soundboard } from './soundboard';
 import { filterFailed } from './microphone';
+import { onDesktop } from './native';
 import * as sound from './sound';
 import { settings, type SoundSettings } from './sound-settings';
 import * as store from './store';
@@ -207,8 +208,11 @@ function SoundOptions() {
                 </button>
               </p>
               <small>
-                The key only works while this window is in front. A key that writes something does not work in a
-                text field. You can also hold the button next to the microphone.
+                {onDesktop
+                  ? 'The key also works while you are in another program, which notices it too. '
+                  : 'The key only works while this window is in front. '}
+                A key that writes something does not work in a text field here. You can also hold the button next
+                to the microphone.
               </small>
             </>
           )}

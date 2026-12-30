@@ -1,4 +1,4 @@
-// Someone on a computer whom the phone in these tests talks to.
+// Someone on a computer whom the app in these tests talks to. The app signs in as `phone`.
 //
 // Needs a new server at BASE_URL, and INVITE from `open-comms invite`.
 

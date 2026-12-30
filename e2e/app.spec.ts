@@ -4314,6 +4314,49 @@ test('calling someone rings until they answer or decline', async ({ browser }) =
   expect([...ada.errors, ...bob.errors]).toEqual([]);
 });
 
+test('the app for Windows gets notifications from the page', async ({ browser }) => {
+  const ada = await newUser(browser, 'ada');
+  const context = await browser.newContext();
+  contexts.push(context);
+  // Does what the app does around the page.
+  await context.addInitScript(() => {
+    const w = window as any;
+    w.received = [];
+    w.openCommsApp = {
+      postMessage: (text: string) => w.received.push(JSON.parse(text)),
+      listen: (receive: (text: string) => void) => (w.tell = (m: object) => receive(JSON.stringify(m))),
+    };
+  });
+  const page = await context.newPage();
+  const received = (type: string) =>
+    page.evaluate((type) => (window as any).received.filter((m: any) => m.type === type), type);
+  const invite = await newInvite(browser);
+  await context.request.post('/api/register', { data: { name: `bob-${unique()}`, password: PASSWORD, invite } });
+  await page.goto('/');
+  // Unlike in browsers, they are on from the start.
+  await expect(page.getByRole('button', { name: 'Notification settings' })).toBeVisible();
+
+  const channels = await (await ada.context.request.get('/api/channels')).json();
+  const general = channels.find((c: any) => c.name === 'general').id;
+  const write = (body: string) => ada.context.request.post(`/api/channels/${general}/messages`, { data: { body } });
+  await write(`on screen ${unique()}`);
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'hidden', { value: true });
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await page.waitForTimeout(500);
+  const text = `in the background ${unique()}`;
+  await write(text);
+  await expect.poll(async () => (await received('notify')).map((m: any) => m.body)).toEqual([text]);
+
+  // Turned off, they stay off.
+  await page.getByRole('button', { name: 'Notification settings' }).click();
+  await page.getByRole('button', { name: 'Turn off notifications' }).click();
+  await expect(page.getByRole('button', { name: 'Turn on notifications' })).toBeVisible();
+  await page.reload();
+  await expect(page.getByRole('button', { name: 'Turn on notifications' })).toBeVisible();
+});
+
 test('the app for Android can ring, hang up and turn on notifications', async ({ browser }) => {
   test.setTimeout(120_000);
   const ada = await newUser(browser, 'ada');
