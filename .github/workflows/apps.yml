@@ -141,6 +141,12 @@ jobs:
       - name: Install
         run: |
           brew install --quiet xcodegen
+          # The Mac has nothing to play sound on, and the system stops apps that do not play any.
+          system_profiler SPAudioDataType
+          brew install --quiet --cask blackhole-2ch
+          sudo killall coreaudiod
+          sleep 5
+          system_profiler SPAudioDataType
           mkdir /tmp/mongo
           curl -sSf https://fastdl.mongodb.org/osx/mongodb-macos-arm64-7.0.14.tgz | tar -xz -C /tmp/mongo --strip-components 1
       - name: Build
@@ -173,6 +179,9 @@ jobs:
       - if: always()
         run: |
           cat /tmp/friend.log /tmp/server.log | tail -40 || true
+          xcrun simctl spawn booted log show --style compact --last 8m --predicate \
+            '(process == "OpenComms" OR process == "runningboardd" OR process == "audiomxd" OR process == "mediaserverd") AND (eventMessage CONTAINS[c] "suspen" OR eventMessage CONTAINS[c] "interrupt" OR eventMessage CONTAINS[c] "opencomms" OR eventMessage CONTAINS[c] "foreground assertion")' \
+            | cut -c1-300 | tail -250 || true # TEMPORARY
           cd e2e/results && xcrun xcresulttool export attachments --path ios.xcresult --output-path ios || true
           rm -rf ios.xcresult
       - if: always() # TEMPORARY
