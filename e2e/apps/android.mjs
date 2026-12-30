@@ -39,12 +39,17 @@ const notifications = () => shell('dumpsys notification --noredact');
 
 /** Presses something outside of the page, such as a button of a notification. */
 async function tap(text) {
-  const [x, y] = await until(`"${text}" on the screen`, () => {
+  let screen = '';
+  const find = () => {
     shell('uiautomator dump /sdcard/ui.xml >/dev/null 2>&1; true');
-    const screen = shell('cat /sdcard/ui.xml');
+    screen = shell('cat /sdcard/ui.xml');
     const node = screen.match(/<node [^>]*>/g)?.find((n) => n.toLowerCase().includes(`text="${text.toLowerCase()}"`));
     const [, left, top, right, bottom] = node?.match(/bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/) ?? [];
     return node && [(+left + +right) >> 1, (+top + +bottom) >> 1];
+  };
+  const [x, y] = await until(`"${text}" on the screen`, find).catch((e) => {
+    e.message += `, but ${screen.match(/text="[^"]+"/g)}`;
+    throw e;
   });
   shell(`input tap ${x} ${y}`);
 }
