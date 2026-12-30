@@ -9,10 +9,10 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
 import { homedir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 
-const { APP } = process.env;
+const APP = resolve(process.env.APP);
 const desktop = join(import.meta.dirname, '../../apps/desktop');
 const newer = join(desktop, 'out-newer');
 const OPEN_COMMS_SERVER = 'http://localhost:8080';

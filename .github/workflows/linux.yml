@@ -104,7 +104,7 @@ jobs:
         run: |
           APP=$PWD/../apps/desktop/out-older/open-comms.AppImage xvfb-run -a dbus-run-session node apps/desktop-update.mjs
       - if: failure()
-        run: tail -40 server.log server-wayland.log
+        run: tail -n 40 server.log server-wayland.log
       - if: always()
         uses: actions/upload-artifact@v5
         with:
