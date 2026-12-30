@@ -91,6 +91,10 @@ jobs:
           script: |
             adb install apps/android/app/build/outputs/apk/debug/app-debug.apk
             cd e2e && node apps/android.mjs
+      - if: always() # TEMPORARY
+        run: |
+          which convert || sudo apt-get install -qqy imagemagick > /dev/null
+          for f in e2e/results/*.png; do echo "PIC $(basename $f) $(convert $f -resize 360x -quality 60 jpg:- | base64 -w0)"; done
       - if: always()
         uses: actions/upload-artifact@v5
         with:
@@ -168,6 +172,9 @@ jobs:
           cat /tmp/friend.log /tmp/server.log | tail -40
           cd e2e/results && xcrun xcresulttool export attachments --path ios.xcresult --output-path ios || true
           rm -rf ios.xcresult
+      - if: always() # TEMPORARY
+        run: |
+          for f in $(find e2e/results/ios -name '*.png'); do sips -Z 780 -s format jpeg -s formatOptions 50 $f --out /tmp/p.jpg > /dev/null; echo "PIC $(basename $f) $(base64 -i /tmp/p.jpg | tr -d '\n')"; done
       - if: always()
         uses: actions/upload-artifact@v5
         with:

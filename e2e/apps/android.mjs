@@ -76,7 +76,7 @@ try {
     await page.getByLabel('Password').fill(PASSWORD);
     await shot('sign-in');
     await page.getByRole('button', { name: 'Sign in', exact: true }).click();
-    await page.getByText('general').first().waitFor();
+    await page.getByRole('button', { name: 'Channels', exact: true }).waitFor();
     return page;
   });
   const menu = phone.getByRole('button', { name: 'Channels', exact: true });
