@@ -20,8 +20,7 @@ type Block =
 /** Marks count only next to a word, so `2 * 3 * 4` and `snake_case_name` stay as they are. */
 const INLINE = new RegExp(
   [
-    // The letters are those that the server allows in names.
-    /(?<![\p{Alphabetic}\p{N}])@(?<name>[\p{Alphabetic}\p{N}._-]+)/u,
+    /(?<![\p{Alphabetic}\p{N}])(?<at>@)(?=\S)/u,
     /(?<!`)(?<ticks>`{1,3})(?!`)(?<code>.+?)(?<!`)\k<ticks>(?!`)/,
     /(?<link>https?:\/\/[^\s<>"]*[^\s<>".,:;!?)\]}'*~])/,
     /\*\*(?=\S)(?<strong>.+?)(?<=\S)\*\*(?!\*)/,
@@ -37,19 +36,31 @@ const INLINE = new RegExp(
 /** Nobody needs more, and without a limit a message could be built to stall the app. */
 const MAX_DEPTH = 4;
 
-/** `names` are the people who are mentioned, in lowercase. Others stay plain text. */
-export function parseInline(text: string, names: string[] = [], depth = 0): Inline[] {
+/** The longest of these names with which a text starts, as it is written there. */
+function nameAt(text: string, names: Names): string | undefined {
+  const found = [...names.keys()].filter((name) => {
+    const start = text.slice(0, name.length);
+    return start.toLowerCase() === name && !/^[\p{L}\p{N}]/u.test(text.slice(name.length));
+  });
+  const longest = found.sort((a, b) => b.length - a.length)[0];
+  return longest && text.slice(0, longest.length);
+}
+
+/** Who is mentioned in a message, in lowercase, and whether that includes us. */
+export type Names = ReadonlyMap<string, boolean>;
+const NOBODY: Names = new Map();
+
+/** Only `names` count as mentions. Others stay plain text. */
+export function parseInline(text: string, names: Names = NOBODY, depth = 0): Inline[] {
   if (depth === MAX_DEPTH) return [text];
   const parts: Inline[] = [];
   let end = 0;
   for (const match of text.matchAll(INLINE)) {
-    const { name, code, link, strong, s, star, low } = match.groups!;
-    if (name !== undefined) {
-      // Signs at the end belong to the name or to the sentence.
-      let known = name;
-      while (known && !names.includes(known.toLowerCase())) {
-        known = /[._-]$/.test(known) ? known.slice(0, -1) : '';
-      }
+    // Names of groups can have signs in them that mean something elsewhere.
+    if (match.index < end) continue;
+    const { at, code, link, strong, s, star, low } = match.groups!;
+    if (at !== undefined) {
+      const known = nameAt(text.slice(match.index + 1), names);
       if (!known) continue;
       if (match.index > end) parts.push(text.slice(end, match.index));
       end = match.index + 1 + known.length;
@@ -111,18 +122,26 @@ function parse(body: string, quoted = false): Block[] {
 
 /** A message as people see it. */
 export function Formatted({ message }: { message: Message }) {
-  const names = message.mentions.map((m) => m.name.toLowerCase());
-  if (message.everyone) names.push('everyone');
+  const own = store.me.value?.id;
+  const names = new Map([
+    ...message.groups.map((g) => {
+      // Not who was in it at that time, because that is only known for all groups together.
+      const home = store.guilds.value.flatMap((h) => h.groups).find((h) => h.id === g.id);
+      const ours = message.in_groups.includes(own ?? '') && home?.member_ids.includes(own ?? '');
+      return [g.name.toLowerCase(), !!ours] as const;
+    }),
+    ...message.mentions.map((m) => [m.name.toLowerCase(), m.id === own] as const),
+  ]);
+  if (message.everyone) names.set('everyone', true);
   return <FormattedText body={message.body} names={names} />;
 }
 
-/** `names` are the people who are mentioned, in lowercase. */
-export function FormattedText({ body, names = [] }: { body: string; names?: string[] }) {
+export function FormattedText({ body, names = NOBODY }: { body: string; names?: Names }) {
   return <div class="body">{showBlocks(parse(body), names)}</div>;
 }
 
-function showBlocks(blocks: Block[], names: string[]): ComponentChildren {
-  const inline = (text: string) => showInline(parseInline(text, names));
+function showBlocks(blocks: Block[], names: Names): ComponentChildren {
+  const inline = (text: string) => showInline(parseInline(text, names), names);
   return blocks.map((block, i) => {
     switch (block.kind) {
       case 'text':
@@ -145,15 +164,14 @@ function showBlocks(blocks: Block[], names: string[]): ComponentChildren {
   });
 }
 
-function showInline(parts: Inline[]): ComponentChildren {
+function showInline(parts: Inline[], names: Names): ComponentChildren {
   return parts.map((part, i) => {
     if (typeof part === 'string') return part;
     switch (part.kind) {
       case 'code':
         return <code key={i}>{part.text}</code>;
       case 'mention': {
-        const wanted = part.text.toLowerCase();
-        const own = wanted === 'everyone' || wanted === store.me.value?.name.toLowerCase();
+        const own = names.get(part.text.toLowerCase());
         return (
           <span key={i} class={`mention ${own ? 'own' : ''}`}>
             @{part.text}
@@ -186,7 +204,7 @@ function showInline(parts: Inline[]): ComponentChildren {
       }
       default: {
         const Tag = part.kind;
-        return <Tag key={i}>{showInline(part.children)}</Tag>;
+        return <Tag key={i}>{showInline(part.children, names)}</Tag>;
       }
     }
   });

@@ -187,6 +187,12 @@ pub struct MessageDoc {
     /// Who is mentioned by name.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     mentions: Vec<Mention>,
+    /// The groups that are mentioned.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    groups: Vec<Mention>,
+    /// Who was in these groups at that time, and could see the channel.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    in_groups: Vec<ObjectId>,
     /// Whether it mentions everyone in the channel.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     everyone: bool,
@@ -269,6 +275,8 @@ pub struct Message {
     files: Vec<Attachment>,
     forwarded: Option<Forwarded>,
     mentions: Vec<Member>,
+    groups: Vec<Member>,
+    in_groups: Vec<String>,
     everyone: bool,
     reply_to: Option<String>,
 }
@@ -334,14 +342,9 @@ impl From<MessageDoc> for Message {
             previews: m.previews,
             files: m.files,
             forwarded: m.forwarded,
-            mentions: m
-                .mentions
-                .into_iter()
-                .map(|m| Member {
-                    id: m.id.to_hex(),
-                    name: m.name,
-                })
-                .collect(),
+            mentions: m.mentions.into_iter().map(Member::from).collect(),
+            groups: m.groups.into_iter().map(Member::from).collect(),
+            in_groups: m.in_groups.iter().map(|id| id.to_hex()).collect(),
             everyone: m.everyone,
             reply_to: m.reply_to.map(|id| id.to_hex()),
         }
@@ -718,6 +721,7 @@ async fn count_pings(
             if channel.guild_id.is_some() {
                 let own = [
                     doc! { "mentions.id": user },
+                    doc! { "in_groups": user },
                     doc! { "everyone": true },
                     doc! { "reply_to": user },
                 ];
@@ -1467,7 +1471,7 @@ pub async fn create(
     let (to, channel_id) = (channel.audience(), channel._id);
     let has_more = !input.files.is_empty() || input.forward.is_some();
     let body = valid_body(&input.body, has_more)?;
-    let (mentions, everyone) = mentions_in(app, &channel, user.id, body).await?;
+    let mentioned = mentions_in(app, &channel, user.id, body).await?;
 
     let mut message = MessageDoc {
         _id: id,
@@ -1486,8 +1490,10 @@ pub async fn create(
         previews: Vec::new(),
         files: Vec::new(),
         forwarded: None,
-        mentions,
-        everyone,
+        mentions: mentioned.people,
+        groups: mentioned.groups,
+        in_groups: mentioned.in_groups,
+        everyone: mentioned.everyone,
         reply_to: None,
     };
 
@@ -1560,32 +1566,53 @@ pub async fn create(
     Ok(message)
 }
 
+/// Who a message is for in particular.
+#[derive(Default)]
+struct Mentioned {
+    people: Vec<Mention>,
+    groups: Vec<Mention>,
+    in_groups: Vec<ObjectId>,
+    everyone: bool,
+}
+
 /// Who a message by this author in this channel mentions. For those who may not mention
-/// everyone, `@everyone` is only text.
+/// everyone, `@everyone` and the names of groups are only text.
 async fn mentions_in(
     app: &App,
     channel: &ChannelDoc,
     author: ObjectId,
     body: &str,
-) -> Result<(Vec<Mention>, bool)> {
+) -> Result<Mentioned> {
     if !body.contains('@') {
-        return Ok((Vec::new(), false));
+        return Ok(Mentioned::default());
     }
-    let (_, people) = reach(&app.db, channel).await?;
-    let people = guild::names(&app.db, people).await?.into_iter();
-    let people = people.filter_map(|(id, name)| {
-        let id = ObjectId::parse_str(id).ok()?;
-        Some(Mention { id, name })
-    });
-    let (mentions, everyone) = mention::find(body, people.collect());
-    let allowed = match channel.guild_id {
-        Some(guild) if everyone => {
-            let what = Permission::MentionEveryone;
-            guild::allows(&app.db, guild, &channel.rules, &[author], what).await?
+    let (_, audience) = reach(&app.db, channel).await?;
+    let people = guild::names(&app.db, audience.clone()).await?.into_iter();
+    let people: Vec<Mention> = people
+        .filter_map(|(id, name)| {
+            let id = ObjectId::parse_str(id).ok()?;
+            Some(Mention { id, name })
+        })
+        .collect();
+    let mut groups = Vec::new();
+    let mut allowed = true;
+    if let Some(guild) = channel.guild_id {
+        let what = Permission::MentionEveryone;
+        allowed = guild::allows(&app.db, guild, &channel.rules, &[author], what).await?;
+        if allowed {
+            groups = guild::groups(&app.db, guild).await?;
         }
-        _ => true,
-    };
-    Ok((mentions, everyone && allowed))
+    }
+    let names: Vec<Mention> = groups.iter().map(|(group, _)| group.clone()).collect();
+    let found = mention::find(body, &people, &names);
+    let members = groups.iter().filter(|(g, _)| found.groups.contains(g));
+    let members: HashSet<ObjectId> = members.flat_map(|(_, members)| members).copied().collect();
+    Ok(Mentioned {
+        in_groups: members.intersection(&audience).copied().collect(),
+        people: found.people,
+        groups: found.groups,
+        everyone: found.everyone && allowed,
+    })
 }
 
 /// Adds previews of the links in a message once they are there.
@@ -1685,7 +1712,10 @@ async fn try_notify(
         if level == Level::None {
             continue;
         }
-        if message.everyone || message.mentions.iter().any(|m| m.id == person) {
+        if message.everyone
+            || message.in_groups.contains(&person)
+            || message.mentions.iter().any(|m| m.id == person)
+        {
             mentioned.insert(person);
         } else if message.reply_to == Some(person) {
             answered.insert(person);
@@ -1751,11 +1781,15 @@ pub async fn edit_message(
     let has_more = |m: &MessageDoc| !m.files.is_empty() || m.forwarded.is_some();
     let body = valid_body(&input.body, before.as_ref().is_some_and(has_more))?;
     // Only for how it looks. Nobody is notified of a change.
-    let (mentions, everyone) = mentions_in(&app, &channel, user.id, body).await?;
-    let mentions = bson::serialize_to_bson(&mentions).map_err(|e| Error::Internal(e.into()))?;
-    let mut change = doc! {
-        "$set": { "body": body, "edited": true, "mentions": mentions, "everyone": everyone },
-    };
+    let mentioned = mentions_in(&app, &channel, user.id, body).await?;
+    let mut change = doc! { "$set": {
+        "body": body,
+        "edited": true,
+        "mentions": to_bson(&mentioned.people)?,
+        "groups": to_bson(&mentioned.groups)?,
+        "in_groups": mentioned.in_groups,
+        "everyone": mentioned.everyone,
+    } };
     let new_links = before.is_some_and(|m| preview::links(&m.body) != preview::links(body));
     if new_links {
         change.insert("$unset", doc! { "previews": "" });
@@ -1778,7 +1812,7 @@ pub async fn delete_message(
         "$set": { "body": "", "reactions": {}, "deleted": true },
         "$unset": {
             "pinned_at": "", "previews": "", "files": "", "mentions": "", "everyone": "",
-            "forwarded": "",
+            "forwarded": "", "groups": "", "in_groups": "",
         },
     };
     let id = parse_id(&id)?;

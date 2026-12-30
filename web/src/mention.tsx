@@ -12,9 +12,15 @@ import * as store from './store';
 const EVERYONE = 'everyone';
 const MAX_SHOWN = 6;
 
+interface Suggestion {
+  name: string;
+  /** Who that is, unless it is one person. */
+  many?: string;
+}
+
 /** Suggests names while someone writes `@` and the start of one. */
 export function useSuggestions(input: RefObject<HTMLTextAreaElement | null>, channel: Channel) {
-  const names = useSignal<string[] | null>(null);
+  const names = useSignal<Suggestion[] | null>(null);
   /** What is written after the `@`. Null when the cursor is not at a name. */
   const typed = useSignal<string | null>(null);
   const chosen = useSignal(0);
@@ -23,15 +29,24 @@ export function useSuggestions(input: RefObject<HTMLTextAreaElement | null>, cha
     typed.value === null
       ? []
       : (names.value ?? [])
-          .filter((name) => name.toLowerCase().startsWith(typed.value!.toLowerCase()))
+          .filter(({ name }) => name.toLowerCase().startsWith(typed.value!.toLowerCase()))
           .slice(0, MAX_SHOWN);
 
   async function load() {
     names.value = [];
     const people = await api.members(channel).catch(() => []);
     const others = people.filter((p) => p.id !== store.me.value?.id);
-    names.value = others.map((p) => p.name);
-    if (store.may(channel, 'mention_everyone')) names.value = [...names.value, EVERYONE];
+    names.value = others.map(({ name }) => ({ name }));
+    if (!store.may(channel, 'mention_everyone')) return;
+    const groups = store.guilds.value.find((g) => g.id === channel.guild_id)?.groups ?? [];
+    names.value = [
+      ...names.value,
+      ...groups.map((g) => ({
+        name: g.name,
+        many: `Group with ${g.member_ids.length} ${g.member_ids.length === 1 ? 'member' : 'members'}`,
+      })),
+      { name: EVERYONE, many: 'All who can see this' },
+    ];
   }
 
   function close() {
@@ -60,7 +75,7 @@ export function useSuggestions(input: RefObject<HTMLTextAreaElement | null>, cha
     if (!found.length || e.isComposing) return false;
     if (e.key === 'ArrowDown') chosen.value = (chosen.value + 1) % found.length;
     else if (e.key === 'ArrowUp') chosen.value = (chosen.value + found.length - 1) % found.length;
-    else if (e.key === 'Enter' || e.key === 'Tab') choose(found[chosen.value]!);
+    else if (e.key === 'Enter' || e.key === 'Tab') choose(found[chosen.value]!.name);
     else if (e.key === 'Escape') close();
     else return false;
     return true;
@@ -68,8 +83,8 @@ export function useSuggestions(input: RefObject<HTMLTextAreaElement | null>, cha
 
   const list = found.length > 0 && (
     <ul class="suggestions" role="listbox" aria-label="People to mention">
-      {found.map((name, i) => (
-        <li key={name}>
+      {found.map(({ name, many }, i) => (
+        <li key={`${name} ${many}`}>
           <button
             type="button"
             role="option"
@@ -77,9 +92,9 @@ export function useSuggestions(input: RefObject<HTMLTextAreaElement | null>, cha
             onPointerDown={(e) => e.preventDefault()}
             onClick={() => choose(name)}
           >
-            {name === EVERYONE ? <Icon name="people" /> : <Avatar name={name} />}
+            {many ? <Icon name="people" /> : <Avatar name={name} />}
             <span class="name">{name}</span>
-            {name === EVERYONE && <small>All who can see this</small>}
+            {many && <small>{many}</small>}
           </button>
         </li>
       ))}

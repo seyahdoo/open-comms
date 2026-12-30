@@ -128,7 +128,10 @@ export function isForUs(message: Message): boolean {
   const own = me.value?.id;
   return (
     message.author_id !== own &&
-    (message.everyone || message.reply_to === own || message.mentions.some((m) => m.id === own))
+    (message.everyone ||
+      message.reply_to === own ||
+      message.in_groups.includes(own ?? '') ||
+      message.mentions.some((m) => m.id === own))
   );
 }
 

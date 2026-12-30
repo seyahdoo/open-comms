@@ -116,6 +116,8 @@ const message = (page: Page, text: string) =>
 async function say(page: Page, text: string) {
   const box = page.getByRole('textbox', { name: /^Message (?!edit)/ });
   await box.fill(text);
+  // Enter does nothing while the message before is on its way.
+  await expect(page.getByRole('button', { name: 'Send', exact: true }).last()).toBeEnabled();
   await box.press('Enter');
 }
 
@@ -1337,6 +1339,57 @@ test('mentions stand out, and every channel can be louder or quieter', async ({ 
   const invite = await newInvite(browser);
   const data = { name: 'Everyone', password: PASSWORD, invite };
   expect((await ada.context.request.post('/api/register', { data })).status()).toBe(400);
+  expect([...ada.errors, ...bob.errors, ...cem.errors]).toEqual([]);
+});
+
+test('a whole group can be mentioned', async ({ browser }) => {
+  const { people, guild, name } = await newCrew(browser, 'ada', 'bob', 'cem');
+  const [ada, bob, cem] = people as [Person, Person, Person];
+  const id = unique();
+  const owner = ada.context.request;
+  const base = `/api/guilds/${guild}`;
+  const group = (await (await owner.post(`${base}/groups`, { data: { name: 'Night Shift' } })).json()).id;
+  await owner.put(`${base}/groups/${group}/members/${await idOf(bob)}`);
+  const crew = (who: Person) => who.page.getByRole('button', { name, exact: true });
+  for (const who of [bob, cem]) {
+    await who.page.getByRole('button', { name: 'Open Comms', exact: true }).click();
+    await expect(who.page.getByRole('button', { name: 'Guild: Open Comms' })).toBeVisible();
+  }
+
+  const box = ada.page.getByRole('textbox', { name: /^Message #/ });
+  await box.pressSequentially('hey @nig');
+  const option = ada.page.getByRole('option');
+  await expect(option).toHaveText([/Night Shift.*Group with 1 member/]);
+  if (process.env.SHOTS) await ada.page.screenshot({ path: `${process.env.SHOTS}/group-suggestion.png` });
+  await box.press('Enter');
+  await expect(box).toHaveValue('hey @Night Shift ');
+  await box.pressSequentially(`wake up ${id}`);
+  await box.press('Enter');
+
+  // Only those in the group are told, and the count is kept on the server.
+  await expect(crew(bob).locator('.pings')).toHaveText('1');
+  await expect(crew(cem)).toHaveClass(/unread/);
+  await expect(crew(cem).locator('.pings')).toHaveCount(0);
+  await bob.page.reload();
+  await expect(crew(bob).locator('.pings')).toHaveText('1');
+  for (const who of [bob, cem]) await crew(who).click();
+  await expect(bob.page.locator('.for-us .mention.own')).toHaveText('@Night Shift');
+  await expect(cem.page.locator('.mention')).toHaveText('@Night Shift');
+  await expect(cem.page.locator('.for-us')).toHaveCount(0);
+  if (process.env.SHOTS) await bob.page.screenshot({ path: `${process.env.SHOTS}/group-mention.png` });
+
+  // The same permission as for everyone, and only for those who see the channel.
+  await owner.patch(base, { data: { everyone: ['write'] } });
+  await say(cem.page, `@Night Shift, no ${id}`);
+  await expect(bob.page.getByText(`@Night Shift, no ${id}`)).toBeVisible();
+  await expect(bob.page.locator('.mention')).toHaveCount(1);
+  const made = await owner.post('/api/channels', { data: { guild_id: guild, name: 'secret', kind: 'text' } });
+  const secret = (await made.json()).id;
+  const other = (await (await owner.post(`${base}/groups`, { data: { name: 'Bosses' } })).json()).id;
+  const view = [{ permission: 'view', everyone: false, group_ids: [other], admins: true }];
+  expect((await owner.put(`/api/channels/${secret}/rules`, { data: view })).status()).toBe(204);
+  const hidden = await owner.post(`/api/channels/${secret}/messages`, { data: { body: '@night shift' } });
+  expect(await hidden.json()).toMatchObject({ in_groups: [], groups: [{ name: 'Night Shift' }] });
   expect([...ada.errors, ...bob.errors, ...cem.errors]).toEqual([]);
 });
 

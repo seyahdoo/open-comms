@@ -47,7 +47,8 @@ IPv4 addresses, never machines in its own network. The author can remove the pre
 
 ### Mentions and notifications
 
-Write `@` and choose a name to mention someone, or `@everyone` for all who can see the channel. Mentions and
+Write `@` and choose a name to mention someone, or `@everyone` for all who can see the channel. In a guild, the
+name of a group, such as `@Moderators`, mentions everyone in it who can see the channel. Mentions and
 replies to you are counted on the channel and its guild. Editing a message notifies nobody.
 
 The bell on top of a channel or conversation chooses what you are notified of there: every message, only
@@ -110,7 +111,7 @@ the guild above the channels to see its members or leave it, and to manage it.
 | Write messages | unless turned off | yes | yes |
 | Join calls | unless turned off | yes | yes |
 | Pin messages | unless turned off | yes | yes |
-| Mention everyone | unless turned off | yes | yes |
+| Mention everyone or a group | unless turned off | yes | yes |
 | Invite people | if allowed | yes | yes |
 | Delete other people's messages | if allowed | yes | yes |
 | Add, change and delete channels | if allowed | yes | yes |
@@ -124,7 +125,7 @@ do. Groups, such as "Moderators", allow the people in them more. Someone in seve
 of them allows; a group cannot take away what everyone may do. Changes count at once, also for a call that
 someone is in.
 
-The settings of a channel can choose who may write, pin, mention everyone or delete messages there, or join
+The settings of a channel can choose who may write, pin, mention everyone and groups or delete messages there, or join
 its calls: the same people as in the rest of the guild, everyone, or only some groups. For an announcements
 channel, let only some groups write, or nobody but the owner and admins by choosing no group. Only the
 owner and admins choose this.

@@ -25,7 +25,7 @@ use crate::{
     chat,
     error::{Error, Result},
     events::{Event, ServerMsg, To},
-    mention::EVERYONE,
+    mention::{EVERYONE, Mention},
     profile,
     sfu::Command,
 };
@@ -42,7 +42,7 @@ pub enum Permission {
     Voice,
     /// Pin and unpin messages.
     Pin,
-    /// Notify all who can see a channel with `@everyone`.
+    /// Notify all who can see a channel with `@everyone`, or a whole group with its name.
     MentionEveryone,
     Invite,
     /// Delete what others wrote.
@@ -286,6 +286,15 @@ pub struct Member {
     pub name: String,
 }
 
+impl From<Mention> for Member {
+    fn from(m: Mention) -> Self {
+        Self {
+            id: m.id.to_hex(),
+            name: m.name,
+        }
+    }
+}
+
 impl From<MemberDoc> for Member {
     fn from(m: MemberDoc) -> Self {
         Self {
@@ -447,6 +456,19 @@ pub async fn allows(
 ) -> Result<bool> {
     let guild = find(db, id).await?;
     Ok(people.iter().any(|p| guild.allows_in(rules, *p, what)))
+}
+
+/// The groups in a guild, with who is in them.
+pub async fn groups(db: &Database, id: ObjectId) -> Result<Vec<(Mention, Vec<ObjectId>)>> {
+    let groups = find(db, id).await?.groups.into_iter();
+    let group = |g: GroupDoc| {
+        let mention = Mention {
+            id: g._id,
+            name: g.name,
+        };
+        (mention, g.members)
+    };
+    Ok(groups.map(group).collect())
 }
 
 /// The ids of the groups in a guild, provided the user may choose permissions there.

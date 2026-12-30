@@ -143,6 +143,10 @@ export interface Message {
   forwarded: Forwarded | null;
   /** Who is mentioned by name. */
   mentions: User[];
+  /** The groups that are mentioned. */
+  groups: { id: string; name: string }[];
+  /** Ids of who was in these groups at that time. */
+  in_groups: string[];
   everyone: boolean;
   /** Who wrote the message that this one replies to. */
   reply_to: string | null;
