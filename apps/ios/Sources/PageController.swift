@@ -37,6 +37,8 @@ final class PageController: UIViewController {
         if ProcessInfo.processInfo.environment["TEST_MICROPHONE"] != nil {
             configuration.preferences.setValue(true, forKey: "mockCaptureDevicesEnabled")
         }
+        configuration.userContentController.add(DebugLog(), name: "debugLog")
+        configuration.userContentController.addUserScript(WKUserScript(source: Self.debugScript, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         #endif
 
         web = WKWebView(frame: .zero, configuration: configuration)
@@ -330,3 +332,35 @@ extension PageController: WKDownloadDelegate {
         present(alert, animated: true)
     }
 }
+
+#if DEBUG
+private final class DebugLog: NSObject, WKScriptMessageHandler {
+    func userContentController(_ content: WKUserContentController, didReceive message: WKScriptMessage) {
+        NSLog("TESTLOG %@ state=%d route=%@", "\(message.body)", UIApplication.shared.applicationState.rawValue,
+              AVAudioSession.sharedInstance().currentRoute.description)
+    }
+}
+
+extension PageController {
+    static let debugScript = """
+    const log = (t) => webkit.messageHandlers.debugLog.postMessage(t);
+    const get = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+    const tracks = [];
+    navigator.mediaDevices.getUserMedia = async (c) => {
+      const s = await get(c).catch((e) => { log('gum ' + e); throw e; });
+      for (const t of s.getTracks()) { tracks.push(t); for (const n of ['mute', 'unmute', 'ended']) t.addEventListener(n, () => log(t.label + ' ' + n)); }
+      return s;
+    };
+    const pcs = [];
+    const P = RTCPeerConnection;
+    window.RTCPeerConnection = class extends P { constructor(c) { super(c); pcs.push(this); } };
+    let last = Date.now();
+    setInterval(async () => {
+      let sent = 0, got = 0;
+      for (const p of pcs) (await p.getStats()).forEach((r) => { if (r.type === 'outbound-rtp') sent += r.packetsSent; if (r.type === 'inbound-rtp') got += r.packetsReceived; });
+      log(`gap ${Date.now() - last} hidden ${document.hidden} sent ${sent} got ${got} pcs ${pcs.map((p) => p.connectionState)} tracks ${tracks.map((t) => t.readyState + t.muted + t.enabled)} audio ${[...document.querySelectorAll('audio')].map((a) => a.paused)}`);
+      last = Date.now();
+    }, 5000);
+    """
+}
+#endif

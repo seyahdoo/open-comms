@@ -57,10 +57,15 @@ final class CallTests: XCTestCase {
     }
 
     @MainActor
+    func testZRealMicrophone() async throws {
+        try await callInTheBackground(["REAL": "1"])
+    }
+
+    @MainActor
     private func callInTheBackground(_ environment: [String: String]) async throws {
         let app = XCUIApplication()
         app.launchEnvironment = environment
-        app.launchEnvironment["TEST_MICROPHONE"] = "1"
+        if environment["REAL"] == nil { app.launchEnvironment["TEST_MICROPHONE"] = "1" }
         app.launch()
         let page = app.webViews.firstMatch
 

@@ -172,6 +172,8 @@ jobs:
           cat /tmp/friend.log /tmp/server.log && exit 1
       - name: Try it
         run: |
+          xcrun simctl install booted apps/ios/build/Build/Products/Debug-iphonesimulator/OpenComms.app
+          xcrun simctl privacy booted grant microphone com.seyahdoo.opencomms
           cd apps/ios
           xcodebuild test-without-building -project OpenComms.xcodeproj -scheme OpenComms \
             -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath build \
@@ -179,9 +181,11 @@ jobs:
       - if: always()
         run: |
           cat /tmp/friend.log /tmp/server.log | tail -40 || true
-          xcrun simctl spawn booted log show --style compact --last 9m --predicate \
-            '(process == "OpenComms" OR process == "runningboardd" OR process == "audiomxd" OR process == "mediaserverd") AND (eventMessage CONTAINS[c] "suspen" OR eventMessage CONTAINS[c] "interrupt" OR eventMessage CONTAINS[c] "opencomms" OR eventMessage CONTAINS[c] "foreground assertion")' \
-            | cut -c1-300 | tail -250 || true # TEMPORARY
+          xcrun simctl spawn booted log show --style compact --info --last 13m --predicate \
+            'eventMessage CONTAINS "TESTLOG" OR (process BEGINSWITH "com.apple.WebKit" AND category IN {"WebRTC", "Media", "MediaStream"}) OR (process == "OpenComms" AND category IN {"ProcessSuspension", "WebRTC"})' \
+            | grep -v -i -E "getStats|stats" | cut -c1-420 > /tmp/sim.log || true # TEMPORARY
+          grep TESTLOG /tmp/sim.log | cut -c 1-420 || true
+          echo =====; grep -v TESTLOG /tmp/sim.log | grep -i -E "mute|interrupt|background|suspend|assertion|AudioSession|capture" | head -400 || true
           cd e2e/results && xcrun xcresulttool export attachments --path ios.xcresult --output-path ios || true
           rm -rf ios.xcresult
       - if: always() # TEMPORARY
