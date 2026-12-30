@@ -34,11 +34,13 @@ use crate::{
     mention::{EVERYONE, Mention},
     profile,
     section::{Section, SectionJson},
-    sfu::Command,
+    sfu::{Command, Silenced},
+    sound::{Sound, SoundJson},
 };
 
 const MAX_GROUPS: i32 = 25;
 const MAX_EMOJI: usize = 100;
+const MAX_SOUNDS: usize = 50;
 
 /// Something that people can be allowed to do in a guild.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -65,8 +67,10 @@ pub enum Permission {
     TimeOut,
     /// Rename the guild and cancel open invites.
     ManageGuild,
-    /// Add and delete emoji.
+    /// Add and delete emoji and sounds.
     ManageEmoji,
+    /// Mute, move and disconnect people in calls, except those who may do so themselves.
+    ManageCalls,
     /// See a channel. Only channels can limit this.
     View,
 }
@@ -92,7 +96,8 @@ impl Permission {
             Self::BanPeople => "You are not allowed to ban people from this guild",
             Self::TimeOut => "You are not allowed to time people out in this guild",
             Self::View => "You are not allowed to see this channel",
-            Self::ManageEmoji => "You are not allowed to change the emoji of this guild",
+            Self::ManageEmoji => "You are not allowed to change the emoji and sounds of this guild",
+            Self::ManageCalls => "You are not allowed to moderate calls in this guild",
             Self::ManageGuild => "You are not allowed to change this guild",
         })
     }
@@ -111,7 +116,8 @@ impl Permission {
             Self::BanPeople => "ban members",
             Self::TimeOut => "time members out",
             Self::View => "see channels",
-            Self::ManageEmoji => "manage emoji",
+            Self::ManageEmoji => "manage emoji and sounds",
+            Self::ManageCalls => "mute, move and disconnect people in calls",
             Self::ManageGuild => "change the guild",
         }
     }
@@ -193,6 +199,12 @@ struct GuildDoc {
     groups: Vec<GroupDoc>,
     #[serde(default)]
     emoji: Vec<Emoji>,
+    #[serde(default)]
+    sounds: Vec<Sound>,
+    /// Whom a moderator muted in calls. They stay on it when they leave, so that coming back
+    /// does not undo it.
+    #[serde(default)]
+    silenced: Vec<ObjectId>,
     /// From top to bottom.
     #[serde(default)]
     sections: Vec<Section>,
@@ -338,6 +350,7 @@ pub struct Guild {
     everyone: Permissions,
     groups: Vec<Group>,
     emoji: Vec<EmojiJson>,
+    sounds: Vec<SoundJson>,
     sections: Vec<SectionJson>,
     timeouts: Vec<TimeoutJson>,
     nicknames: Vec<NicknameJson>,
@@ -396,6 +409,7 @@ impl From<GuildDoc> for Guild {
             admin_ids: g.admins.iter().map(|id| id.to_hex()).collect(),
             groups: g.groups.into_iter().map(Group::from).collect(),
             emoji: g.emoji.iter().map(EmojiJson::from).collect(),
+            sounds: g.sounds.iter().map(SoundJson::from).collect(),
             sections: g.sections.iter().map(SectionJson::from).collect(),
             timeouts: g
                 .timeouts
@@ -485,6 +499,8 @@ fn new_guild(name: &str, created_by: Option<ObjectId>) -> GuildDoc {
         everyone: Some(Permission::usual()),
         groups: Vec::new(),
         emoji: Vec::new(),
+        sounds: Vec::new(),
+        silenced: Vec::new(),
         sections: Vec::new(),
         bans: Vec::new(),
         timeouts: Vec::new(),
@@ -599,6 +615,73 @@ pub async fn remove_emoji(app: &App, id: ObjectId, emoji: ObjectId) -> Result<()
     let update = doc! { "$pull": { "emoji": { "id": emoji } } };
     change(app, filter, update).await?.ok_or(missing)?;
     Ok(())
+}
+
+pub async fn add_sound(app: &App, id: ObjectId, sound: &Sound) -> Result<()> {
+    if find(&app.db, id).await?.sounds.len() >= MAX_SOUNDS {
+        return Err(Error::Invalid("A guild can have up to 50 sounds"));
+    }
+    // The filter also counts sounds that others are adding at this moment.
+    let mut filter = doc! { "_id": id, "sounds.name_key": { "$ne": &sound.name_key } };
+    filter.insert(
+        format!("sounds.{}", MAX_SOUNDS - 1),
+        doc! { "$exists": false },
+    );
+    let update = doc! { "$push": { "sounds": to_bson(sound)? } };
+    let taken = Error::Conflict("There is already a sound with that name");
+    change(app, filter, update).await?.ok_or(taken)?;
+    Ok(())
+}
+
+/// Returns the name it had.
+pub async fn remove_sound(app: &App, id: ObjectId, sound: ObjectId) -> Result<String> {
+    let missing = Error::NotFound("That sound does not exist");
+    let known = find(&app.db, id).await?.sounds;
+    let Some(name) = known.into_iter().find(|s| s.id == sound).map(|s| s.name) else {
+        return Err(missing);
+    };
+    let filter = doc! { "_id": id, "sounds.id": sound };
+    let update = doc! { "$pull": { "sounds": { "id": sound } } };
+    change(app, filter, update).await?.ok_or(missing)?;
+    Ok(name)
+}
+
+pub async fn has_sound(db: &Database, id: ObjectId, sound: ObjectId) -> Result<bool> {
+    let filter = doc! { "_id": id, "sounds.id": sound };
+    Ok(guilds(db).count_documents(filter).await? > 0)
+}
+
+/// Finds someone whose calls in a guild the user may moderate. Returns the ids of both.
+pub async fn open_for_calls(
+    app: &App,
+    user: &User,
+    id: &str,
+    member: &str,
+) -> Result<(ObjectId, ObjectId)> {
+    let guild = open_to(app, user, id, Permission::ManageCalls).await?;
+    let member = other_member(app, user, &guild, member).await?;
+    guild.check_over(user.id, member)?;
+    Ok((guild._id, member))
+}
+
+/// Returns whether that changed anything.
+pub async fn set_silenced(db: &Database, id: ObjectId, member: ObjectId, on: bool) -> Result<bool> {
+    let change = if on { "$addToSet" } else { "$pull" };
+    let done = guilds(db)
+        .update_one(doc! { "_id": id }, doc! { change: { "silenced": member } })
+        .await?;
+    Ok(done.modified_count > 0)
+}
+
+/// Everyone whom a moderator muted, in all guilds.
+pub async fn silenced(db: &Database) -> mongodb::error::Result<Silenced> {
+    let found: Vec<GuildDoc> = guilds(db)
+        .find(doc! { "silenced.0": { "$exists": true } })
+        .await?
+        .try_collect()
+        .await?;
+    let pairs = |g: GuildDoc| g.silenced.into_iter().map(move |person| (g._id, person));
+    Ok(found.into_iter().flat_map(pairs).collect())
 }
 
 /// The emoji of these guilds, in the order of the guilds.
@@ -757,7 +840,7 @@ pub async fn names(
 }
 
 /// What to call someone in the log.
-async fn name_of(db: &Database, id: ObjectId) -> mongodb::error::Result<String> {
+pub async fn name_of(db: &Database, id: ObjectId) -> mongodb::error::Result<String> {
     let mut names = names(db, HashSet::from([id])).await?;
     Ok(names.remove(&id.to_hex()).unwrap_or_default())
 }

@@ -15,11 +15,13 @@ import {
   type Participant,
   type Permission,
   type Person,
+  type Ringing,
   type Role,
   type ServerMsg,
 } from './api';
 import * as device from './device';
 import { connect, disconnect, send } from './socket';
+import * as sound from './sound';
 import * as voice from './voice';
 
 /** `undefined` until we know whether there is a session. */
@@ -136,7 +138,7 @@ export const mayReact = (channel: Channel) =>
  */
 export function may(channel: Channel, what: Permission): boolean {
   if (channel.guild_id === null) {
-    return what !== 'delete_messages' && !(what === 'write' && hasBlocked(channel));
+    return what !== 'delete_messages' && !((what === 'write' || what === 'voice') && hasBlocked(channel));
   }
   if (channel.archived && ['write', 'voice', 'pin', 'mention_everyone'].includes(what)) return false;
   const home = guilds.value.find((g) => g.id === channel.guild_id);
@@ -243,6 +245,41 @@ export const threads = signal<ReadonlyMap<string, Message[]>>(new Map());
 
 export const rooms = signal<ReadonlyMap<string, Participant[]>>(new Map());
 export const speaking = signal<ReadonlySet<number>>(new Set());
+/** Who is calling us at the moment. */
+export const ringing = signal<Ringing[]>([]);
+/** The sound that someone in the call has just played, by session. */
+export const played = signal<ReadonlyMap<number, string>>(new Map());
+
+function showPlayed(session: number, soundId: string) {
+  const name = guilds.value.flatMap((g) => g.sounds).find((s) => s.id === soundId)?.name;
+  if (!name) return;
+  played.value = new Map(played.value).set(session, name);
+  setTimeout(() => {
+    if (played.value.get(session) !== name) return;
+    played.value = new Map([...played.value].filter(([s]) => s !== session));
+  }, 3000);
+}
+
+const stopRinging = (channel: string) =>
+  (ringing.value = ringing.value.filter((r) => r.channel_id !== channel));
+
+/** Joins the call in a conversation, or starts one. */
+export async function call(channel: Channel) {
+  const starts = !rooms.value.get(channel.id)?.length;
+  stopRinging(channel.id);
+  await voice.call(channel.id, starts);
+}
+
+export async function answer(id: string) {
+  void select(id);
+  stopRinging(id);
+  await voice.call(id, false);
+}
+
+export function decline(id: string) {
+  stopRinging(id);
+  send({ type: 'decline_call', channel_id: id });
+}
 
 export const later = signal<Later>({ saved: [], scheduled: [] });
 /** Everyone we see somewhere, by name. */
@@ -369,6 +406,7 @@ export function signedOut() {
     threads.value = new Map();
     rooms.value = new Map();
     speaking.value = new Set();
+    ringing.value = [];
     later.value = { saved: [], scheduled: [] };
     people.value = new Map();
     typing.value = new Map();
@@ -791,6 +829,7 @@ function onServerMessage(msg: ServerMsg) {
       batch(() => {
         rooms.value = new Map(msg.voice.map((r) => [r.channel_id, r.participants]));
         speaking.value = new Set();
+        ringing.value = msg.ringing;
         maxUpload.value = msg.max_upload;
       });
       reportVisible();
@@ -818,6 +857,7 @@ function onServerMessage(msg: ServerMsg) {
           unread.value = new Set();
           noteState(all);
         });
+        leaveForbiddenCall();
       });
       break;
     case 'person_changed':
@@ -920,8 +960,30 @@ function onServerMessage(msg: ServerMsg) {
       if (msg.participants.length) next.set(msg.channel_id, msg.participants);
       else next.delete(msg.channel_id);
       rooms.value = next;
+      if (
+        msg.channel_id === voice.channelId.value &&
+        msg.participants.some((p) => p.user_id !== me.value?.id)
+      ) {
+        voice.answered();
+      }
       break;
     }
+    case 'ringing':
+      stopRinging(msg.channel_id);
+      ringing.value = [...ringing.value, { channel_id: msg.channel_id, name: msg.name }];
+      break;
+    case 'ringing_ended':
+      stopRinging(msg.channel_id);
+      break;
+    case 'call_declined':
+      if (msg.channel_id !== voice.channelId.value) break;
+      if (voice.outgoing.value) voice.outgoing.value = 'unanswered';
+      notify(`${msg.name} declined the call`);
+      break;
+    case 'sound_played':
+      showPlayed(msg.session, msg.sound_id);
+      void sound.playClip(msg.sound_id, voice.volumeOf(voice.SOUNDS));
+      break;
     case 'voice_speaking':
       speaking.value = msg.speaking
         ? new Set(speaking.value).add(msg.session)
@@ -942,7 +1004,7 @@ function leaveForbiddenCall() {
       ? 'You left the call because you are timed out'
       : channel.archived
       ? `The call ended because ${channel.name} was archived`
-      : `You are no longer allowed to join calls in ${channel.name}`,
+      : `You are no longer allowed to join calls ${channel.guild_id ? `in ${channel.name}` : `with ${titleOf(channel)}`}`,
   );
 }
 

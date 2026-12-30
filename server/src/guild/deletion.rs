@@ -21,6 +21,7 @@ use crate::{
     events::Event,
     log,
     sfu::Command,
+    sound,
 };
 
 /// Deletes a guild for good. Only its owner can, who has to confirm it like other important
@@ -87,6 +88,7 @@ async fn erase(db: &Database, guild: &GuildDoc) -> mongodb::error::Result<()> {
         chat::erase(db, channel).await?;
     }
     emoji::forget(db, &guild.emoji).await?;
+    sound::forget(db, &guild.sounds).await?;
     log::forget(db, id).await?;
     guilds(db).delete_one(doc! { "_id": id }).await?;
     Ok(())
@@ -130,5 +132,12 @@ pub async fn leave_everything(app: &App, user: ObjectId) -> Result<()> {
             drop_member(app, guild, user).await?;
         }
     }
+    // Also in guilds that they had left. There it was kept in case they came back.
+    guilds(&app.db)
+        .update_many(
+            doc! { "silenced": user },
+            doc! { "$pull": { "silenced": user } },
+        )
+        .await?;
     Ok(())
 }

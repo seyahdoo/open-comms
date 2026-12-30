@@ -16,7 +16,8 @@ const PERMISSIONS: [Permission, string][] = [
   ['remove_people', 'Remove members'],
   ['ban_people', 'Ban members'],
   ['time_out', 'Time members out'],
-  ['manage_emoji', 'Add and delete emoji'],
+  ['manage_emoji', 'Add and delete emoji and sounds'],
+  ['manage_calls', 'Mute, move and disconnect people in calls'],
   ['manage_guild', 'Rename the guild, cancel open invites'],
 ];
 

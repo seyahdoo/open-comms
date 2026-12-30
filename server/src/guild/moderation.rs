@@ -105,6 +105,7 @@ impl GuildDoc {
             Permission::RemovePeople,
             Permission::BanPeople,
             Permission::TimeOut,
+            Permission::ManageCalls,
         ]
         .into_iter()
         .any(|what| self.allows(member, what))

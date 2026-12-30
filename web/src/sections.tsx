@@ -124,7 +124,8 @@ function Occupants({ channel, people }: { channel: string; people: Participant[]
           </span>
           {p.camera && <Icon name="camera" />}
           {p.sharing && <Icon name="screen" />}
-          {p.muted && <Icon name="micOff" />}
+          {(p.muted || p.silenced) && <Icon name="micOff" />}
+          {p.deafened && <Icon name="headphonesOff" />}
         </li>
       ))}
     </ul>

@@ -14,6 +14,7 @@ import { PingCount } from './mention';
 import { Bans, DeleteGuild, Log, MemberActions, NicknameForm, powersOver, TimedOut } from './moderation';
 import { Avatar, hueOf } from './profile';
 import { ManageChannels } from './sections';
+import { GuildSounds } from './soundboard';
 import { StatusSigns } from './status';
 import * as store from './store';
 
@@ -329,6 +330,7 @@ export function GuildHeader({ guild }: { guild: Guild }) {
           </section>
           <ManageChannels guild={guild} run={run} onAdded={() => dialog.current?.close()} />
           <GuildEmoji guild={guild} run={run} />
+          <GuildSounds guild={guild} run={run} />
           {managing && <Groups guild={guild} members={members.value} run={run} />}
           <div class="account-settings">
             {section('Your nickname here', () => (

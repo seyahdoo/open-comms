@@ -705,14 +705,45 @@ fn check_not_archived(channel: &ChannelDoc) -> Result<()> {
     Ok(())
 }
 
-/// Finds a voice channel, provided the user can see it and may be in calls.
-pub async fn voice_channel(app: &App, user: &User, id: &str) -> Result<ChannelDoc> {
-    let channel = open_channel(app, user, parse_id(id)?).await?;
-    if channel.kind != ChannelKind::Voice {
-        return Err(Error::Invalid("This is not a voice channel"));
+/// Finds a voice channel or conversation, provided this person can see it and may be in calls.
+pub async fn voice_channel(app: &App, person: ObjectId, id: &str) -> Result<ChannelDoc> {
+    let channel = open_channel_as(app, person, parse_id(id)?).await?;
+    match channel.kind {
+        ChannelKind::Text => return Err(Error::Invalid("This is not a voice channel")),
+        ChannelKind::Voice => check_allowed(app, &channel, person, Permission::Voice).await?,
+        ChannelKind::Direct => direct::check_can_write(app, &channel, person).await?,
+        ChannelKind::Group => {}
     }
-    check_allowed(app, &channel, user.id, Permission::Voice).await?;
     Ok(channel)
+}
+
+/// Leaves only those who have not turned a channel off.
+pub async fn keep_listening(
+    db: &Database,
+    channel: ObjectId,
+    to: &mut HashSet<ObjectId>,
+) -> mongodb::error::Result<()> {
+    let off: Vec<MarkDoc> = marks(db)
+        .find(doc! { "channel_id": channel, "level": "none" })
+        .await?
+        .try_collect()
+        .await?;
+    to.retain(|id| !off.iter().any(|mark| mark.user_id == *id));
+    Ok(())
+}
+
+/// Shows a direct conversation to both people, also when nothing has been said in it.
+pub async fn open_for_all(app: &App, channel: &ChannelDoc) -> Result<()> {
+    if channel.kind != ChannelKind::Direct {
+        return Ok(());
+    }
+    channels(&app.db)
+        .update_one(
+            doc! { "_id": channel._id },
+            doc! { "$addToSet": { "opened_by": { "$each": &channel.members } } },
+        )
+        .await?;
+    show_changed(app, channel).await
 }
 
 /// Where something in a channel happened, for the title of a notification, and who can see it.

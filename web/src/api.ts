@@ -53,6 +53,7 @@ export interface Guild {
   everyone: Permission[];
   groups: Group[];
   emoji: CustomEmoji[];
+  sounds: Sound[];
   /** From top to bottom. */
   sections: Section[];
   /** Who can only read for now. Goes away by itself when it is over. */
@@ -96,6 +97,12 @@ export interface CustomEmoji {
   name: string;
 }
 
+/** A short sound that people can play to everyone in a call. */
+export interface Sound {
+  id: string;
+  name: string;
+}
+
 export type Permission =
   | 'write'
   | 'voice'
@@ -109,6 +116,7 @@ export type Permission =
   | 'time_out'
   | 'manage_guild'
   | 'manage_emoji'
+  | 'manage_calls'
   /** Only for single channels. */
   | 'view';
 
@@ -269,6 +277,17 @@ export interface Participant {
   muted: boolean;
   sharing: boolean;
   camera: boolean;
+  /** Hears nothing at the moment. */
+  deafened: boolean;
+  /** Muted by a moderator. */
+  silenced: boolean;
+}
+
+/** Someone calls us in a conversation. */
+export interface Ringing {
+  channel_id: string;
+  /** Who is calling. */
+  name: string;
 }
 
 export interface VoiceRoom {
@@ -281,11 +300,12 @@ export type Source = 'mic' | 'screen' | 'screen_audio' | 'camera';
 export interface TrackInfo {
   mid: string;
   session: number;
+  user_id: string;
   source: Source;
 }
 
 export type ServerMsg =
-  | { type: 'hello'; session: number; voice: VoiceRoom[]; max_upload: number }
+  | { type: 'hello'; session: number; voice: VoiceRoom[]; ringing: Ringing[]; max_upload: number }
   | { type: 'guild_joined'; guild: Guild; voice: VoiceRoom[] }
   | { type: 'later_changed'; reminder: string | null }
   | { type: 'blocks_changed' }
@@ -312,7 +332,14 @@ export type ServerMsg =
   | { type: 'voice_speaking'; session: number; speaking: boolean }
   | { type: 'voice_answer'; sdp: string }
   | { type: 'voice_offer'; epoch: number; sdp: string; tracks: TrackInfo[] }
-  | { type: 'voice_error'; message: string };
+  | { type: 'voice_error'; message: string }
+  /** A moderator took us out of the call, or moved us to another one. */
+  | { type: 'voice_ended'; message: string }
+  | { type: 'voice_moved'; channel_id: string }
+  | { type: 'sound_played'; session: number; sound_id: string }
+  | ({ type: 'ringing' } & Ringing)
+  | { type: 'ringing_ended'; channel_id: string }
+  | { type: 'call_declined'; channel_id: string; name: string };
 
 /** Things for later. Times are in milliseconds. */
 export interface Later {
@@ -374,8 +401,10 @@ export type ClientMsg =
       rejoin: boolean;
     }
   | { type: 'voice_answer'; epoch: number; sdp: string }
-  | { type: 'voice_update'; muted: boolean; sharing: boolean; camera: boolean }
+  | { type: 'voice_update'; muted: boolean; sharing: boolean; camera: boolean; deafened: boolean }
   | { type: 'voice_leave' }
+  | { type: 'play_sound'; sound_id: string }
+  | { type: 'decline_call'; channel_id: string }
   | { type: 'visible'; visible: boolean }
   | { type: 'typing'; channel_id: string };
 
@@ -514,6 +543,17 @@ export const api = {
     call<CustomEmoji>('POST', `/guilds/${guild}/emoji?${new URLSearchParams({ name })}`, picture),
   removeEmoji: (guild: string, emoji: string) =>
     call<void>('DELETE', `/guilds/${guild}/emoji/${emoji}`),
+  addSound: (guild: string, name: string, sound: Blob) =>
+    call<Sound>('POST', `/guilds/${guild}/sounds?${new URLSearchParams({ name })}`, sound),
+  removeSound: (guild: string, sound: string) =>
+    call<void>('DELETE', `/guilds/${guild}/sounds/${sound}`),
+  /** Mutes someone in all calls of a guild, for everyone. */
+  silence: (guild: string, member: string, on: boolean) =>
+    call<void>(on ? 'PUT' : 'DELETE', `/guilds/${guild}/calls/${member}/mute`),
+  moveInCalls: (guild: string, member: string, channel: string) =>
+    call<void>('PUT', `/guilds/${guild}/calls/${member}/channel`, { channel_id: channel }),
+  disconnect: (guild: string, member: string) =>
+    call<void>('DELETE', `/guilds/${guild}/calls/${member}`),
   addSection: (guild: string, name: string) => call<void>('POST', `/guilds/${guild}/sections`, { name }),
   updateSection: (guild: string, section: string, change: { name?: string; place?: number }) =>
     call<void>('PATCH', `/guilds/${guild}/sections/${section}`, change),

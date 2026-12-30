@@ -60,7 +60,7 @@ export function SlowMode({ channel }: { channel: Channel }) {
   );
 }
 
-const MODERATORS = ['remove_people', 'ban_people', 'time_out'] as const;
+const MODERATORS = ['remove_people', 'ban_people', 'time_out', 'manage_calls'] as const;
 
 /** What we may do to someone else in a guild. The server checks it again. */
 export function powersOver(guild: Guild, member: string) {
@@ -78,6 +78,7 @@ export function powersOver(guild: Guild, member: string) {
     timeOut: above && theirs === 'member' && store.allows(guild, me, 'time_out'),
     remove: above && store.allows(guild, me, 'remove_people'),
     ban: above && store.allows(guild, me, 'ban_people'),
+    calls: above && store.allows(guild, me, 'manage_calls'),
   };
 }
 
