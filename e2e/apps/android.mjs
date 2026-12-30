@@ -43,7 +43,10 @@ async function tap(text) {
   const find = () => {
     shell('uiautomator dump /sdcard/ui.xml >/dev/null 2>&1; true');
     screen = shell('cat /sdcard/ui.xml');
-    const node = screen.match(/<node [^>]*>/g)?.find((n) => n.toLowerCase().includes(`text="${text.toLowerCase()}"`));
+    const node = screen.match(/<node [^>]*>/g)?.find((n) => {
+      // The buttons of notifications also have a picture and invisible marks in their text.
+      return n.match(/text="([^"]*)"/)?.[1].replace(/[^a-z ]/gi, '').trim() === text;
+    });
     const [, left, top, right, bottom] = node?.match(/bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/) ?? [];
     return node && [(+left + +right) >> 1, (+top + +bottom) >> 1];
   };
@@ -68,6 +71,8 @@ const friend = await meet();
 await friend.join();
 const [device] = await _android.devices();
 device.setDefaultTimeout(60_000);
+// Emulators are slow at first, and say so on top of everything.
+shell('settings put global hide_error_dialogs 1');
 adb('reverse', 'tcp:8080', 'tcp:8080');
 for (const name of ['RECORD_AUDIO', 'CAMERA', 'BLUETOOTH_CONNECT', 'POST_NOTIFICATIONS']) {
   shell(`pm grant ${APP} android.permission.${name}`);
