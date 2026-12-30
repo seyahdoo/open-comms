@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import { createHmac } from 'node:crypto';
 import { type Browser, type BrowserContext, chromium, expect, type Locator, type Page, test } from '@playwright/test';
 
 const PASSWORD = 'correct horse battery';
@@ -481,6 +482,170 @@ test('a recovery code replaces a forgotten password, once', async ({ browser }) 
   expect(left.recovery_codes).toBe(7);
   // Two at the same time get in once.
   expect((await Promise.all([1, 2].map(() => recover(codes[0]!)))).sort()).toEqual([200, 401]);
+});
+
+/** What an authenticator app shows, now or some steps of 30 seconds away. */
+function codeOf(secret: string, away = 0): string {
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+  const bits = [...secret].map((c) => alphabet.indexOf(c).toString(2).padStart(5, '0')).join('');
+  const key = Buffer.from(bits.match(/.{8}/g)!.map((b) => parseInt(b, 2)));
+  const step = Buffer.alloc(8);
+  step.writeBigInt64BE(BigInt(Math.floor(Date.now() / 30_000) + away));
+  const hash = createHmac('sha1', key).update(step).digest();
+  const number = hash.readUInt32BE(hash[19]! & 0xf) & 0x7fffffff;
+  return String(number % 1_000_000).padStart(6, '0');
+}
+
+test('two-factor sign-in takes a code on top of the password', async ({ browser }) => {
+  // Every code works once, so this goes from the previous one to the next. That takes some
+  // time within one step.
+  const left = 30_000 - (Date.now() % 30_000);
+  if (left < 15_000) await new Promise((done) => setTimeout(done, left + 100));
+
+  const { page, name, context } = await newUser(browser, 'ada');
+  const dialog = await openAccount(page, name, 'Two-factor sign-in');
+  await dialog.getByLabel('Current password').fill(PASSWORD);
+  await dialog.getByRole('button', { name: 'Set up' }).click();
+  await expect(dialog.getByRole('img', { name: 'QR code' })).toBeVisible();
+  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/second-setup.png` });
+  if (process.env.SHOTS) await dialog.locator('.qr').screenshot({ path: `${process.env.SHOTS}/qr.png` });
+  const secret = (await dialog.locator('.secret').innerText()).replaceAll(' ', '');
+  const uri = await dialog.getByRole('link').getAttribute('href');
+  expect(uri).toBe(`otpauth://totp/Open%20Comms:${name}?secret=${secret}&issuer=Open%20Comms`);
+  // Not on before a code has proven that the app works.
+  const security = async () => (await context.request.get('/api/me/security')).json();
+  expect((await security()).second_factor).toBe(false);
+  await dialog.getByRole('textbox', { name: 'Code' }).fill(codeOf(secret, 100));
+  await dialog.getByRole('button', { name: 'Turn on' }).click();
+  await expect(dialog.getByRole('alert')).toHaveText('That code is wrong');
+  await dialog.getByRole('textbox', { name: 'Code' }).fill(codeOf(secret, -1));
+  await dialog.getByRole('button', { name: 'Turn on' }).click();
+  await expect(dialog.locator('.codes li')).toHaveCount(8);
+  const recovery = await dialog.locator('.codes li').allTextContents();
+  expect(await security()).toEqual({ recovery_codes: 8, second_factor: true });
+
+  // The password alone does not sign in.
+  const other = await browser.newContext();
+  contexts.push(other);
+  const login = (data: object) => other.request.post('/api/login', { data: { name, ...data } });
+  const half = await login({ password: PASSWORD });
+  expect(await half.json()).toEqual({ second_factor: true });
+  expect(half.headers()['set-cookie']).toBeUndefined();
+  expect((await login({ password: 'wrong', code: codeOf(secret) })).status()).toBe(401);
+  expect((await login({ password: PASSWORD, code: '' })).status()).toBe(400);
+  expect((await login({ password: PASSWORD, code: codeOf(secret, -1) })).status()).toBe(400);
+
+  const tab = await other.newPage();
+  const signIn = async (password = PASSWORD) => {
+    await tab.goto('/');
+    await tab.getByLabel('Name').fill(name);
+    await tab.getByLabel('Password').fill(password);
+    await tab.getByRole('button', { name: 'Sign in' }).click();
+  };
+  await signIn();
+  if (process.env.SHOTS) await tab.screenshot({ path: `${process.env.SHOTS}/second-code.png` });
+  await tab.getByLabel('Code').fill(codeOf(secret));
+  await tab.getByRole('button', { name: 'Continue' }).click();
+  await expect(tab.getByRole('button', { name: 'general' })).toBeVisible();
+  // Used up, also for someone who watched it being typed.
+  expect((await login({ password: PASSWORD, code: codeOf(secret) })).status()).toBe(400);
+
+  // A recovery code stands in for the app.
+  await tab.getByRole('button', { name: 'Sign out' }).click();
+  await signIn();
+  await tab.getByRole('button', { name: 'Use a recovery code instead' }).click();
+  await tab.getByLabel('Recovery code').fill(recovery[0]!);
+  await tab.getByRole('button', { name: 'Continue' }).click();
+  await expect(tab.getByRole('button', { name: 'general' })).toBeVisible();
+  expect((await login({ password: PASSWORD, code: recovery[0] })).status()).toBe(400);
+
+  // Or for the password, but two of them do not replace both.
+  const recover = (second_factor?: string) =>
+    other.request.post('/api/recover', {
+      data: { name, code: recovery[1], password: 'a brand new one', second_factor },
+    });
+  expect(await (await recover()).json()).toEqual({ second_factor: true });
+  expect((await recover(recovery[2])).status()).toBe(400);
+  expect((await security()).recovery_codes).toBe(7);
+  await tab.getByRole('button', { name: 'Sign out' }).click();
+  await tab.getByRole('button', { name: 'Forgot password?' }).click();
+  await tab.getByLabel('Name').fill(name);
+  await tab.getByLabel('Recovery code').fill(recovery[1]!);
+  await tab.getByLabel('New password').fill('a brand new one');
+  await tab.getByRole('button', { name: 'Set new password' }).click();
+  await expect(tab.getByRole('button', { name: 'Use a recovery code instead' })).toHaveCount(0);
+  await tab.getByLabel('Code').fill(codeOf(secret, 1));
+  await tab.getByRole('button', { name: 'Continue' }).click();
+  await expect(tab.getByRole('button', { name: 'general' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Sign in' })).toBeVisible();
+
+  // Turning it off takes both as well.
+  const account = await openAccount(tab, name, 'Two-factor sign-in');
+  await account.getByLabel('Current password').fill('a brand new one');
+  await account.getByLabel('Code').fill('123');
+  await account.getByRole('button', { name: 'Turn off' }).click();
+  await expect(account.getByRole('alert')).toHaveText('That code is wrong');
+  if (process.env.SHOTS) await tab.screenshot({ path: `${process.env.SHOTS}/second-off.png` });
+  await account.getByLabel('Code').fill(recovery[2]!);
+  await account.getByRole('button', { name: 'Turn off' }).click();
+  await expect(account.getByRole('button', { name: 'Set up' })).toBeVisible();
+  expect((await login({ password: 'a brand new one' })).headers()['set-cookie']).toBeTruthy();
+});
+
+test('a reset link leaves two-factor sign-in on, unless the phone is lost', async ({ browser }) => {
+  const [ada, bob] = await Promise.all([newUser(browser, 'ada'), newUser(browser, 'bob')]);
+  command('make-runner', ada.name);
+  const enable = async () => {
+    const post = { data: { password: PASSWORD } };
+    const setup = await bob.context.request.post('/api/me/second-factor/setup', post);
+    const { secret } = await setup.json();
+    const put = { data: { code: codeOf(secret, -1) } };
+    const on = await bob.context.request.put('/api/me/second-factor', put);
+    expect(on.status()).toBe(200);
+    return secret as string;
+  };
+  const secret = await enable();
+  await ada.page.reload();
+  const linkFor = async (lost: boolean) => {
+    const dialog = await openAccount(ada.page, ada.name, 'Reset someone');
+    await dialog.getByLabel('Their name').fill(bob.name);
+    if (lost) await dialog.getByLabel('They also lost').check();
+    if (process.env.SHOTS) await ada.page.screenshot({ path: `${process.env.SHOTS}/reset-form.png` });
+    await dialog.getByLabel('Your own password').fill(PASSWORD);
+    await dialog.getByRole('button', { name: 'Create reset link' }).click();
+    const link = await dialog.getByLabel('Reset link').inputValue();
+    await dialog.getByRole('button', { name: 'Close' }).click();
+    return link;
+  };
+  const choose = async (link: string, password: string) => {
+    await bob.page.goto(link);
+    await bob.page.getByLabel('New password').fill(password);
+    await bob.page.getByRole('button', { name: 'Set new password' }).click();
+  };
+  const inside = bob.page.getByRole('button', { name: `Account: ${bob.name}` });
+
+  await choose(await linkFor(false), 'a brand new one');
+  await expect(bob.page.getByLabel('Code')).toBeVisible();
+  expect((await bob.context.request.get('/api/me')).status()).toBe(401);
+  await bob.page.getByLabel('Code').fill(codeOf(secret));
+  await bob.page.getByRole('button', { name: 'Continue' }).click();
+  await expect(inside).toBeVisible();
+
+  await choose(await linkFor(true), 'yet another one');
+  await expect(inside).toBeVisible();
+  const security = await (await bob.context.request.get('/api/me/security')).json();
+  expect(security.second_factor).toBe(false);
+
+  // The command on the server is the last way back in.
+  const post = { data: { password: 'yet another one' } };
+  const setup = await bob.context.request.post('/api/me/second-factor/setup', post);
+  const code = codeOf((await setup.json()).secret);
+  await bob.context.request.put('/api/me/second-factor', { data: { code } });
+  const printed = command('reset-password', bob.name);
+  expect(printed).toContain('Two-factor sign-in is now off');
+  const password = /: (\w+)/.exec(printed)![1];
+  const login = await bob.context.request.post('/api/login', { data: { name: bob.name, password } });
+  expect(await login.json()).toMatchObject({ name: bob.name });
 });
 
 test('guessing passwords is stopped', async ({ browser }) => {

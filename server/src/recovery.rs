@@ -10,7 +10,7 @@ use axum::{
     Json,
     extract::State,
     http::{HeaderMap, StatusCode},
-    response::Response,
+    response::{IntoResponse, Response},
 };
 use bson::{DateTime, Document, doc, oid::ObjectId};
 use mongodb::{Collection, Database, IndexModel, options::IndexOptions};
@@ -18,9 +18,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     App,
-    auth::{self, User, digest, random_hex, users},
+    auth::{self, Confirmation, User, digest, random_hex, users},
     error::{Error, Result, is_duplicate},
-    guild,
+    guild, second_factor,
 };
 
 const RESET_HOURS: u64 = 24;
@@ -43,6 +43,9 @@ struct ResetDoc {
     /// Hash of the code in the link.
     _id: String,
     user_id: ObjectId,
+    /// Whether it also turns two-factor sign-in off, for people who lost their phone.
+    #[serde(default)]
+    without_second_factor: bool,
     expires_at: DateTime,
 }
 
@@ -117,8 +120,11 @@ pub async fn make_runner(db: &Database, name: &str) -> anyhow::Result<()> {
 pub struct NewReset {
     /// Whose password it is.
     name: String,
+    #[serde(default)]
+    without_second_factor: bool,
     /// Of the person who asks, so that an open app is not enough to take over accounts.
-    password: String,
+    #[serde(flatten)]
+    confirmation: Confirmation,
 }
 
 #[derive(Serialize)]
@@ -137,7 +143,7 @@ pub async fn create_reset(
             "Only whoever runs this server can do that",
         ));
     }
-    auth::confirm(&app, &user, input.password).await?;
+    auth::confirm(&app, &user, input.confirmation).await?;
     let name_key = input.name.trim().to_lowercase();
     let person = users(&app.db)
         .find_one(doc! { "name_key": name_key })
@@ -153,6 +159,7 @@ pub async fn create_reset(
         .insert_one(ResetDoc {
             _id: digest(&code),
             user_id: person._id,
+            without_second_factor: input.without_second_factor,
             expires_at: DateTime::now().saturating_add_duration(lifetime),
         })
         .await?;
@@ -205,7 +212,8 @@ pub struct UseReset {
     password: String,
 }
 
-/// Sets a new password with a link, and signs in.
+/// Sets a new password with a link, and signs in. People with a second factor have to do that
+/// themselves, with the new password.
 pub async fn use_reset(
     State(app): State<App>,
     headers: HeaderMap,
@@ -226,16 +234,22 @@ pub async fn use_reset(
         .find_one_and_delete(valid_reset(&input.code))
         .await?
         .ok_or(BAD_RESET)?;
+    if reset.without_second_factor {
+        users(&app.db)
+            .update_one(
+                doc! { "_id": reset.user_id },
+                doc! { "$unset": { "second_factor": "" } },
+            )
+            .await?;
+    }
     let user = auth::set_password(&app, reset.user_id, hash, None).await?;
+    if user.second_factor.is_some() {
+        return Ok(second_factor::NEEDED.into_response());
+    }
     auth::start_session(&app, &headers, StatusCode::OK, user._id, user.name).await
 }
 
-#[derive(Deserialize)]
-pub struct Confirmation {
-    password: String,
-}
-
-#[derive(Serialize)]
+#[derive(Default, Serialize)]
 pub struct Codes {
     codes: Vec<String>,
 }
@@ -247,31 +261,50 @@ pub async fn create_codes(
     user: User,
     Json(input): Json<Confirmation>,
 ) -> Result<Json<Codes>> {
-    auth::confirm(&app, &user, input.password).await?;
+    auth::confirm(&app, &user, input).await?;
+    Ok(Json(replace_codes(&app.db, user.id).await?))
+}
+
+pub async fn replace_codes(db: &Database, user: ObjectId) -> Result<Codes> {
     let codes = (0..RECOVERY_CODES)
         .map(|_| new_code())
         .collect::<anyhow::Result<Vec<_>>>()
         .map_err(Error::Internal)?;
     let hashes: Vec<String> = codes.iter().map(|code| code_hash(code)).collect();
-    users(&app.db)
+    users(db)
         .update_one(
-            doc! { "_id": user.id },
+            doc! { "_id": user },
             doc! { "$set": { "recovery_codes": hashes } },
         )
         .await?;
-    Ok(Json(Codes { codes }))
+    Ok(Codes { codes })
+}
+
+/// Uses a recovery code up. Returns false when it is not one. This is atomic, so a code cannot
+/// be used twice.
+pub async fn use_code(db: &Database, user: ObjectId, code: &str) -> Result<bool> {
+    let code = code_hash(code);
+    let used = users(db)
+        .update_one(
+            doc! { "_id": user, "recovery_codes": &code },
+            doc! { "$pull": { "recovery_codes": &code } },
+        )
+        .await?;
+    Ok(used.matched_count == 1)
 }
 
 #[derive(Serialize)]
 pub struct Security {
     /// How many recovery codes are left.
     recovery_codes: usize,
+    second_factor: bool,
 }
 
 pub async fn security(State(app): State<App>, user: User) -> Result<Json<Security>> {
     let account = auth::account(&app.db, user.id).await?;
     Ok(Json(Security {
         recovery_codes: account.recovery_codes.len(),
+        second_factor: account.second_factor.is_some(),
     }))
 }
 
@@ -280,10 +313,13 @@ pub struct Recovery {
     name: String,
     code: String,
     password: String,
+    /// From the authenticator app, for those who have one.
+    second_factor: Option<String>,
 }
 
-/// Sets a new password with a recovery code, and signs in. Attempts are not counted, because
-/// the codes are too long to guess. So this also works while the name is locked.
+/// Sets a new password with a recovery code, and signs in. Attempts to guess a recovery code
+/// are not counted, because they are too long. So this also works while the name is locked,
+/// except for people with a second factor.
 pub async fn recover(
     State(app): State<App>,
     headers: HeaderMap,
@@ -294,15 +330,19 @@ pub async fn recover(
     let code = code_hash(&input.code);
     let filter = doc! { "name_key": input.name.trim().to_lowercase(), "recovery_codes": &code };
     // Before the slow hashing, which not everyone should be able to cause.
-    if users(&app.db).find_one(filter.clone()).await?.is_none() {
-        return Err(wrong());
+    let user = users(&app.db).find_one(filter).await?.ok_or_else(wrong)?;
+    if user.second_factor.is_some() {
+        let Some(second) = input.second_factor else {
+            return Ok(second_factor::NEEDED.into_response());
+        };
+        app.attempts.begin(&user.name_key)?;
+        // Another recovery code would be the same thing twice.
+        second_factor::check(&app, &user, &second, false).await?;
     }
     let hash = auth::hash_password(&app, input.password).await?;
-    // This is atomic, so a code cannot be used twice.
-    let user = users(&app.db)
-        .find_one_and_update(filter, doc! { "$pull": { "recovery_codes": &code } })
-        .await?
-        .ok_or_else(wrong)?;
+    if !use_code(&app.db, user._id, &input.code).await? {
+        return Err(wrong());
+    }
     let user = auth::set_password(&app, user._id, hash, None).await?;
     auth::start_session(&app, &headers, StatusCode::OK, user._id, user.name).await
 }

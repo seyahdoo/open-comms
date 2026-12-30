@@ -83,6 +83,15 @@ that they do not have it open. While someone writes, the others in the channel s
 was last used, and signs out single devices or all others. That takes effect at once, also for a call, and ends
 their notifications. A device stays signed in for 30 days.
 
+### Two-factor sign-in
+
+Turned on in the same window, signing in takes a code from an authenticator app on top of the password. It works
+with every app that follows the usual standard (TOTP). Devices that are signed in already stay signed in.
+
+Whoever has no recovery codes yet gets some at that point. A recovery code replaces the app if the phone is
+gone, or a forgotten password, but never both at once: a new password then still takes a code from the app.
+Who has lost both needs a reset link, see [Forgotten password](#forgotten-password).
+
 ### Search
 
 The magnifying glass on top, or Ctrl+K, finds messages in everything you can see. A message has to contain all
@@ -171,11 +180,12 @@ anyone when a person comes back within 5 minutes or after a lost connection.
 There is no email involved. There are three ways back into an account, and each signs out its other devices:
 
 - **A link from whoever runs the server.** They open their account window by clicking their name, choose "Reset
-  someone's password" and send the link to the person. It works once, within 24 hours.
+  someone's password" and send the link to the person. It works once, within 24 hours. People with two-factor
+  sign-in still need their code, unless the link is made to turn that off.
 - **A recovery code.** Everyone can make 8 of them in the account window and save them. "Forgot password?" on
   the sign-in page takes the name, one code and a new password. Each code works once.
 - **A command on the server,** if whoever runs it has forgotten theirs. It prints a new password, which can be
-  changed afterwards in the account window:
+  changed afterwards in the account window, and turns two-factor sign-in off:
 
 ```
 docker compose exec app open-comms reset-password NAME
@@ -268,6 +278,7 @@ docker compose -p open-comms-test down -v
 | `server/src/auth.rs` | Accounts and login sessions |
 | `server/src/devices.rs` | The devices that an account is signed in on |
 | `server/src/recovery.rs` | Reset links and recovery codes, for people who forgot their password |
+| `server/src/second_factor.rs` | Codes from authenticator apps |
 | `server/src/guild.rs` | Guilds and who is in them |
 | `server/src/chat.rs` | Channels, messages, replies, reactions |
 | `server/src/direct.rs` | Direct messages and group chats, which are channels without a guild |

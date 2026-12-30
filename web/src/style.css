@@ -559,6 +559,19 @@ dialog h2 {
   width: 100%;
 }
 
+.qr {
+  width: 200px;
+  max-width: 100%;
+  justify-self: center;
+  border-radius: 8px;
+  background: #fff;
+}
+
+.secret {
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+
 .codes {
   display: grid;
   gap: 4px;

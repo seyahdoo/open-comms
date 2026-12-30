@@ -3,10 +3,11 @@
 import { useSignal } from '@preact/signals';
 import type { ComponentChildren } from 'preact';
 import { useEffect, useRef } from 'preact/hooks';
-import { api, type Device, type Security } from './api';
+import { encode } from 'uqr';
+import { api, type Confirmation, type Device, type Security } from './api';
 import { Icon } from './icons';
 import { Avatar, PictureChoice } from './profile';
-import { RESET } from './sign-in';
+import { CodeInput, RESET } from './sign-in';
 import * as store from './store';
 
 export function Account() {
@@ -40,6 +41,9 @@ export function Account() {
           ))}
           {section('Devices', () => (
             <Devices />
+          ))}
+          {section('Two-factor sign-in', () => (
+            <SecondFactor />
           ))}
           {section('Recovery codes', () => (
             <RecoveryCodes />
@@ -187,68 +191,151 @@ function Devices() {
   );
 }
 
-/** Codes that replace a forgotten password. */
-function RecoveryCodes() {
+/** How our account is secured, once it is loaded. */
+function useSecurity(run: (action: () => Promise<void>) => Promise<void>) {
   const security = useSignal<Security | null>(null);
+  useEffect(() => void run(async () => void (security.value = await api.security())), []);
+  return security;
+}
+
+/** Asks for what it takes to do something important. */
+function ConfirmInputs({ security, label }: { security: Security; label: string }) {
+  return (
+    <>
+      <label>
+        {label}
+        <input name="password" type="password" autocomplete="current-password" required />
+      </label>
+      {security.second_factor && (
+        <label>
+          Code
+          <input name="code" autocomplete="one-time-code" autocapitalize="none" spellcheck={false} required />
+          <small>From your authenticator app, or a recovery code</small>
+        </label>
+      )}
+    </>
+  );
+}
+
+const confirmationIn = (data: FormData): Confirmation => ({
+  password: String(data.get('password')),
+  code: data.has('code') ? String(data.get('code')) : undefined,
+});
+
+/** Turning two-factor sign-in on and off. */
+function SecondFactor() {
+  const { error, busy, run } = useAction();
+  const security = useSecurity(run);
+  /** While adding it to the app. */
+  const setup = useSignal<{ secret: string; uri: string } | null>(null);
+  const codes = useSignal<string[]>([]);
+
+  const submit = (action: (data: FormData) => Promise<void>) => (e: SubmitEvent) => {
+    e.preventDefault();
+    const data = new FormData(e.currentTarget as HTMLFormElement);
+    void run(() => action(data));
+  };
+
+  const start = submit(async (data) => {
+    setup.value = await api.setUpSecondFactor(confirmationIn(data));
+  });
+  const turnOn = submit(async (data) => {
+    codes.value = (await api.turnOnSecondFactor(String(data.get('code')))).codes;
+    setup.value = null;
+    security.value = await api.security();
+    store.notify('Two-factor sign-in is on');
+  });
+  const turnOff = submit(async (data) => {
+    await api.turnOffSecondFactor(confirmationIn(data));
+    security.value = await api.security();
+    store.notify('Two-factor sign-in is off');
+  });
+
+  if (!security.value) return <Problem text={error.value} />;
+  if (codes.value.length) {
+    return (
+      <>
+        <p>
+          <strong>Two-factor sign-in is on.</strong> If you lose your phone, you need one of these recovery
+          codes.
+        </p>
+        <NewCodes codes={codes.value} />
+      </>
+    );
+  }
+  if (setup.value) {
+    return (
+      <form key="on" onSubmit={turnOn}>
+        <p>Scan this with an authenticator app, such as Google Authenticator, Aegis or 1Password.</p>
+        <QrCode text={setup.value.uri} />
+        <p>
+          <a href={setup.value.uri}>Open the app on this device</a>, or type this key into it:
+        </p>
+        <code class="secret">{setup.value.secret.match(/.{4}/g)!.join(' ')}</code>
+        <CodeInput />
+        <Problem text={error.value} />
+        <button class="primary" disabled={busy.value}>
+          Turn on
+        </button>
+      </form>
+    );
+  }
+  const on = security.value.second_factor;
+  return (
+    <form key={on ? 'off' : 'start'} onSubmit={on ? turnOff : start}>
+      <p>
+        {on
+          ? 'It is on. Signing in takes a code from your authenticator app as well as your password.'
+          : 'Signing in then also takes a code from an app on your phone, so that your password alone is not enough.'}
+      </p>
+      <ConfirmInputs security={security.value} label="Current password" />
+      <Problem text={error.value} />
+      <button class="primary" disabled={busy.value}>
+        {on ? 'Turn off' : 'Set up'}
+      </button>
+    </form>
+  );
+}
+
+/** Black on white in the dark theme too, because some apps cannot read it otherwise. */
+function QrCode({ text }: { text: string }) {
+  const { data, size } = encode(text, { border: 4 });
+  const path = data.flatMap((row, y) => row.map((dark, x) => (dark ? `M${x} ${y}h1v1h-1z` : ''))).join('');
+  return (
+    <svg class="qr" viewBox={`0 0 ${size} ${size}`} role="img" aria-label="QR code" shape-rendering="crispEdges">
+      <path d={path} />
+    </svg>
+  );
+}
+
+/** Codes that replace a forgotten password, or the authenticator app. */
+function RecoveryCodes() {
   /** Only right after they were made. */
   const codes = useSignal<string[]>([]);
   const { error, busy, run } = useAction();
-
-  useEffect(() => void run(async () => void (security.value = await api.security())), []);
+  const security = useSecurity(run);
 
   function create(e: SubmitEvent) {
     e.preventDefault();
     const data = new FormData(e.currentTarget as HTMLFormElement);
     void run(async () => {
-      codes.value = (await api.createRecoveryCodes(String(data.get('password')))).codes;
+      codes.value = (await api.createRecoveryCodes(confirmationIn(data))).codes;
     });
   }
 
-  function download() {
-    const about = `Recovery codes for ${store.me.value!.name} at ${location.host}\nEach works once.\n\n`;
-    const file = new Blob([about, codes.value.join('\n'), '\n'], { type: 'text/plain' });
-    const link = document.createElement('a');
-    link.href = URL.createObjectURL(file);
-    link.download = 'open-comms-recovery-codes.txt';
-    link.click();
-    setTimeout(() => URL.revokeObjectURL(link.href), 10_000);
-  }
-
-  if (codes.value.length) {
-    return (
-      <>
-        <p>
-          Save these where you find them without this app. They will not be shown again, and earlier ones
-          no longer work.
-        </p>
-        <ul class="codes">
-          {codes.value.map((code) => (
-            <li key={code}>{code}</li>
-          ))}
-        </ul>
-        <div class="row">
-          <button class="primary" onClick={() => copy(codes.value.join('\n'), 'Recovery codes copied')}>
-            Copy
-          </button>
-          <button class="link" onClick={download}>
-            Download
-          </button>
-        </div>
-      </>
-    );
-  }
-  const left = security.value?.recovery_codes;
+  if (codes.value.length) return <NewCodes codes={codes.value} />;
+  if (!security.value) return <Problem text={error.value} />;
+  const { recovery_codes: left, second_factor: second } = security.value;
   return (
     <form onSubmit={create}>
       <p>
-        With a recovery code you can choose a new password if you forget yours. Each code works once.{' '}
-        {left === 0 && 'You have none yet.'}
-        {!!left && `You have ${left} left. New ones replace them.`}
+        {second
+          ? 'A recovery code replaces your authenticator app if you lose it, or your password if you forget it.'
+          : 'With a recovery code you can choose a new password if you forget yours.'}{' '}
+        Each code works once.{' '}
+        {left ? `You have ${left} left. New ones replace them.` : 'You have none yet.'}
       </p>
-      <label>
-        Current password
-        <input name="password" type="password" autocomplete="current-password" required />
-      </label>
+      <ConfirmInputs security={security.value} label="Current password" />
       <Problem text={error.value} />
       <button class="primary" disabled={busy.value}>
         Create recovery codes
@@ -257,18 +344,53 @@ function RecoveryCodes() {
   );
 }
 
+function NewCodes({ codes }: { codes: string[] }) {
+  function download() {
+    const about = `Recovery codes for ${store.me.value!.name} at ${location.host}\nEach works once.\n\n`;
+    const file = new Blob([about, codes.join('\n'), '\n'], { type: 'text/plain' });
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(file);
+    link.download = 'open-comms-recovery-codes.txt';
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 10_000);
+  }
+
+  return (
+    <>
+      <p>
+        Save these where you find them without this app. They will not be shown again, and earlier ones
+        no longer work.
+      </p>
+      <ul class="codes">
+        {codes.map((code) => (
+          <li key={code}>{code}</li>
+        ))}
+      </ul>
+      <div class="row">
+        <button class="primary" onClick={() => copy(codes.join('\n'), 'Recovery codes copied')}>
+          Copy
+        </button>
+        <button class="link" onClick={download}>
+          Download
+        </button>
+      </div>
+    </>
+  );
+}
+
 /** For whoever runs the server. */
 function ResetLink() {
   /** Whom the link is for. */
   const made = useSignal<{ name: string; link: string } | null>(null);
   const { error, busy, run } = useAction();
+  const security = useSecurity(run);
 
   function create(e: SubmitEvent) {
     e.preventDefault();
     const data = new FormData(e.currentTarget as HTMLFormElement);
     const name = String(data.get('person')).trim();
     void run(async () => {
-      const { code } = await api.createReset(name, String(data.get('password')));
+      const { code } = await api.createReset(name, data.has('lost'), confirmationIn(data));
       made.value = { name, link: `${location.origin}/${RESET}${code}` };
     });
   }
@@ -291,6 +413,7 @@ function ResetLink() {
       </>
     );
   }
+  if (!security.value) return <Problem text={error.value} />;
   return (
     <form onSubmit={create}>
       <p>
@@ -308,10 +431,11 @@ function ResetLink() {
             ))}
         </datalist>
       </label>
-      <label>
-        Your own password
-        <input name="password" type="password" autocomplete="current-password" required />
+      <label class="choice">
+        <input type="checkbox" name="lost" />
+        They also lost their authenticator app: turn off their two-factor sign-in
       </label>
+      <ConfirmInputs security={security.value} label="Your own password" />
       <Problem text={error.value} />
       <button class="primary" disabled={busy.value}>
         Create reset link

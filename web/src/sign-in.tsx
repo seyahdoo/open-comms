@@ -3,7 +3,7 @@
 import { signal, useSignal } from '@preact/signals';
 import type { ComponentChildren } from 'preact';
 import { useEffect } from 'preact/hooks';
-import { api } from './api';
+import { api, type SignedIn } from './api';
 import { codeIn, invitedWith } from './guilds';
 import * as store from './store';
 
@@ -28,7 +28,12 @@ const ACTIONS: Record<Mode, string> = {
   recover: 'Set new password',
 };
 
+/** Goes on with a code. */
+type WithCode = (code: string) => Promise<void>;
+
 export function SignIn() {
+  /** Set while asking for a code. */
+  const next = useSignal<WithCode | null>(null);
   const invite = useSignal(invitedWith());
   const mode = useSignal<Mode>(invite.value ? 'create' : 'sign-in');
   const { busy, error, run } = useSubmit();
@@ -54,18 +59,42 @@ export function SignIn() {
         history.replaceState(null, '', location.pathname);
         store.signedIn(user);
       } else if (mode.value === 'recover') {
-        store.signedIn(await api.recover(name, String(form.get('code')), password));
-        store.notify('Password changed. That recovery code is used up.');
+        const code = String(form.get('code'));
+        await enter(async (second) => {
+          const user = await api.recover(name, code, password, second);
+          if (!('second_factor' in user)) store.notify('Password changed. That recovery code is used up.');
+          return user;
+        });
       } else {
-        store.signedIn(await api.login(name, password));
+        await enter((code) => api.login(name, password, code));
       }
     });
+
+  /** Signs in, and asks for a code if that is needed. */
+  async function enter(signIn: (code?: string) => Promise<SignedIn>) {
+    const withCode = async (code?: string) => {
+      const user = await signIn(code);
+      if ('second_factor' in user) next.value = withCode;
+      else store.signedIn(user);
+    };
+    await withCode();
+  }
 
   function go(to: Mode) {
     mode.value = to;
     error.value = '';
   }
 
+  if (next.value) {
+    return (
+      <CodeStep
+        onCode={next.value}
+        // To replace the password with one, it takes something else as well.
+        orRecoveryCode={mode.value === 'sign-in'}
+        onCancel={() => (next.value = null)}
+      />
+    );
+  }
   const creating = mode.value === 'create';
   const recovering = mode.value === 'recover';
   return (
@@ -122,11 +151,82 @@ export function SignIn() {
   );
 }
 
+interface CodeStepProps {
+  onCode: WithCode;
+  /** Whether a recovery code does it too. */
+  orRecoveryCode: boolean;
+  onCancel: () => void;
+}
+
+/** The second step for people with two-factor sign-in. */
+function CodeStep({ onCode, orRecoveryCode, onCancel }: CodeStepProps) {
+  const recovering = useSignal(false);
+  const { busy, error, run } = useSubmit();
+  const submit = (e: SubmitEvent) => run(e, (form) => onCode(String(form.get('code'))));
+
+  return (
+    <Page title="Confirm that it is you" onSubmit={submit}>
+      {recovering.value ? (
+        <label key="recovery">
+          Recovery code
+          <input name="code" autocomplete="off" autocapitalize="none" spellcheck={false} required ref={focus} />
+          <small>Each works once</small>
+        </label>
+      ) : (
+        <CodeInput key="app" autofocus />
+      )}
+      <Problem text={error.value} />
+      <button class="primary" disabled={busy.value}>
+        Continue
+      </button>
+      {orRecoveryCode && (
+        <button
+          type="button"
+          class="link"
+          onClick={() => {
+            recovering.value = !recovering.value;
+            error.value = '';
+          }}
+        >
+          {recovering.value ? 'Use the authenticator app' : 'Use a recovery code instead'}
+        </button>
+      )}
+      <button type="button" class="link" onClick={onCancel}>
+        Back
+      </button>
+    </Page>
+  );
+}
+
+const focus = (el: HTMLInputElement | null) => el?.focus();
+
+/** For a code from the authenticator app. */
+export function CodeInput({ autofocus }: { autofocus?: boolean }) {
+  return (
+    <label>
+      Code
+      <input
+        name="code"
+        autocomplete="one-time-code"
+        inputMode="numeric"
+        pattern="[0-9 ]{6,7}"
+        title="The 6 digits that the app shows"
+        maxLength={7}
+        required
+        ref={autofocus ? focus : undefined}
+      />
+      <small>The 6 digits in your authenticator app</small>
+    </label>
+  );
+}
+
 /** For people who follow a link, whether or not someone is signed in here. */
 export function ResetPassword() {
   const code = resetCode.value;
   /** Whose password it is, once we know. */
   const name = useSignal('');
+  /** The new password, while a code is needed to sign in with it. */
+  const changed = useSignal<string | null>(null);
   const { busy, error, run } = useSubmit();
 
   useEffect(() => {
@@ -146,9 +246,19 @@ export function ResetPassword() {
 
   const submit = (e: SubmitEvent) =>
     run(e, async (form) => {
-      await api.useReset(code, String(form.get('password')));
-      leave();
+      const password = String(form.get('password'));
+      if ('second_factor' in (await api.useReset(code, password))) changed.value = password;
+      else leave();
     });
+
+  if (changed.value !== null) {
+    const password = changed.value;
+    const signIn = async (second: string) => {
+      await api.login(name.value, password, second);
+      leave();
+    };
+    return <CodeStep onCode={signIn} orRecoveryCode onCancel={leave} />;
+  }
 
   return (
     <Page title="Choose a new password" onSubmit={submit}>

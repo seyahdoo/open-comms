@@ -30,6 +30,7 @@ use crate::{
     guild, mention,
     push::Subscription,
     recovery,
+    second_factor::{self, SecondFactor},
 };
 
 const COOKIE: &str = "oc_session";
@@ -43,7 +44,7 @@ pub struct UserDoc {
     pub _id: ObjectId,
     pub name: String,
     /// Lowercased name, unique, so "Ada" and "ada" cannot both exist.
-    name_key: String,
+    pub name_key: String,
     password: String,
     created_at: DateTime,
     /// The guilds this person is in. Only guild.rs changes it afterwards.
@@ -52,6 +53,11 @@ pub struct UserDoc {
     /// Hashes of the recovery codes that have not been used, see recovery.rs.
     #[serde(default)]
     pub recovery_codes: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub second_factor: Option<SecondFactor>,
+    /// A secret for `second_factor` that has not been confirmed yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new_second_factor: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -151,7 +157,7 @@ pub struct Attempts(Mutex<HashMap<String, (u32, Instant)>>);
 
 impl Attempts {
     /// Counts before the check, so parallel guesses cannot slip through.
-    fn begin(&self, name_key: &str) -> Result<()> {
+    pub fn begin(&self, name_key: &str) -> Result<()> {
         let mut names = self.0.lock().expect("attempts lock");
         if names.len() > 10_000 {
             names.retain(|_, (_, since)| since.elapsed() < ATTEMPT_WINDOW);
@@ -198,6 +204,8 @@ impl UserJson {
 pub struct Credentials {
     name: String,
     password: String,
+    /// The second factor, for those who have one.
+    code: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -258,6 +266,8 @@ pub async fn register(
         created_at: DateTime::now(),
         guilds: vec![guild_id],
         recovery_codes: Vec::new(),
+        second_factor: None,
+        new_second_factor: None,
     };
     let invite = take_invite(&app.db, &input.invite).await?;
     if let Err(e) = users(&app.db).insert_one(&user).await {
@@ -295,8 +305,15 @@ pub async fn login(
         hash_password(&app, input.password).await?;
         return Err(wrong());
     };
-    if !verify_password(&app, input.password, user.password).await? {
+    if !verify_password(&app, input.password, user.password.clone()).await? {
         return Err(wrong());
+    }
+    if user.second_factor.is_some() {
+        // Still counts as an attempt, until the code is right too.
+        let Some(code) = input.code else {
+            return Ok(second_factor::NEEDED.into_response());
+        };
+        second_factor::check(&app, &user, &code, true).await?;
     }
     app.attempts.succeeded(&name_key);
     start_session(&app, &headers, StatusCode::OK, user._id, user.name).await
@@ -396,7 +413,7 @@ pub async fn change_password(
     Json(input): Json<PasswordChange>,
 ) -> Result<StatusCode> {
     check_new_password(&input.new)?;
-    confirm(&app, &user, input.current).await?;
+    confirm_password(&app, &user, input.current).await?;
     let hash = hash_password(&app, input.new).await?;
     set_password(&app, user.id, hash, Some(&user)).await?;
     Ok(StatusCode::NO_CONTENT)
@@ -407,15 +424,36 @@ pub async fn account(db: &Database, id: ObjectId) -> Result<UserDoc> {
     found.ok_or(Error::NotFound("This account no longer exists"))
 }
 
-/// Checks the password again, before something that an open app is not enough for.
-pub async fn confirm(app: &App, user: &User, password: String) -> Result<()> {
+#[derive(Deserialize)]
+pub struct Confirmation {
+    password: String,
+    /// The second factor, for those who have one.
+    code: Option<String>,
+}
+
+/// Checks that it is really the owner of the account, before something that an open app is
+/// not enough for.
+pub async fn confirm(app: &App, user: &User, input: Confirmation) -> Result<UserDoc> {
+    let account = confirm_password(app, user, input.password).await?;
+    if account.second_factor.is_some() {
+        app.attempts.begin(&account.name_key)?;
+        second_factor::check(app, &account, &input.code.unwrap_or_default(), true).await?;
+        app.attempts.succeeded(&account.name_key);
+    }
+    Ok(account)
+}
+
+async fn confirm_password(app: &App, user: &User, password: String) -> Result<UserDoc> {
     let stored = account(&app.db, user.id).await?;
     app.attempts.begin(&stored.name_key)?;
-    if password.len() > 256 || !verify_password(app, password, stored.password).await? {
+    let hash = stored.password.clone();
+    if password.len() > 256 || !verify_password(app, password, hash).await? {
         return Err(Error::Invalid("The current password is wrong"));
     }
-    app.attempts.succeeded(&stored.name_key);
-    Ok(())
+    if stored.second_factor.is_none() {
+        app.attempts.succeeded(&stored.name_key);
+    }
+    Ok(stored)
 }
 
 /// Replaces the password and signs out all devices, except the one that `keep` is using.
@@ -450,7 +488,10 @@ pub async fn reset_password(db: &Database, name: &str) -> anyhow::Result<()> {
     let user = users(db)
         .find_one_and_update(
             doc! { "name_key": name.trim().to_lowercase() },
-            doc! { "$set": { "password": hash(&password)? } },
+            doc! {
+                "$set": { "password": hash(&password)? },
+                "$unset": { "second_factor": "" },
+            },
         )
         .await?;
     let Some(user) = user else {
@@ -461,6 +502,9 @@ pub async fn reset_password(db: &Database, name: &str) -> anyhow::Result<()> {
         .await?;
     recovery::cancel_resets(db, user._id).await?;
     println!("New password for {}: {password}", user.name);
+    if user.second_factor.is_some() {
+        println!("Two-factor sign-in is now off for this account.");
+    }
     Ok(())
 }
 

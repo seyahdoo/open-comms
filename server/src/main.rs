@@ -14,6 +14,7 @@ mod profile;
 mod push;
 mod recovery;
 mod search;
+mod second_factor;
 mod sfu;
 mod ws;
 
@@ -139,6 +140,9 @@ async fn main() -> anyhow::Result<()> {
         .route("/password", post(auth::change_password))
         .route("/me/security", get(recovery::security))
         .route("/me/recovery-codes", post(recovery::create_codes))
+        .route("/me/second-factor", put(second_factor::turn_on))
+        .route("/me/second-factor/setup", post(second_factor::set_up))
+        .route("/me/second-factor/off", post(second_factor::turn_off))
         .route("/recover", post(recovery::recover))
         .route("/resets", post(recovery::create_reset))
         .route("/resets/check", post(recovery::check_reset))

@@ -25,7 +25,23 @@ export interface Me extends User {
 export interface Security {
   /** How many are left. */
   recovery_codes: number;
+  second_factor: boolean;
 }
+
+/** What it takes to do something important with our account. */
+export interface Confirmation {
+  password: string;
+  /** From the authenticator app, for those who have one, or a recovery code. */
+  code?: string;
+}
+
+/** Asks for a code, in place of signing in. */
+export interface CodeNeeded {
+  second_factor: true;
+}
+
+/** Signing in may take one more step. */
+export type SignedIn = Me | CodeNeeded;
 
 export interface Guild {
   id: string;
@@ -319,19 +335,31 @@ export const api = {
   me: () => call<Me>('GET', '/me'),
   register: (name: string, password: string, invite: string) =>
     call<Me>('POST', '/register', { name, password, invite }),
-  login: (name: string, password: string) => call<Me>('POST', '/login', { name, password }),
+  login: (name: string, password: string, code?: string) =>
+    call<SignedIn>('POST', '/login', { name, password, code }),
   /** Sets a new password with a recovery code. */
-  recover: (name: string, code: string, password: string) =>
-    call<Me>('POST', '/recover', { name, code, password }),
+  recover: (name: string, code: string, password: string, secondFactor?: string) =>
+    call<SignedIn>('POST', '/recover', { name, code, password, second_factor: secondFactor }),
   checkReset: (code: string) => call<{ name: string }>('POST', '/resets/check', { code }),
   useReset: (code: string, password: string) =>
-    call<Me>('POST', '/resets/use', { code, password }),
-  /** For whoever runs the server. `password` is their own. */
-  createReset: (name: string, password: string) =>
-    call<{ code: string }>('POST', '/resets', { name, password }),
+    call<SignedIn>('POST', '/resets/use', { code, password }),
+  /** For whoever runs the server, who has to confirm it with their own password. */
+  createReset: (name: string, withoutSecondFactor: boolean, confirmation: Confirmation) =>
+    call<{ code: string }>('POST', '/resets', {
+      name,
+      without_second_factor: withoutSecondFactor,
+      ...confirmation,
+    }),
   security: () => call<Security>('GET', '/me/security'),
-  createRecoveryCodes: (password: string) =>
-    call<{ codes: string[] }>('POST', '/me/recovery-codes', { password }),
+  createRecoveryCodes: (confirmation: Confirmation) =>
+    call<{ codes: string[] }>('POST', '/me/recovery-codes', confirmation),
+  setUpSecondFactor: (confirmation: Confirmation) =>
+    call<{ secret: string; uri: string }>('POST', '/me/second-factor/setup', confirmation),
+  /** Returns new recovery codes for people who have none. */
+  turnOnSecondFactor: (code: string) =>
+    call<{ codes: string[] }>('PUT', '/me/second-factor', { code }),
+  turnOffSecondFactor: (confirmation: Confirmation) =>
+    call<void>('POST', '/me/second-factor/off', confirmation),
   setPicture: (picture: Blob) => call<void>('PUT', '/me/picture', picture),
   removePicture: () => call<void>('DELETE', '/me/picture'),
   /** Ourselves and everyone who we see somewhere. */
