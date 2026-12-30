@@ -157,11 +157,12 @@ try {
     await sleep(2000);
     await shot('ringing');
     // The notification on top of other apps is a window that `tap` does not see.
-    shell('cmd statusbar expand-notifications');
-    await tap('Decline');
+    await device.tap({ text: /Decline/ }, { timeout: 10_000 }).catch((e) => {
+      console.log(`     by place, because ${e.message.split('\n')[0]}`);
+      shell('input tap 306 435');
+    });
     await friend.page.getByText('phone declined').waitFor();
     await until('silence', () => !isRinging());
-    shell('cmd statusbar collapse');
     await friend.hangUp();
   });
 
