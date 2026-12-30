@@ -2,10 +2,12 @@
 
 import type { ComponentChildren } from 'preact';
 import type { CustomEmoji, Message } from './api';
+import { CodeBlock } from './code';
 import { EmojiPicture } from './emoji';
+import { Spoiler } from './spoiler';
 import * as store from './store';
 
-type Style = 'strong' | 'em' | 's';
+type Style = 'strong' | 'em' | 's' | 'spoiler';
 
 export type Inline =
   | string
@@ -15,7 +17,7 @@ export type Inline =
 
 type Block =
   | { kind: 'text'; lines: string[] }
-  | { kind: 'code'; text: string }
+  | { kind: 'code'; text: string; language: string }
   | { kind: 'quote'; blocks: Block[] }
   | { kind: 'list'; start: number | null; items: string[] };
 
@@ -28,6 +30,7 @@ const INLINE = new RegExp(
     /(?<!`)(?<ticks>`{1,3})(?!`)(?<code>.+?)(?<!`)\k<ticks>(?!`)/,
     /(?<link>https?:\/\/[^\s<>"]*[^\s<>".,:;!?)\]}'*~])/,
     /\*\*(?=\S)(?<strong>.+?)(?<=\S)\*\*(?!\*)/,
+    /\|\|(?=\S)(?<spoiler>.+?)(?<=\S)\|\|/,
     /~~(?=\S)(?<s>.+?)(?<=\S)~~/,
     /(?<![\p{L}\p{N}*])\*(?=[^\s*])(?<star>[^\n]*?[^\s*])\*(?![\p{L}\p{N}*])/u,
     /(?<![\p{L}\p{N}_])_(?=[^\s_])(?<low>[^\n]*?[^\s_])_(?![\p{L}\p{N}_])/u,
@@ -72,7 +75,7 @@ export function parseInline(text: string, known: Known = NOTHING, depth = 0): In
   for (const match of text.matchAll(INLINE)) {
     // Names of groups can have signs in them that mean something elsewhere.
     if (match.index < end) continue;
-    const { at, emoji, code, link, strong, s, star, low } = match.groups!;
+    const { at, emoji, code, link, strong, s, spoiler, star, low } = match.groups!;
     if (at !== undefined) {
       const name = nameAt(text.slice(match.index + 1), known.names);
       if (!name) continue;
@@ -98,13 +101,14 @@ export function parseInline(text: string, known: Known = NOTHING, depth = 0): In
     else if (link !== undefined) parts.push({ kind: 'link', text: link });
     else if (strong !== undefined) styled('strong', strong);
     else if (s !== undefined) styled('s', s);
+    else if (spoiler !== undefined) styled('spoiler', spoiler);
     else styled('em', (star ?? low)!);
   }
   if (end < text.length) parts.push(text.slice(end));
   return parts;
 }
 
-const FENCE = /^```[\w+#.-]*$/;
+const FENCE = /^```([\w+#.-]*)$/;
 const QUOTE = /^> ?/;
 const ITEM = /^\s*(?:[-*•]|(\d{1,9})[.)])\s+(?=\S)/;
 
@@ -114,10 +118,11 @@ function parse(body: string, quoted = false): Block[] {
   for (let i = 0; i < lines.length; ) {
     const line = lines[i]!;
     const last = blocks.at(-1);
-    if (FENCE.test(line)) {
+    const fence = FENCE.exec(line);
+    if (fence) {
       const end = lines.findIndex((l, n) => n > i && l.trimEnd() === '```');
       if (end > 0) {
-        blocks.push({ kind: 'code', text: lines.slice(i + 1, end).join('\n') });
+        blocks.push({ kind: 'code', text: lines.slice(i + 1, end).join('\n'), language: fence[1]! });
         i = end + 1;
         continue;
       }
@@ -177,7 +182,7 @@ function showBlocks(blocks: Block[], known: Known): ComponentChildren {
       case 'text':
         return <p key={i}>{inline(block.lines.join('\n'))}</p>;
       case 'code':
-        return <pre key={i}>{block.text}</pre>;
+        return <CodeBlock key={i} text={block.text} language={block.language} />;
       case 'quote':
         return <blockquote key={i}>{showBlocks(block.blocks, known)}</blockquote>;
       case 'list': {
@@ -234,6 +239,8 @@ function showInline(parts: Inline[], known: Known): ComponentChildren {
           </a>
         );
       }
+      case 'spoiler':
+        return <Spoiler key={i}>{showInline(part.children, known)}</Spoiler>;
       default: {
         const Tag = part.kind;
         return <Tag key={i}>{showInline(part.children, known)}</Tag>;
@@ -270,6 +277,7 @@ function plainInline(parts: Inline[]): string {
     .map((part) => {
       if (typeof part === 'string') return part;
       if (part.kind === 'emoji') return `:${part.text}:`;
+      if (part.kind === 'spoiler') return '[spoiler]';
       return 'text' in part ? part.text : plainInline(part.children);
     })
     .join('');
@@ -277,13 +285,14 @@ function plainInline(parts: Inline[]): string {
 
 // Writing
 
-type Mark = '**' | '_' | '~~' | '`';
+type Mark = '**' | '_' | '~~' | '||' | '`';
 type Prefix = '> ' | '- ';
 
 const BUTTONS: [string, string, Mark | Prefix][] = [
   ['Bold', 'B', '**'],
   ['Italic', 'I', '_'],
   ['Strikethrough', 'S', '~~'],
+  ['Spoiler', '▒', '||'],
   ['Code', '</>', '`'],
   ['Quote', '❝', '> '],
   ['List', '•', '- '],

@@ -24,6 +24,10 @@
 - People have a picture, and see who is online, away or offline, and who is writing something.
 - Messages can be searched by whoever can see them. Accents and Turkish letters do not have to match.
 - Messages are formatted with a small part of Markdown. Links show their own address and get a preview, which the server makes.
+- Text can be marked as a spoiler, and so can files. Several lines of code are coloured.
+- Messages can be polls, stickers of the guild, or GIFs from an outside service, which is off until whoever runs the server sets a key for it.
+- Forums are channels in which everything is a post with a title and replies, with the latest activity first.
+- Guilds have a calendar. People say whether they are coming to an event and are reminded of it.
 - Direct messages between two people and group chats of up to 10, outside of guilds, for people who have a guild in common.
 - People can secure their account with an authenticator app, see where it is signed in and sign those devices out. There is no email: whoever runs the server makes links for forgotten passwords, and everyone can save recovery codes.
 - In calls, everyone chooses how loud they hear each of the others, and can deafen themselves or use push to talk. Conversations can be calls too, which ring. Guilds have a soundboard, and moderators who can mute, move and disconnect people.

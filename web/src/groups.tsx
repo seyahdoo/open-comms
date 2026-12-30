@@ -16,7 +16,7 @@ const PERMISSIONS: [Permission, string][] = [
   ['remove_people', 'Remove members'],
   ['ban_people', 'Ban members'],
   ['time_out', 'Time members out'],
-  ['manage_emoji', 'Add and delete emoji and sounds'],
+  ['manage_emoji', 'Add and delete emoji, stickers and sounds'],
   ['manage_calls', 'Mute, move and disconnect people in calls'],
   ['manage_guild', 'Rename the guild, cancel open invites'],
 ];
@@ -239,7 +239,7 @@ const IN_CHANNEL: Record<'text' | 'voice', [Permission, string][]> = {
 /** Where a channel differs from its guild. Only for the owner and admins. */
 export function ChannelRules({ channel, run }: { channel: Channel; run: Props['run'] }) {
   const guild = store.guilds.value.find((g) => g.id === channel.guild_id);
-  if (!guild || (channel.kind !== 'text' && channel.kind !== 'voice')) return null;
+  if (!guild || channel.kind === 'direct' || channel.kind === 'group') return null;
   if (store.roleIn(guild, store.me.value?.id) === 'member') return null;
 
   function change(permission: Permission, rule: Rule | null) {
@@ -254,7 +254,7 @@ export function ChannelRules({ channel, run }: { channel: Channel; run: Props['r
       <p>
         <small>The owner and admins can always do everything in the channels they see.</small>
       </p>
-      {IN_CHANNEL[channel.kind].map(([permission, label]) => (
+      {IN_CHANNEL[channel.kind === 'voice' ? 'voice' : 'text'].map(([permission, label]) => (
         <RuleChoice
           key={permission}
           label={label}

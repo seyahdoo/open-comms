@@ -6,7 +6,7 @@ import { useEffect, useRef } from 'preact/hooks';
 import { api, type Guild, type User } from './api';
 import { Section } from './confirm';
 import { DirectButton } from './direct';
-import { GuildEmoji } from './emoji';
+import { GuildEmoji, GuildStickers } from './emoji';
 import { GroupNames, Groups } from './groups';
 import { Icon } from './icons';
 import { LaterButton } from './later';
@@ -330,6 +330,7 @@ export function GuildHeader({ guild }: { guild: Guild }) {
           </section>
           <ManageChannels guild={guild} run={run} onAdded={() => dialog.current?.close()} />
           <GuildEmoji guild={guild} run={run} />
+          <GuildStickers guild={guild} run={run} />
           <GuildSounds guild={guild} run={run} />
           {managing && <Groups guild={guild} members={members.value} run={run} />}
           <div class="account-settings">

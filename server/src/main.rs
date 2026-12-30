@@ -1,6 +1,7 @@
 mod account;
 mod auth;
 mod block;
+mod calendar;
 mod call;
 mod chat;
 mod config;
@@ -10,10 +11,12 @@ mod emoji;
 mod error;
 mod events;
 mod files;
+mod gif;
 mod guild;
 mod later;
 mod log;
 mod mention;
+mod poll;
 mod preview;
 mod profile;
 mod push;
@@ -56,6 +59,8 @@ pub struct App {
     pub previews: preview::Previews,
     /// Largest file that can be attached to a message, in bytes.
     pub max_upload: u64,
+    /// For searching GIFs, if that is set up.
+    pub gif_key: Option<Arc<str>>,
     /// Caps concurrent password hashing, which is deliberately slow and memory hungry.
     pub hashing: Arc<tokio::sync::Semaphore>,
     pub attempts: Arc<auth::Attempts>,
@@ -71,8 +76,20 @@ impl App {
     }
 }
 
-const CSP: &str = "default-src 'self'; connect-src 'self' ws: wss:; media-src 'self' blob: mediastream:; \
-                   img-src 'self' data: blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
+/// What pages of this app may load. Other sites are only among it when GIFs are set up.
+fn content_policy(gifs: bool) -> String {
+    let (search, pictures) = if gifs {
+        let hosts = gif::HOSTS.map(|host| format!(" https://{host}"));
+        (format!(" {}", gif::SEARCH), hosts.concat())
+    } else {
+        Default::default()
+    };
+    format!(
+        "default-src 'self'; connect-src 'self' ws: wss:{search}; \
+         media-src 'self' blob: mediastream:; img-src 'self' data: blob:{pictures}; \
+         frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+    )
+}
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -117,6 +134,7 @@ async fn main() -> anyhow::Result<()> {
     preview::prepare(&db).await?;
     files::prepare(&db).await?;
     later::prepare(&db).await?;
+    calendar::prepare(&db).await?;
     log::prepare(&db).await?;
     block::prepare(&db).await?;
 
@@ -142,6 +160,7 @@ async fn main() -> anyhow::Result<()> {
         presence: profile::Presences::default(),
         previews: preview::Previews::new()?,
         max_upload: config.max_upload,
+        gif_key: config.gif_key.as_deref().map(Arc::from),
         hashing: Arc::new(tokio::sync::Semaphore::new(4)),
         attempts: Arc::default(),
         revoked: tokio::sync::broadcast::channel(64).0,
@@ -149,6 +168,7 @@ async fn main() -> anyhow::Result<()> {
 
     tokio::spawn(profile::watch(app.clone()));
     tokio::spawn(later::watch(app.clone()));
+    tokio::spawn(calendar::watch(app.clone()));
     tokio::spawn(status::watch(app.clone()));
     tokio::spawn(guild::moderation::watch(app.clone()));
 
@@ -221,6 +241,14 @@ async fn main() -> anyhow::Result<()> {
             post(emoji::add).layer(DefaultBodyLimit::max(emoji::MAX_SIZE + 1)),
         )
         .route("/guilds/{id}/emoji/{emoji}", delete(emoji::remove))
+        .route(
+            "/guilds/{id}/stickers",
+            post(emoji::add_sticker).layer(DefaultBodyLimit::max(emoji::MAX_SIZE + 1)),
+        )
+        .route(
+            "/guilds/{id}/stickers/{sticker}",
+            delete(emoji::remove_sticker),
+        )
         .route("/emoji/{id}", get(emoji::picture))
         .route(
             "/guilds/{id}/sounds",
@@ -264,6 +292,16 @@ async fn main() -> anyhow::Result<()> {
         .route("/channels/{id}/members/me", delete(direct::leave))
         .route("/channels/{id}/pins", get(chat::list_pins))
         .route("/search", get(search::search))
+        .route("/events", get(calendar::list))
+        .route("/guilds/{id}/events", post(calendar::create))
+        .route(
+            "/events/{id}",
+            put(calendar::update).delete(calendar::cancel),
+        )
+        .route(
+            "/events/{id}/going",
+            put(calendar::go).delete(calendar::stay_away),
+        )
         .route("/later", get(later::list))
         .route(
             "/messages/{id}/saved",
@@ -280,6 +318,7 @@ async fn main() -> anyhow::Result<()> {
             "/channels/{id}/messages",
             get(chat::list_messages).post(chat::post_message),
         )
+        .route("/channels/{id}/posts", get(chat::list_posts))
         .route(
             "/messages/{id}",
             get(chat::get_message)
@@ -290,6 +329,8 @@ async fn main() -> anyhow::Result<()> {
         .route("/channels/{id}/forwards", post(chat::forward))
         .route("/messages/{id}/replies", get(chat::list_replies))
         .route("/messages/{id}/pin", put(chat::pin).delete(chat::unpin))
+        .route("/messages/{id}/vote", put(poll::vote))
+        .route("/messages/{id}/poll/end", put(poll::close))
         .route("/messages/{id}/previews", delete(chat::remove_previews))
         .route("/previews/{id}", get(preview::image))
         .route("/channels/{id}/files", post(files::upload))
@@ -318,7 +359,7 @@ async fn main() -> anyhow::Result<()> {
         // Files have a stricter one.
         .layer(SetResponseHeaderLayer::if_not_present(
             header::CONTENT_SECURITY_POLICY,
-            HeaderValue::from_static(CSP),
+            HeaderValue::from_str(&content_policy(config.gif_key.is_some()))?,
         ))
         .layer(header_layer(header::X_CONTENT_TYPE_OPTIONS, "nosniff"))
         .layer(header_layer(header::REFERRER_POLICY, "no-referrer"));

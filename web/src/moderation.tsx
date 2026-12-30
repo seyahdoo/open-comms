@@ -30,7 +30,7 @@ export function duration(seconds: number): string {
 /** Why we can only read in a channel. */
 export function whyNot(channel: Channel, otherwise: string): string {
   if (channel.archived) {
-    return `This channel is archived.${channel.kind === 'text' ? ' You can still read it.' : ''}`;
+    return `This channel is archived.${channel.kind !== 'voice' ? ' You can still read it.' : ''}`;
   }
   const until = store.timedOut(store.guildOf(channel), store.me.value?.id);
   if (until) return `You are timed out in this guild until ${when(new Date(until))}.`;

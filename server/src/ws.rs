@@ -76,6 +76,7 @@ async fn run(app: App, user: User, socket: WebSocket) {
         voice: app.sfu.rooms(user.id, &guilds),
         ringing: app.rings.of(user.id),
         max_upload: app.max_upload,
+        gif_key: app.gif_key.as_deref().map(str::to_owned),
     };
     if sink.send(Message::Text(encode(&hello))).await.is_err() {
         return;

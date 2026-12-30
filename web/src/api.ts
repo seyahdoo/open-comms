@@ -53,6 +53,7 @@ export interface Guild {
   everyone: Permission[];
   groups: Group[];
   emoji: CustomEmoji[];
+  stickers: CustomEmoji[];
   sounds: Sound[];
   /** From top to bottom. */
   sections: Section[];
@@ -136,7 +137,8 @@ export interface Channel {
   guild_id: string | null;
   /** Empty for conversations that nobody has named. */
   name: string;
-  kind: 'text' | 'voice' | 'direct' | 'group';
+  /** Messages in a `forum` are posts with a title, and people talk below each of them. */
+  kind: 'text' | 'voice' | 'forum' | 'direct' | 'group';
   /** Whether only some of the people in the guild can see it. */
   private: boolean;
   /** Who is in a conversation or sees a private channel, including us. Empty for other channels. */
@@ -152,10 +154,12 @@ export interface Channel {
   slow_seconds: number;
 }
 
+export type GuildChannelKind = 'text' | 'voice' | 'forum';
+
 export interface NewChannel {
   guild_id: string;
   name: string;
-  kind: 'text' | 'voice';
+  kind: GuildChannelKind;
   /** Empty for none. */
   section_id: string;
 }
@@ -218,6 +222,62 @@ export interface Attachment {
   /** Of pictures, if the browser that sent them could tell. */
   width: number | null;
   height: number | null;
+  /** Whether it is hidden until someone wants to see it. */
+  spoiler: boolean;
+}
+
+/** A file that goes with a new message. */
+export interface SentFile {
+  id: string;
+  spoiler: boolean;
+}
+
+/** A message whose text is a question, with answers to choose from. */
+export interface Poll {
+  options: {
+    text: string;
+    /** Who chose it. */
+    user_ids: string[];
+  }[];
+  /** Whether people can choose more than one. */
+  multiple: boolean;
+  /** Null when it goes on until someone ends it. */
+  closes_at: number | null;
+}
+
+export interface NewPoll {
+  options: string[];
+  multiple: boolean;
+  closes_at: number | null;
+}
+
+export interface Gif {
+  url: string;
+  title: string;
+  width: number;
+  height: number;
+}
+
+/** Something that a guild plans. Times are in milliseconds. */
+export interface GuildEvent extends NewEvent {
+  id: string;
+  guild_id: string;
+  created_by: string;
+  /** Ids of those who are coming. */
+  going: string[];
+  /** How many minutes before the start we are reminded. */
+  remind: number | null;
+}
+
+export interface NewEvent {
+  title: string;
+  about: string;
+  /** Empty when it is in a channel. */
+  place: string;
+  /** The voice channel that it is in. */
+  channel_id: string | null;
+  starts_at: number;
+  ends_at: number | null;
 }
 
 /** What a message was like when it was forwarded. */
@@ -239,6 +299,10 @@ export interface Message {
   author_id: string;
   author_name: string;
   body: string;
+  /** Of a post in a forum. */
+  title: string | null;
+  /** Id of the newest message in a post of a forum. */
+  active: string | null;
   created_at: number;
   edited: boolean;
   deleted: boolean;
@@ -249,6 +313,9 @@ export interface Message {
   /** When there is a forwarded message, these are its files. */
   files: Attachment[];
   forwarded: Forwarded | null;
+  poll: Poll | null;
+  sticker: CustomEmoji | null;
+  gif: Gif | null;
   /** The emoji of guilds that are used in the text. */
   emoji: CustomEmoji[];
   /** Who is mentioned by name. */
@@ -260,6 +327,36 @@ export interface Message {
   everyone: boolean;
   /** Who wrote the message that this one replies to. */
   reply_to: string | null;
+}
+
+/** What to search for. Messages have to fit all of it. */
+export interface Search {
+  text: string;
+  guild?: string;
+  channel?: string;
+  /** Id of a message that all found ones have to be older than. */
+  before?: string;
+  /** Id of a person. */
+  author?: string;
+  /** In milliseconds. The end is not included. */
+  since?: number;
+  until?: number;
+  has?: 'file' | 'picture' | 'link' | 'poll';
+}
+
+export interface NewMessage {
+  body: string;
+  parent_id?: string;
+  /** For a post in a forum. */
+  title?: string;
+  poll?: NewPoll;
+  /** The id of a sticker. */
+  sticker?: string;
+  gif?: Gif;
+  /** Ids of files that were uploaded before. */
+  files?: string[];
+  /** Those of them that are spoilers. */
+  spoilers?: string[];
 }
 
 export interface Page {
@@ -305,9 +402,17 @@ export interface TrackInfo {
 }
 
 export type ServerMsg =
-  | { type: 'hello'; session: number; voice: VoiceRoom[]; ringing: Ringing[]; max_upload: number }
+  | {
+      type: 'hello';
+      session: number;
+      voice: VoiceRoom[];
+      ringing: Ringing[];
+      max_upload: number;
+      gif_key: string | null;
+    }
   | { type: 'guild_joined'; guild: Guild; voice: VoiceRoom[] }
   | { type: 'later_changed'; reminder: string | null }
+  | { type: 'events_changed'; guild_id: string }
   | { type: 'blocks_changed' }
   | { type: 'person_changed'; person: Person }
   | { type: 'typing'; channel_id: string; user_id: string }
@@ -543,6 +648,10 @@ export const api = {
     call<CustomEmoji>('POST', `/guilds/${guild}/emoji?${new URLSearchParams({ name })}`, picture),
   removeEmoji: (guild: string, emoji: string) =>
     call<void>('DELETE', `/guilds/${guild}/emoji/${emoji}`),
+  addSticker: (guild: string, name: string, picture: Blob) =>
+    call<CustomEmoji>('POST', `/guilds/${guild}/stickers?${new URLSearchParams({ name })}`, picture),
+  removeSticker: (guild: string, sticker: string) =>
+    call<void>('DELETE', `/guilds/${guild}/stickers/${sticker}`),
   addSound: (guild: string, name: string, sound: Blob) =>
     call<Sound>('POST', `/guilds/${guild}/sounds?${new URLSearchParams({ name })}`, sound),
   removeSound: (guild: string, sound: string) =>
@@ -624,15 +733,35 @@ export const api = {
   /** The newest messages of a channel, or those next to the one with this id. */
   messages: (channel: string, side?: 'before' | 'after' | 'around', id?: string) =>
     call<Page>('GET', `/channels/${channel}/messages${side ? `?${side}=${id}` : ''}`),
-  /** The newest messages with all of the words, in what we can see. */
-  search: (search: { text: string; guild?: string; channel?: string; before?: string }) =>
-    call<{ messages: Message[]; has_more: boolean }>('GET', `/search?${new URLSearchParams(search)}`),
+  /** The posts of a forum with the newest messages first, or those after the one that was active then. */
+  posts: (channel: string, before?: string) =>
+    call<Page>('GET', `/channels/${channel}/posts${before ? `?before=${before}` : ''}`),
+  /** Choices are places in the list of options. Without any, our vote is taken back. */
+  vote: (message: string, choices: number[]) => call<void>('PUT', `/messages/${message}/vote`, { choices }),
+  endPoll: (message: string) => call<void>('PUT', `/messages/${message}/poll/end`),
+
+  /** What our guilds have planned, what is next first. */
+  events: () => call<GuildEvent[]>('GET', '/events'),
+  createEvent: (guild: string, event: NewEvent) =>
+    call<GuildEvent>('POST', `/guilds/${guild}/events`, event),
+  updateEvent: (id: string, event: NewEvent) => call<void>('PUT', `/events/${id}`, event),
+  cancelEvent: (id: string) => call<void>('DELETE', `/events/${id}`),
+  /** Says that we are coming, and when to remind us. */
+  goToEvent: (id: string, remind: number | null) => call<void>('PUT', `/events/${id}/going`, { remind }),
+  stayAway: (id: string) => call<void>('DELETE', `/events/${id}/going`),
+
+  /** The newest messages that fit, in what we can see. */
+  search: (search: Search) =>
+    call<{ messages: Message[]; has_more: boolean }>(
+      'GET',
+      `/search?${new URLSearchParams(Object.entries(search).map(([name, value]) => [name, String(value)]))}`,
+    ),
   pins: (channel: string) => call<Message[]>('GET', `/channels/${channel}/pins`),
   pin: (message: string, on: boolean) =>
     call<void>(on ? 'PUT' : 'DELETE', `/messages/${message}/pin`),
   replies: (root: string) => call<Message[]>('GET', `/messages/${root}/replies`),
-  post: (channel: string, body: string, files: string[], parent?: string) =>
-    call<Message>('POST', `/channels/${channel}/messages`, { body, files, parent_id: parent }),
+  post: (channel: string, message: NewMessage) =>
+    call<Message>('POST', `/channels/${channel}/messages`, message),
   message: (id: string) => call<Message>('GET', `/messages/${id}`),
   forward: (channel: string, message: string, body: string) =>
     call<Message>('POST', `/channels/${channel}/forwards`, { message_id: message, body }),
@@ -647,7 +776,8 @@ export const api = {
   unschedule: (id: string) => call<void>('DELETE', `/scheduled/${id}`),
   /** Deletes a file that was uploaded but not sent. */
   discardFile: (id: string) => call<void>('DELETE', `/files/${id}`),
-  edit: (message: string, body: string) => call<void>('PATCH', `/messages/${message}`, { body }),
+  edit: (message: string, body: string, title?: string) =>
+    call<void>('PATCH', `/messages/${message}`, { body, title }),
   remove: (message: string) => call<void>('DELETE', `/messages/${message}`),
   removePreviews: (message: string) => call<void>('DELETE', `/messages/${message}/previews`),
   react: (message: string, emoji: string, on: boolean) =>

@@ -1,4 +1,4 @@
-//! Emoji that people add to their guild.
+//! Emoji and stickers that people add to their guild.
 //!
 //! The guild has the list of names, and the pictures are stored on their own. Messages keep the
 //! ids of the emoji in them, so that they look the same wherever they are read.
@@ -23,8 +23,69 @@ use crate::{
     preview::{outside_code, rand_id},
 };
 
-/// The app makes pictures small before it sends them, except for animations.
-pub const MAX_SIZE: usize = 256 * 1024;
+/// The largest sticker. Emoji can have half of that. The app makes pictures small before it
+/// sends them, except for animations.
+pub const MAX_SIZE: usize = 512 * 1024;
+
+/// What a picture is for. Emoji are written in messages, and a sticker is a message of its own.
+#[derive(Clone, Copy, PartialEq)]
+pub enum List {
+    Emoji,
+    Stickers,
+}
+
+impl List {
+    /// Where a guild has them.
+    pub fn field(self) -> &'static str {
+        match self {
+            Self::Emoji => "emoji",
+            Self::Stickers => "stickers",
+        }
+    }
+
+    pub fn limit(self) -> usize {
+        match self {
+            Self::Emoji => 100,
+            Self::Stickers => 50,
+        }
+    }
+
+    pub fn full(self) -> Error {
+        Error::Invalid(match self {
+            Self::Emoji => "A guild can have up to 100 emoji",
+            Self::Stickers => "A guild can have up to 50 stickers",
+        })
+    }
+
+    pub fn taken(self) -> Error {
+        Error::Conflict(match self {
+            Self::Emoji => "There is already an emoji with that name",
+            Self::Stickers => "There is already a sticker with that name",
+        })
+    }
+
+    /// What to write to the log of the guild.
+    fn done(self, what: &str, picture: &Emoji) -> String {
+        match self {
+            Self::Emoji => format!("{what} the emoji :{}:", picture.name),
+            Self::Stickers => format!("{what} the sticker {}", picture.name),
+        }
+    }
+
+    pub fn missing(self) -> Error {
+        Error::NotFound(match self {
+            Self::Emoji => "That emoji does not exist",
+            Self::Stickers => "That sticker does not exist",
+        })
+    }
+
+    fn max_size(self) -> usize {
+        match self {
+            Self::Emoji => MAX_SIZE / 2,
+            Self::Stickers => MAX_SIZE,
+        }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Emoji {
@@ -93,6 +154,27 @@ pub async fn add(
     Query(input): Query<NewEmoji>,
     data: Bytes,
 ) -> Result<(StatusCode, Json<EmojiJson>)> {
+    add_to(List::Emoji, app, user, guild, input, data).await
+}
+
+pub async fn add_sticker(
+    State(app): State<App>,
+    user: User,
+    Path(guild): Path<String>,
+    Query(input): Query<NewEmoji>,
+    data: Bytes,
+) -> Result<(StatusCode, Json<EmojiJson>)> {
+    add_to(List::Stickers, app, user, guild, input, data).await
+}
+
+async fn add_to(
+    list: List,
+    app: App,
+    user: User,
+    guild: String,
+    input: NewEmoji,
+    data: Bytes,
+) -> Result<(StatusCode, Json<EmojiJson>)> {
     let guild = guild::open_for_emoji(&app, &user, &guild).await?;
     let name = input.name.to_ascii_lowercase();
     if !is_name(&name) {
@@ -100,10 +182,10 @@ pub async fn add(
             "Use a name of 2 to 32 letters from a to z, digits, _ and -",
         ));
     }
-    if data.len() > MAX_SIZE {
+    if data.len() > list.max_size() {
         return Err(Error::TooLarge("That picture is too large"));
     }
-    let kind = kind_of(&data).ok_or(Error::Invalid("Emoji have to be PNG, GIF or WebP"))?;
+    let kind = kind_of(&data).ok_or(Error::Invalid("The picture has to be a PNG, GIF or WebP"))?;
     let id = ObjectId::from_bytes(rand_id());
     pictures(&app.db)
         .insert_one(PictureDoc {
@@ -116,12 +198,11 @@ pub async fn add(
         })
         .await?;
     let emoji = Emoji { id, name };
-    if let Err(e) = guild::add_emoji(&app, guild, &emoji).await {
+    if let Err(e) = guild::add_emoji(&app, guild, list, &emoji).await {
         pictures(&app.db).delete_one(doc! { "_id": id }).await?;
         return Err(e);
     }
-    let what = format!("added the emoji :{}:", emoji.name);
-    log::note(&app, guild, &user, what).await;
+    log::note(&app, guild, &user, list.done("added", &emoji)).await;
     Ok((StatusCode::CREATED, Json((&emoji).into())))
 }
 
@@ -131,13 +212,30 @@ pub async fn remove(
     user: User,
     Path((guild, emoji)): Path<(String, String)>,
 ) -> Result<StatusCode> {
+    remove_from(List::Emoji, app, user, guild, emoji).await
+}
+
+pub async fn remove_sticker(
+    State(app): State<App>,
+    user: User,
+    Path((guild, sticker)): Path<(String, String)>,
+) -> Result<StatusCode> {
+    remove_from(List::Stickers, app, user, guild, sticker).await
+}
+
+async fn remove_from(
+    list: List,
+    app: App,
+    user: User,
+    guild: String,
+    emoji: String,
+) -> Result<StatusCode> {
     let guild = guild::open_for_emoji(&app, &user, &guild).await?;
     let id = parse_id(&emoji)?;
-    let known = guild::emoji(&app.db, &[guild]).await?;
-    guild::remove_emoji(&app, guild, id).await?;
+    let known = guild::emoji(&app.db, &[guild], list).await?;
+    guild::remove_emoji(&app, guild, list, id).await?;
     if let Some(emoji) = known.iter().find(|e| e.id == id) {
-        let what = format!("deleted the emoji :{}:", emoji.name);
-        log::note(&app, guild, &user, what).await;
+        log::note(&app, guild, &user, list.done("deleted", emoji)).await;
     }
     pictures(&app.db).delete_one(doc! { "_id": id }).await?;
     Ok(StatusCode::NO_CONTENT)

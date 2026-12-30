@@ -25,8 +25,8 @@ use serde::{Deserialize, Serialize};
 use crate::{
     App,
     auth::{self, User},
-    chat,
-    emoji::{Emoji, EmojiJson},
+    calendar, chat,
+    emoji::{self, Emoji, EmojiJson},
     error::{Error, Result},
     events::{Event, ServerMsg, To},
     guild::moderation::{Ban, Nickname, NicknameJson, Reason, Timeout, TimeoutJson},
@@ -39,7 +39,6 @@ use crate::{
 };
 
 const MAX_GROUPS: i32 = 25;
-const MAX_EMOJI: usize = 100;
 const MAX_SOUNDS: usize = 50;
 
 /// Something that people can be allowed to do in a guild.
@@ -67,7 +66,7 @@ pub enum Permission {
     TimeOut,
     /// Rename the guild and cancel open invites.
     ManageGuild,
-    /// Add and delete emoji and sounds.
+    /// Add and delete emoji, stickers and sounds.
     ManageEmoji,
     /// Mute, move and disconnect people in calls, except those who may do so themselves.
     ManageCalls,
@@ -199,6 +198,8 @@ struct GuildDoc {
     groups: Vec<GroupDoc>,
     #[serde(default)]
     emoji: Vec<Emoji>,
+    #[serde(default)]
+    stickers: Vec<Emoji>,
     #[serde(default)]
     sounds: Vec<Sound>,
     /// Whom a moderator muted in calls. They stay on it when they leave, so that coming back
@@ -350,6 +351,7 @@ pub struct Guild {
     everyone: Permissions,
     groups: Vec<Group>,
     emoji: Vec<EmojiJson>,
+    stickers: Vec<EmojiJson>,
     sounds: Vec<SoundJson>,
     sections: Vec<SectionJson>,
     timeouts: Vec<TimeoutJson>,
@@ -409,6 +411,7 @@ impl From<GuildDoc> for Guild {
             admin_ids: g.admins.iter().map(|id| id.to_hex()).collect(),
             groups: g.groups.into_iter().map(Group::from).collect(),
             emoji: g.emoji.iter().map(EmojiJson::from).collect(),
+            stickers: g.stickers.iter().map(EmojiJson::from).collect(),
             sounds: g.sounds.iter().map(SoundJson::from).collect(),
             sections: g.sections.iter().map(SectionJson::from).collect(),
             timeouts: g
@@ -499,6 +502,7 @@ fn new_guild(name: &str, created_by: Option<ObjectId>) -> GuildDoc {
         everyone: Some(Permission::usual()),
         groups: Vec::new(),
         emoji: Vec::new(),
+        stickers: Vec::new(),
         sounds: Vec::new(),
         silenced: Vec::new(),
         sections: Vec::new(),
@@ -587,33 +591,56 @@ pub async fn change_sections<T>(
     Ok(result)
 }
 
+/// The id of a guild, provided the user may plan events there, which is for those who may write.
+pub async fn open_for_events(app: &App, user: &User, id: &str) -> Result<ObjectId> {
+    let guild = open_as(app, user, id, Role::Member).await?;
+    guild.check_active(user.id)?;
+    if !guild.allows(user.id, Permission::Write) {
+        return Err(Error::Forbidden("You are not allowed to plan events here"));
+    }
+    Ok(guild._id)
+}
+
 /// The id of a guild, provided the user may change its emoji.
 pub async fn open_for_emoji(app: &App, user: &User, id: &str) -> Result<ObjectId> {
     let guild = open_to(app, user, id, Permission::ManageEmoji).await?;
     Ok(guild._id)
 }
 
-pub async fn add_emoji(app: &App, id: ObjectId, emoji: &Emoji) -> Result<()> {
-    if find(&app.db, id).await?.emoji.len() >= MAX_EMOJI {
-        return Err(Error::Invalid("A guild can have up to 100 emoji"));
+pub async fn add_emoji(app: &App, id: ObjectId, list: emoji::List, emoji: &Emoji) -> Result<()> {
+    let guild = find(&app.db, id).await?;
+    let there = match list {
+        emoji::List::Emoji => guild.emoji,
+        emoji::List::Stickers => guild.stickers,
+    };
+    if there.len() >= list.limit() {
+        return Err(list.full());
     }
-    // The filter also counts emoji that others are adding at this moment.
-    let mut filter = doc! { "_id": id, "emoji.name": { "$ne": &emoji.name } };
-    filter.insert(
-        format!("emoji.{}", MAX_EMOJI - 1),
-        doc! { "$exists": false },
-    );
-    let update = doc! { "$push": { "emoji": to_bson(emoji)? } };
-    let taken = Error::Conflict("There is already an emoji with that name");
-    change(app, filter, update).await?.ok_or(taken)?;
+    let field = list.field();
+    let mut filter = doc! { "_id": id };
+    filter.insert(format!("{field}.name"), doc! { "$ne": &emoji.name });
+    // Also counts what others are adding at this moment.
+    let last = format!("{field}.{}", list.limit() - 1);
+    filter.insert(last, doc! { "$exists": false });
+    let mut added = Document::new();
+    added.insert(field, to_bson(emoji)?);
+    let update = doc! { "$push": added };
+    change(app, filter, update).await?.ok_or(list.taken())?;
     Ok(())
 }
 
-pub async fn remove_emoji(app: &App, id: ObjectId, emoji: ObjectId) -> Result<()> {
-    let missing = Error::NotFound("That emoji does not exist");
-    let filter = doc! { "_id": id, "emoji.id": emoji };
-    let update = doc! { "$pull": { "emoji": { "id": emoji } } };
-    change(app, filter, update).await?.ok_or(missing)?;
+pub async fn remove_emoji(
+    app: &App,
+    id: ObjectId,
+    list: emoji::List,
+    emoji: ObjectId,
+) -> Result<()> {
+    let mut filter = doc! { "_id": id };
+    filter.insert(format!("{}.id", list.field()), emoji);
+    let mut gone = Document::new();
+    gone.insert(list.field(), doc! { "id": emoji });
+    let update = doc! { "$pull": gone };
+    change(app, filter, update).await?.ok_or(list.missing())?;
     Ok(())
 }
 
@@ -684,15 +711,19 @@ pub async fn silenced(db: &Database) -> mongodb::error::Result<Silenced> {
     Ok(found.into_iter().flat_map(pairs).collect())
 }
 
-/// The emoji of these guilds, in the order of the guilds.
-pub async fn emoji(db: &Database, ids: &[ObjectId]) -> Result<Vec<Emoji>> {
+/// The emoji or stickers of these guilds, in the order of the guilds.
+pub async fn emoji(db: &Database, ids: &[ObjectId], list: emoji::List) -> Result<Vec<Emoji>> {
     let mut found: Vec<GuildDoc> = guilds(db)
         .find(doc! { "_id": { "$in": ids } })
         .await?
         .try_collect()
         .await?;
     found.sort_by_key(|guild| ids.iter().position(|id| *id == guild._id));
-    Ok(found.into_iter().flat_map(|guild| guild.emoji).collect())
+    let of = |guild: GuildDoc| match list {
+        emoji::List::Emoji => guild.emoji,
+        emoji::List::Stickers => guild.stickers,
+    };
+    Ok(found.into_iter().flat_map(of).collect())
 }
 
 /// Whether one of these people, who are all in the guild, may do this in a channel with these
@@ -1292,6 +1323,7 @@ async fn drop_member(app: &App, guild: &GuildDoc, member: ObjectId) -> Result<()
         .update_one(doc! { "_id": member }, doc! { "$pull": { "guilds": id } })
         .await?;
     app.bus.publish(Event::Left { user: member, id });
+    calendar::forget_person(app, id, member).await?;
     // They are an ordinary member if they ever come back.
     let mut gone = Document::new();
     if guild.admins.contains(&member) {

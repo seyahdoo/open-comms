@@ -17,7 +17,7 @@ use tracing::warn;
 use crate::{
     App,
     auth::User,
-    chat::{self, Author, Message, MessageDoc, NewMessage, open_channel_as, parse_id},
+    chat::{self, Author, ChannelKind, Message, MessageDoc, NewMessage, open_channel_as, parse_id},
     error::{Error, Result},
     events::{ServerMsg, To},
     guild,
@@ -164,12 +164,12 @@ pub async fn list(State(app): State<App>, user: User) -> Result<Json<Later>> {
 }
 
 /// Makes all devices of this person load the list again. The reminder is shown right away.
-fn changed(app: &App, user: ObjectId, reminder: Option<String>) {
+pub fn changed(app: &App, user: ObjectId, reminder: Option<String>) {
     let to = To::People([user].as_slice().into());
     app.bus.send(to, &ServerMsg::LaterChanged { reminder });
 }
 
-fn time(millis: i64) -> Result<DateTime> {
+pub fn time(millis: i64) -> Result<DateTime> {
     let at = DateTime::from_millis(millis);
     let latest = DateTime::from_system_time(std::time::SystemTime::now() + MAX_AHEAD);
     if at > latest {
@@ -239,6 +239,11 @@ pub async fn schedule(
 ) -> Result<StatusCode> {
     let channel = open_channel_as(&app, user.id, parse_id(&channel)?).await?;
     chat::check_can_write(&app, &channel, user.id).await?;
+    if channel.kind == ChannelKind::Forum {
+        return Err(Error::Invalid(
+            "Posts in a forum can only be sent right away",
+        ));
+    }
     let send_at = time(input.send_at)?;
     let scheduled = all_scheduled(&app.db);
     if scheduled
@@ -364,7 +369,14 @@ async fn remind(app: &App) -> mongodb::error::Result<()> {
 }
 
 /// Notifies devices that do not have the app on screen, without waiting for it.
-fn push(app: &App, user: ObjectId, channel: ObjectId, title: String, body: String, tag: ObjectId) {
+pub fn push(
+    app: &App,
+    user: ObjectId,
+    channel: ObjectId,
+    title: String,
+    body: String,
+    tag: ObjectId,
+) {
     let app = app.clone();
     tokio::spawn(async move {
         let notification = Notification {

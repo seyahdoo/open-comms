@@ -2,9 +2,10 @@
 
 import { useSignal } from '@preact/signals';
 import { useEffect, useRef } from 'preact/hooks';
-import { type Attachment, api, uploadFile } from './api';
+import { type Attachment, api, type SentFile, uploadFile } from './api';
 import { Player } from './clip';
 import { Icon } from './icons';
+import { Spoiler } from './spoiler';
 import * as store from './store';
 
 const MAX_FILES = 10;
@@ -20,6 +21,7 @@ interface Pending {
   /** Null once it failed. */
   done: Promise<Attachment | null>;
   id: string | null;
+  spoiler: boolean;
   cancel: () => void;
 }
 
@@ -65,7 +67,8 @@ export function useUploads(channel: string) {
       })();
       const preview = isPicture(file.type) ? URL.createObjectURL(file) : null;
       const cancel = () => stop.abort();
-      list.value = [...list.value, { key, name: file.name, preview, progress: 0, done, id: null, cancel }];
+      const added = { key, name: file.name, preview, progress: 0, done, id: null, spoiler: false, cancel };
+      list.value = [...list.value, added];
     }
   }
 
@@ -78,9 +81,10 @@ export function useUploads(channel: string) {
   }
 
   /** Waits for the uploads. Null when one failed, after which the others can still be sent. */
-  async function finish(): Promise<string[] | null> {
+  async function finish(): Promise<SentFile[] | null> {
     const files = await Promise.all(list.value.map((p) => p.done));
-    return files.every((f) => f !== null) ? files.map((f) => f.id) : null;
+    const hidden = new Set(list.value.filter((p) => p.spoiler).map((p) => p.id));
+    return files.every((f) => f !== null) ? files.map(({ id }) => ({ id, spoiler: hidden.has(id) })) : null;
   }
 
   function clear() {
@@ -93,10 +97,20 @@ export function useUploads(channel: string) {
   const view = list.value.length > 0 && (
     <ul class="pending" aria-label="Files to send">
       {list.value.map((p) => (
-        <li key={p.key}>
+        <li key={p.key} class={p.spoiler ? 'spoiler' : ''}>
           {p.preview ? <img src={p.preview} alt="" /> : <Icon name="file" />}
           <span class="name">{p.name}</span>
           {p.progress < 1 && <progress value={p.progress} aria-label={`Uploading ${p.name}`} />}
+          <button
+            type="button"
+            class="icon-button"
+            aria-label={`Spoiler: ${p.name}`}
+            title="Hide until someone wants to see it"
+            aria-pressed={p.spoiler}
+            onClick={() => patch(p.key, { spoiler: !p.spoiler })}
+          >
+            <Icon name={p.spoiler ? 'eyeOff' : 'eye'} />
+          </button>
           <button
             type="button"
             class="icon-button"
@@ -206,9 +220,15 @@ const addressOf = (file: Attachment) => `/api/files/${file.id}`;
 export function Files({ files }: { files: Attachment[] }) {
   return (
     <div class="files">
-      {files.map((file) => (
-        <FileView key={file.id} file={file} />
-      ))}
+      {files.map((file) =>
+        file.spoiler ? (
+          <Spoiler key={file.id} block>
+            <FileView file={file} />
+          </Spoiler>
+        ) : (
+          <FileView key={file.id} file={file} />
+        ),
+      )}
     </div>
   );
 }

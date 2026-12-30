@@ -324,10 +324,10 @@ impl Resolve for PublicOnly {
     }
 }
 
-/// The addresses in a message that get a preview, without those inside code.
+/// The addresses in a message that get a preview, without those inside code and spoilers.
 pub fn links(body: &str) -> Vec<String> {
     let mut found = Vec::new();
-    for mut rest in outside_code(body) {
+    for mut rest in outside_code(&hide_spoilers(body)) {
         while let Some(start) = [rest.find("https://"), rest.find("http://")]
             .into_iter()
             .flatten()
@@ -359,6 +359,48 @@ pub fn outside_code(body: &str) -> impl Iterator<Item = &str> {
         .step_by(2)
         .flat_map(|text| text.lines())
         .flat_map(|line| line.split('`').step_by(2))
+}
+
+/// A message with something else in place of what is written as `||spoiler||`. In code, the marks
+/// mean nothing.
+pub fn hide_spoilers(body: &str) -> String {
+    let mut shown = String::new();
+    let mut rest = body;
+    while let Some(at) = rest.find(['`', '|']) {
+        shown.push_str(&rest[..at]);
+        rest = &rest[at..];
+        let ticks = rest.len() - rest.trim_start_matches('`').len();
+        let length = match ticks {
+            0 => {
+                if let Some(length) = spoiler_at(rest) {
+                    shown.push_str("[spoiler]");
+                    rest = &rest[length..];
+                    continue;
+                }
+                1
+            }
+            1..=3 => match rest[ticks..].find(&rest[..ticks]) {
+                Some(end) => end + 2 * ticks,
+                None => ticks,
+            },
+            _ => ticks,
+        };
+        shown.push_str(&rest[..length]);
+        rest = &rest[length..];
+    }
+    shown.push_str(rest);
+    shown
+}
+
+/// How long the spoiler is that a text starts with, with its marks.
+fn spoiler_at(text: &str) -> Option<usize> {
+    let inside = text.strip_prefix("||")?;
+    if inside.starts_with(char::is_whitespace) {
+        return None;
+    }
+    let mut ends = inside.match_indices("||").map(|(end, _)| end);
+    let end = ends.find(|end| *end > 0 && !inside[..*end].ends_with(char::is_whitespace))?;
+    Some(end + 4)
 }
 
 fn images(db: &Database) -> Collection<ImageDoc> {
@@ -515,6 +557,26 @@ mod tests {
                 "http://a.example/x_(y"
             ]
         );
+    }
+
+    #[test]
+    fn spoilers_are_hidden() {
+        for (body, shown) in [
+            (
+                "the ||butler|| did it||!||",
+                "the [spoiler] did it[spoiler]",
+            ),
+            ("||two\nlines|| | ||", "[spoiler] | ||"),
+            ("`||code||` ||`x` y||", "`||code||` [spoiler]"),
+            (
+                "```\na||b||c\n``` a || b || c",
+                "```\na||b||c\n``` a || b || c",
+            ),
+            ("one ` ||ışık|| ||", "one ` [spoiler] ||"),
+        ] {
+            assert_eq!(hide_spoilers(body), shown);
+        }
+        assert!(links("||https://a.example||").is_empty());
     }
 
     #[test]

@@ -70,6 +70,9 @@ pub struct Attachment {
     width: Option<u32>,
     #[serde(default)]
     height: Option<u32>,
+    /// Hidden until someone wants to see it. Chosen when it is sent.
+    #[serde(default)]
+    pub spoiler: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -201,6 +204,7 @@ pub async fn upload(
         size,
         width: side(input.width),
         height: side(input.height),
+        spoiler: false,
     };
     let stored = bson::serialize_to_bson(&file).map_err(|e| Error::Internal(e.into()))?;
     files(&app.db)

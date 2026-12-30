@@ -196,7 +196,7 @@ pub async fn leave(
     let channel = open_channel(&app, &user, parse_id(&id)?).await?;
     match channel.kind {
         ChannelKind::Direct => return Err(Error::Invalid("This is not a group chat")),
-        ChannelKind::Text | ChannelKind::Voice => return Err(NO_CHAT),
+        ChannelKind::Text | ChannelKind::Forum | ChannelKind::Voice => return Err(NO_CHAT),
         ChannelKind::Group => {}
     }
     let left = chat::drop_person(&app, channel._id, user.id).await?;

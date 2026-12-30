@@ -6,6 +6,7 @@ import { ChannelIcon, ChannelSettings, PinnedMessages, Topic } from './channel';
 import { CallButton, CallPanel, IncomingCalls } from './call';
 import * as device from './device';
 import { Conversations, NewChat, NoConversation } from './direct';
+import { ForumChannel } from './forum';
 import { ForwardDialog } from './forward';
 import { GuildHeader, GuildRail, Invite, NoGuild } from './guilds';
 import { Icon } from './icons';
@@ -83,7 +84,10 @@ function Main() {
         )}
         {channel?.kind === 'voice' && <VoiceChannel key={channel.id} channel={channel} />}
         {channel && channel.guild_id === null && <CallPanel key={`call ${channel.id}`} channel={channel} />}
-        {channel && channel.kind !== 'voice' && <TextChannel key={channel.id} channel={channel} />}
+        {channel?.kind === 'forum' && <ForumChannel key={channel.id} channel={channel} />}
+        {channel && channel.kind !== 'voice' && channel.kind !== 'forum' && (
+          <TextChannel key={channel.id} channel={channel} />
+        )}
       </main>
     </div>
   );

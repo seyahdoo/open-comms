@@ -26,15 +26,17 @@ use tokio::sync::Mutex;
 use crate::{
     App,
     auth::User,
-    block, direct,
+    block, calendar, direct,
     emoji::{self, Emoji, EmojiJson},
     error::{Error, Result, is_duplicate},
     events::{ServerMsg, To},
     files::{self, Attachment},
+    gif::Gif,
     guild::{self, Crowd, Member, Permission, Rule},
     later, log,
     mention::{self, Mention},
-    preview::{self, Preview},
+    poll::{self, NewPoll, Poll, PollJson},
+    preview::{self, Preview, hide_spoilers},
     push::{self, KEEP_MESSAGE, Notification, shorten},
     section,
     sfu::Command,
@@ -43,6 +45,7 @@ use crate::{
 const PAGE: usize = 50;
 const MAX_REPLIES: i64 = 1000;
 const MAX_BODY: usize = 4000;
+const MAX_TITLE: usize = 100;
 const MAX_TOPIC: usize = 250;
 const MAX_PINS: u64 = 100;
 /// Six hours.
@@ -53,6 +56,8 @@ const MAX_SLOW: i64 = 6 * 60 * 60;
 pub enum ChannelKind {
     Text,
     Voice,
+    /// Its top-level messages are posts with a title, and people talk below each of them.
+    Forum,
     /// A conversation between two people.
     Direct,
     /// A conversation between a few people, who can add others.
@@ -116,14 +121,48 @@ impl ChannelDoc {
 impl MessageDoc {
     /// What to say about it in a notification.
     pub fn summary(&self) -> String {
+        match &self.title {
+            Some(title) => {
+                let text = self.text_summary();
+                let between = if text.is_empty() { "" } else { ": " };
+                format!("{title}{between}{text}")
+            }
+            None => self.text_summary(),
+        }
+    }
+
+    fn text_summary(&self) -> String {
+        if self.poll.is_some() {
+            return format!("Poll: {}", hide_spoilers(&self.body));
+        }
         if !self.body.is_empty() {
-            return self.body.clone();
+            return hide_spoilers(&self.body);
         }
         if let Some(forwarded) = self.forwarded.as_ref().filter(|f| !f.body.is_empty()) {
-            return format!("{}: {}", forwarded.author_name, forwarded.body);
+            let body = hide_spoilers(&forwarded.body);
+            return format!("{}: {body}", forwarded.author_name);
+        }
+        if let Some(sticker) = &self.sticker {
+            return format!("Sticker: {}", sticker.name);
+        }
+        if let Some(gif) = &self.gif {
+            return format!("GIF: {}", gif.title);
         }
         let names: Vec<&str> = self.files.iter().map(|f| f.name.as_str()).collect();
         names.join(", ")
+    }
+
+    /// What is left of it when it is forwarded, where nobody can vote.
+    fn as_text(&self) -> String {
+        let mut text = match &self.title {
+            Some(title) => format!("**{title}**\n{}", self.body),
+            None => self.body.clone(),
+        };
+        for option in self.poll.iter().flat_map(|poll| &poll.options) {
+            text.push_str("\n- ");
+            text.push_str(option);
+        }
+        text
     }
 
     /// The links in it that get a preview.
@@ -178,6 +217,12 @@ pub struct MessageDoc {
     author_id: ObjectId,
     pub author_name: String,
     body: String,
+    /// Of a post in a forum.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    title: Option<String>,
+    /// The newest message in a post of a forum, which may be the post itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    active: Option<ObjectId>,
     created_at: DateTime,
     #[serde(default)]
     edited: bool,
@@ -199,6 +244,12 @@ pub struct MessageDoc {
     /// The message that this one passes on. Its files are copied to `files`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     forwarded: Option<Forwarded>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub poll: Option<Poll>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sticker: Option<Emoji>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    gif: Option<Gif>,
     /// The emoji of guilds that are used in it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     emoji: Vec<Emoji>,
@@ -314,6 +365,8 @@ pub struct Message {
     author_id: String,
     author_name: String,
     body: String,
+    title: Option<String>,
+    active: Option<String>,
     created_at: i64,
     edited: bool,
     deleted: bool,
@@ -323,6 +376,9 @@ pub struct Message {
     previews: Vec<Preview>,
     files: Vec<Attachment>,
     forwarded: Option<ForwardedJson>,
+    poll: Option<PollJson>,
+    sticker: Option<EmojiJson>,
+    gif: Option<Gif>,
     emoji: Vec<EmojiJson>,
     mentions: Vec<Member>,
     groups: Vec<Member>,
@@ -386,6 +442,8 @@ impl From<MessageDoc> for Message {
             author_id: m.author_id.to_hex(),
             author_name: m.author_name,
             body: m.body,
+            title: m.title,
+            active: m.active.map(|id| id.to_hex()),
             created_at: m.created_at.timestamp_millis(),
             edited: m.edited,
             deleted: m.deleted,
@@ -395,6 +453,9 @@ impl From<MessageDoc> for Message {
             previews: m.previews,
             files: m.files,
             forwarded: m.forwarded.map(ForwardedJson::from),
+            poll: m.poll.map(PollJson::from),
+            sticker: m.sticker.as_ref().map(EmojiJson::from),
+            gif: m.gif,
             emoji: m.emoji.iter().map(EmojiJson::from).collect(),
             mentions: m.mentions.into_iter().map(Member::from).collect(),
             groups: m.groups.into_iter().map(Member::from).collect(),
@@ -472,6 +533,7 @@ pub async fn prepare(db: &Database, original: ObjectId) -> mongodb::error::Resul
         doc! { "channel_id": 1, "root_id": 1, "_id": -1 },
         doc! { "root_id": 1, "_id": 1 },
         doc! { "channel_id": 1, "pinned_at": 1 },
+        doc! { "channel_id": 1, "active": -1 },
         doc! { "channel_id": 1, "_id": 1 },
     ] {
         messages(db)
@@ -709,7 +771,9 @@ fn check_not_archived(channel: &ChannelDoc) -> Result<()> {
 pub async fn voice_channel(app: &App, person: ObjectId, id: &str) -> Result<ChannelDoc> {
     let channel = open_channel_as(app, person, parse_id(id)?).await?;
     match channel.kind {
-        ChannelKind::Text => return Err(Error::Invalid("This is not a voice channel")),
+        ChannelKind::Text | ChannelKind::Forum => {
+            return Err(Error::Invalid("This is not a voice channel"));
+        }
         ChannelKind::Voice => check_allowed(app, &channel, person, Permission::Voice).await?,
         ChannelKind::Direct => direct::check_can_write(app, &channel, person).await?,
         ChannelKind::Group => {}
@@ -1054,8 +1118,8 @@ pub async fn create_channel(
     Json(input): Json<NewChannel>,
 ) -> Result<(StatusCode, Json<Channel>)> {
     let guild_id = guild::open_for_channels(&app, &user, &input.guild_id).await?;
-    if !matches!(input.kind, ChannelKind::Text | ChannelKind::Voice) {
-        return Err(Error::Invalid("Guilds have text and voice channels"));
+    if matches!(input.kind, ChannelKind::Direct | ChannelKind::Group) {
+        return Err(Error::Invalid("Guilds have text, voice and forum channels"));
     }
     if input.private {
         // It would be visible to everyone.
@@ -1166,8 +1230,10 @@ pub async fn update_channel(
         change.insert("section_id", section_in(&app, guild, section).await?);
     }
     if let Some(seconds) = input.slow_seconds {
-        if channel.kind != ChannelKind::Text {
-            return Err(Error::Invalid("Only text channels have a slow mode"));
+        if !matches!(channel.kind, ChannelKind::Text | ChannelKind::Forum) {
+            return Err(Error::Invalid(
+                "Only text channels and forums have a slow mode",
+            ));
         }
         if !(0..=MAX_SLOW).contains(&seconds) {
             return Err(Error::Invalid("Slow mode goes up to 6 hours"));
@@ -1466,6 +1532,7 @@ pub async fn delete_channel(
     }
     check_not_last(&app.db, &channel).await?;
     erase(&app.db, channel._id).await?;
+    calendar::forget_channel(&app, &channel).await?;
     let channel_id = channel._id.to_hex();
     app.sfu.send(Command::Close {
         channel_id: channel_id.clone(),
@@ -1570,7 +1637,7 @@ pub struct Around {
 
 #[derive(Serialize)]
 pub struct Page {
-    /// Oldest first.
+    /// Oldest first, except for posts.
     messages: Vec<Message>,
     /// Whether there are older ones.
     has_more: bool,
@@ -1603,6 +1670,46 @@ pub async fn list_messages(
         messages: older.into_iter().chain(newer).map(Message::from).collect(),
         has_more,
         has_newer,
+    }))
+}
+
+#[derive(Deserialize)]
+pub struct Older {
+    /// Only posts whose newest message is older than this one.
+    before: Option<String>,
+}
+
+/// The posts of a forum, those with the newest messages first.
+pub async fn list_posts(
+    State(app): State<App>,
+    user: User,
+    Path(channel): Path<String>,
+    Query(page): Query<Older>,
+) -> Result<Json<Page>> {
+    let channel = open_channel(&app, &user, parse_id(&channel)?).await?;
+    let before = page.before.as_deref().map(parse_id).transpose()?;
+    let mut active = doc! { "$ne": null };
+    if let Some(before) = before {
+        active.insert("$lt", before);
+    }
+    let mut found: Vec<MessageDoc> = messages(&app.db)
+        .find(doc! {
+            "channel_id": channel._id,
+            "root_id": null,
+            "active": active,
+            "$nor": [{ "deleted": true, "reply_count": 0 }],
+        })
+        .sort(doc! { "active": -1 })
+        .limit(PAGE as i64 + 1)
+        .await?
+        .try_collect()
+        .await?;
+    let has_more = found.len() > PAGE;
+    found.truncate(PAGE);
+    Ok(Json(Page {
+        messages: found.into_iter().map(Message::from).collect(),
+        has_more,
+        has_newer: false,
     }))
 }
 
@@ -1725,9 +1832,19 @@ pub async fn list_replies(
 pub struct NewMessage {
     body: String,
     parent_id: Option<String>,
+    /// For a post in a forum.
+    title: Option<String>,
     /// Ids of files that were uploaded before.
     #[serde(default)]
     files: Vec<String>,
+    /// Those of them that are hidden until someone wants to see them.
+    #[serde(default)]
+    spoilers: Vec<String>,
+    /// Makes the text the question of a poll.
+    poll: Option<NewPoll>,
+    /// The id of a sticker.
+    sticker: Option<String>,
+    gif: Option<Gif>,
     /// Chosen by the server, see `forward`.
     #[serde(skip)]
     forward: Option<MessageDoc>,
@@ -1738,7 +1855,12 @@ impl NewMessage {
         Self {
             body,
             parent_id: None,
+            title: None,
             files: Vec::new(),
+            spoilers: Vec::new(),
+            poll: None,
+            sticker: None,
+            gif: None,
             forward: None,
         }
     }
@@ -1792,7 +1914,9 @@ pub async fn check_can_write(app: &App, channel: &ChannelDoc, person: ObjectId) 
     match channel.kind {
         ChannelKind::Voice => Err(Error::Invalid("Voice channels have no messages")),
         ChannelKind::Direct => direct::check_can_write(app, channel, person).await,
-        ChannelKind::Text => check_allowed(app, channel, person, Permission::Write).await,
+        ChannelKind::Text | ChannelKind::Forum => {
+            check_allowed(app, channel, person, Permission::Write).await
+        }
         ChannelKind::Group => Ok(()),
     }
 }
@@ -1875,8 +1999,21 @@ async fn write(
     input: NewMessage,
 ) -> Result<Message> {
     let (to, channel_id) = (channel.audience(), channel._id);
-    let has_more = !input.files.is_empty() || input.forward.is_some();
-    let body = valid_body(&input.body, has_more)?;
+    let title = match input.title.as_deref().map(valid_title).transpose()? {
+        _ if channel.kind != ChannelKind::Forum || input.parent_id.is_some() => None,
+        None => return Err(Error::Invalid("Give the post a title")),
+        title => title,
+    };
+    let has_more = title.is_some()
+        || !input.files.is_empty()
+        || input.forward.is_some()
+        || input.sticker.is_some()
+        || input.gif.is_some();
+    let poll = input.poll.map(NewPoll::check).transpose()?;
+    let body = valid_body(&input.body, has_more && poll.is_none())?;
+    if poll.is_some() && body.chars().count() > poll::MAX_QUESTION {
+        return Err(Error::Invalid("The question can have up to 300 characters"));
+    }
     let mentioned = mentions_in(app, &channel, user.id, body).await?;
 
     let mut message = MessageDoc {
@@ -1887,6 +2024,8 @@ async fn write(
         author_id: user.id,
         author_name: user.name,
         body: body.to_owned(),
+        active: title.is_some().then_some(id),
+        title,
         created_at: DateTime::now(),
         edited: false,
         deleted: false,
@@ -1896,6 +2035,9 @@ async fn write(
         previews: Vec::new(),
         files: Vec::new(),
         forwarded: None,
+        poll,
+        sticker: None,
+        gif: None,
         emoji: emoji_in(app, &channel, user.id, body).await?,
         mentions: mentioned.people,
         groups: mentioned.groups,
@@ -1904,6 +2046,17 @@ async fn write(
         reply_to: None,
     };
 
+    if let Some(id) = &input.sticker {
+        let known = pictures_for(app, &channel, user.id, emoji::List::Stickers).await?;
+        let found = known.into_iter().find(|s| s.id.to_hex() == *id);
+        message.sticker = Some(found.ok_or(emoji::List::Stickers.missing())?);
+    }
+    if let Some(gif) = input.gif {
+        if app.gif_key.is_none() {
+            return Err(Error::Invalid("GIFs are not set up on this server"));
+        }
+        message.gif = Some(gif.check()?);
+    }
     if let Some(parent) = input.parent_id {
         let parent = messages(&app.db)
             .find_one(doc! {
@@ -1923,27 +2076,37 @@ async fn write(
     if let Some(original) = input.forward {
         let files = &original.files;
         message.files = files::copy(&app.db, user.id, channel_id, message._id, files).await?;
+        message.sticker = original.sticker.clone();
+        message.gif = original.gif.clone();
         // What was forwarded before is passed on as it is, without what was said about it.
+        let body = original.as_text();
         message.forwarded = Some(original.forwarded.unwrap_or_else(|| Forwarded {
             message_id: original._id.to_hex(),
             channel_id: original.channel_id.to_hex(),
             author_name: original.author_name,
-            body: original.body,
+            body,
             emoji: original.emoji,
             created_at: original.created_at.timestamp_millis(),
         }));
     } else {
         let files = &input.files;
         message.files = files::attach(&app.db, user.id, channel_id, message._id, files).await?;
+        for file in &mut message.files {
+            file.spoiler = input.spoilers.contains(&file.id);
+        }
     }
 
     let mut root_reply_count = None;
     if let Some(root_id) = message.root_id {
+        let mut update = doc! { "$inc": { "reply_count": 1 } };
+        if channel.kind == ChannelKind::Forum {
+            update.insert("$max", doc! { "active": message._id });
+        }
         // Counting first makes the limit exact even when replies arrive together.
         let root = messages(&app.db)
             .find_one_and_update(
                 doc! { "_id": root_id, "reply_count": { "$lt": MAX_REPLIES } },
-                doc! { "$inc": { "reply_count": 1 } },
+                update,
             )
             .return_document(ReturnDocument::After)
             .await?;
@@ -1974,13 +2137,19 @@ async fn write(
     Ok(message)
 }
 
-/// The guild emoji that someone can use in a channel. In conversations, that is what all of
-/// their guilds have.
-async fn emoji_for(app: &App, channel: &ChannelDoc, person: ObjectId) -> Result<Vec<Emoji>> {
-    match channel.guild_id {
-        Some(guild) => guild::emoji(&app.db, &[guild]).await,
-        None => guild::emoji(&app.db, &guild::of_user(&app.db, person).await?).await,
-    }
+/// The guild emoji or stickers that someone can use in a channel. In conversations, that is
+/// what all of their guilds have.
+async fn pictures_for(
+    app: &App,
+    channel: &ChannelDoc,
+    person: ObjectId,
+    list: emoji::List,
+) -> Result<Vec<Emoji>> {
+    let guilds = match channel.guild_id {
+        Some(guild) => vec![guild],
+        None => guild::of_user(&app.db, person).await?,
+    };
+    guild::emoji(&app.db, &guilds, list).await
 }
 
 async fn emoji_in(
@@ -1992,7 +2161,8 @@ async fn emoji_in(
     if !body.contains(':') {
         return Ok(Vec::new());
     }
-    Ok(emoji::find(body, &emoji_for(app, channel, author).await?))
+    let known = pictures_for(app, channel, author, emoji::List::Emoji).await?;
+    Ok(emoji::find(body, &known))
 }
 
 /// Who a message is for in particular.
@@ -2087,7 +2257,7 @@ async fn store_previews(
 }
 
 /// Shows a change of a message to everyone who can see it.
-fn show_message(app: &App, to: To, message: MessageDoc) {
+pub fn show_message(app: &App, to: To, message: MessageDoc) {
     let event = ServerMsg::MessageChanged {
         message: message.into(),
         root_reply_count: None,
@@ -2156,6 +2326,8 @@ async fn try_notify(
     }
     let plain = if message.root_id.is_some() {
         " replied"
+    } else if message.title.is_some() {
+        " posted"
     } else {
         ""
     };
@@ -2182,6 +2354,14 @@ async fn try_notify(
     Ok(())
 }
 
+fn valid_title(title: &str) -> Result<String> {
+    let title = title.trim();
+    if !(1..=MAX_TITLE).contains(&title.chars().count()) || title.chars().any(char::is_control) {
+        return Err(Error::Invalid("Use a title of 1 to 100 characters"));
+    }
+    Ok(title.to_owned())
+}
+
 /// `has_more` says whether there is something in the message besides its text.
 pub fn valid_body(body: &str, has_more: bool) -> Result<&str> {
     let body = body.trim();
@@ -2197,6 +2377,8 @@ pub fn valid_body(body: &str, has_more: bool) -> Result<&str> {
 #[derive(Deserialize)]
 pub struct Edit {
     body: String,
+    /// For posts in a forum.
+    title: Option<String>,
 }
 
 pub async fn edit_message(
@@ -2210,7 +2392,18 @@ pub async fn edit_message(
     check_allowed(&app, &channel, user.id, Permission::Write).await?;
     block::check_in(&app.db, &channel, user.id).await?;
     let before = messages(&app.db).find_one(doc! { "_id": id }).await?;
-    let has_more = |m: &MessageDoc| !m.files.is_empty() || m.forwarded.is_some();
+    if (before.as_ref()).is_some_and(|m| m.poll.is_some() && m.body != input.body.trim()) {
+        return Err(Error::Invalid(
+            "A poll cannot be changed, because people may have voted already",
+        ));
+    }
+    let has_more = |m: &MessageDoc| {
+        m.title.is_some()
+            || !m.files.is_empty()
+            || m.forwarded.is_some()
+            || m.sticker.is_some()
+            || m.gif.is_some()
+    };
     let body = valid_body(&input.body, before.as_ref().is_some_and(has_more))?;
     // Only for how it looks. Nobody is notified of a change.
     let mentioned = mentions_in(&app, &channel, user.id, body).await?;
@@ -2223,6 +2416,12 @@ pub async fn edit_message(
         "in_groups": mentioned.in_groups,
         "everyone": mentioned.everyone,
     } };
+    let is_post = before.as_ref().is_some_and(|m| m.title.is_some());
+    if let Some(title) = input.title.as_deref().filter(|_| is_post)
+        && let Ok(set) = change.get_document_mut("$set")
+    {
+        set.insert("title", valid_title(title)?);
+    }
     let new_links = before.is_some_and(|m| preview::links(&m.body) != preview::links(body));
     if new_links {
         change.insert("$unset", doc! { "previews": "" });
@@ -2245,7 +2444,7 @@ pub async fn delete_message(
         "$set": { "body": "", "reactions": {}, "deleted": true },
         "$unset": {
             "pinned_at": "", "previews": "", "files": "", "mentions": "", "everyone": "",
-            "forwarded": "", "emoji": "", "groups": "", "in_groups": "",
+            "forwarded": "", "title": "", "poll": "", "sticker": "", "gif": "", "emoji": "", "groups": "", "in_groups": "",
         },
     };
     let id = parse_id(&id)?;
@@ -2286,7 +2485,7 @@ pub async fn delete_message(
 }
 
 /// Updates a message, unless it is deleted or by someone else than `author`.
-async fn change_message(
+pub async fn change_message(
     app: &App,
     id: ObjectId,
     author: Option<ObjectId>,
@@ -2327,6 +2526,17 @@ pub async fn remove_reaction(
     change_reaction(state, user, path, "$pull").await
 }
 
+/// The channel of a message, provided the user can react to it or vote in it.
+pub async fn channel_to_react(app: &App, user: &User, message: ObjectId) -> Result<ChannelDoc> {
+    let channel = channel_of(app, user, message).await?;
+    check_not_archived(&channel)?;
+    block::check_in(&app.db, &channel, user.id).await?;
+    if let Some(guild) = channel.guild_id {
+        guild::check_active(&app.db, guild, user.id).await?;
+    }
+    Ok(channel)
+}
+
 async fn change_reaction(
     State(app): State<App>,
     user: User,
@@ -2338,18 +2548,13 @@ async fn change_reaction(
         return Err(Error::Invalid("That is not an emoji"));
     }
     let id = parse_id(&id)?;
-    let channel = channel_of(&app, &user, id).await?;
-    check_not_archived(&channel)?;
-    block::check_in(&app.db, &channel, user.id).await?;
-    if let Some(guild) = channel.guild_id {
-        guild::check_active(&app.db, guild, user.id).await?;
-    }
+    let channel = channel_to_react(&app, &user, id).await?;
     // Reactions that are there can be joined and taken back in any case, also when the emoji is
     // from a guild that this person is not in, or gone.
     if custom {
         let mut same = doc! { "_id": id };
         same.insert(format!("reactions.{emoji}"), doc! { "$exists": true });
-        let known = emoji_for(&app, &channel, user.id).await?;
+        let known = pictures_for(&app, &channel, user.id, emoji::List::Emoji).await?;
         if !known.iter().any(|e| emoji::reaction(e) == emoji)
             && messages(&app.db).find_one(same).await?.is_none()
         {

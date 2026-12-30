@@ -16,7 +16,7 @@ use super::{
 use crate::{
     App,
     auth::{self, Confirmation, User},
-    chat, emoji,
+    calendar, chat, emoji,
     error::{Error, Result},
     events::Event,
     log,
@@ -87,7 +87,9 @@ async fn erase(db: &Database, guild: &GuildDoc) -> mongodb::error::Result<()> {
     for channel in chat::ids_in(db, id).await? {
         chat::erase(db, channel).await?;
     }
+    calendar::forget_guild(db, id).await?;
     emoji::forget(db, &guild.emoji).await?;
+    emoji::forget(db, &guild.stickers).await?;
     sound::forget(db, &guild.sounds).await?;
     log::forget(db, id).await?;
     guilds(db).delete_one(doc! { "_id": id }).await?;
