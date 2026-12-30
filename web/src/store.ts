@@ -416,7 +416,7 @@ export async function start() {
   const currentCall = () => {
     const channel = channels.value.find((c) => c.id === voice.channelId.value);
     // Not before the microphone was asked for, because the app has to know whether it is used.
-    if (!channel || voice.status.value === 'connecting') return null;
+    if (!channel || voice.status.value === 'idle' || voice.status.value === 'connecting') return null;
     return { name: titleOf(channel), microphone: !voice.listenOnly.value, earpiece: sound.atEar() };
   };
   native.prepare(actions, () => loaded.value && connected.value, currentCall);
