@@ -6,6 +6,7 @@ import {
   ApiError,
   type Channel,
   type Guild,
+  type GuildEvent,
   type Later,
   type Level,
   type Me,
@@ -172,6 +173,10 @@ function noteRead(id: string) {
 /** Top-level messages of the selected channel, oldest first. */
 export const messages = signal<Message[]>([]);
 export const hasMore = signal(false);
+/** In a forum, the post that is open. Its replies are in `threads`. */
+export const openPostId = signal<string | null>(null);
+/** In a forum, where the loaded posts end, as the id of the newest message in the last one. */
+let lastActive: string | undefined;
 /** Whether there are newer messages than the loaded ones, after going back to an old one. */
 export const hasNewer = signal(false);
 /** A message to scroll to and point out. */
@@ -190,6 +195,16 @@ export const people = signal<ReadonlyMap<string, Person>>(new Map());
 export const typing = signal<ReadonlyMap<string, ReadonlySet<string>>>(new Map());
 /** Largest file that can be sent, in bytes. */
 export const maxUpload = signal(0);
+/** For searching GIFs. Null when that is not set up. */
+export const gifKey = signal<string | null>(null);
+/** What our guilds have planned, what is next first. */
+export const events = signal<GuildEvent[]>([]);
+
+/** What someone is called. We may not know people who have left. */
+export function nameOf(id: string): string {
+  const known = [...people.value.values()].find((p) => p.id === id);
+  return known?.name ?? (id === me.value?.id ? me.value.name : 'Someone who left');
+}
 
 export const toast = signal<string | null>(null);
 let toastTimer: number | undefined;
@@ -309,6 +324,7 @@ function signedOut() {
     rooms.value = new Map();
     speaking.value = new Set();
     later.value = { saved: [], scheduled: [] };
+    events.value = [];
     people.value = new Map();
     typing.value = new Map();
   });
@@ -321,6 +337,7 @@ function clearMessages() {
   messages.value = [];
   hasMore.value = false;
   hasNewer.value = false;
+  openPostId.value = null;
   threads.value = new Map();
 }
 
@@ -344,12 +361,16 @@ export async function select(id: string, keepMenu = false, at?: string) {
   await loadMessages(at);
 }
 
+/** Ids start with the time at which they were made. */
+export const timeOf = (id: string) => new Date(parseInt(id.slice(0, 8), 16) * 1000);
+
 /** Opens the channel of a message and points it out there. */
 export async function show(message: Pick<Message, 'id' | 'channel_id' | 'root_id'>) {
   const root = message.root_id ?? message.id;
   target.value = message.id;
   if (message.channel_id === selectedId.value && messages.value.some((m) => m.id === root)) {
     menuOpen.value = false;
+    if (selected.value?.kind === 'forum') return openPost(root);
   } else {
     await select(message.channel_id, false, root);
   }
@@ -431,6 +452,7 @@ async function selectOneOf(list: Channel[], preferred: string | null) {
   const channel =
     list.find((c) => c.id === preferred) ??
     list.find((c) => c.kind === 'text' && !c.archived) ??
+    list.find((c) => c.kind === 'forum' && !c.archived) ??
     list[0];
   if (channel) await select(channel.id, true);
 }
@@ -507,6 +529,7 @@ function dropChannels(gone: ReadonlySet<string>) {
 async function loadMessages(at?: string) {
   const channel = selected.value;
   if (!channel || channel.kind === 'voice') return;
+  if (channel.kind === 'forum') return loadPosts(channel.id, at ?? openPostId.value);
   loading.value = true;
   await attempt(async () => {
     const page = await api.messages(channel.id, at ? 'around' : undefined, at);
@@ -523,7 +546,58 @@ async function loadMessages(at?: string) {
   if (selectedId.value === channel.id) loading.value = false;
 }
 
+/** Loads the posts of a forum, and opens one of them. */
+async function loadPosts(channel: string, open: string | null) {
+  loading.value = true;
+  await attempt(async () => {
+    const page = await api.posts(channel);
+    // It may be an old one.
+    const missing = open && !page.messages.some((m) => m.id === open);
+    const post = missing ? await api.message(open).catch(() => null) : null;
+    if (selectedId.value !== channel) return;
+    const last = page.messages.reduce((id, m) => (m.id > id ? m.id : id), '');
+    batch(() => {
+      // Keep what arrived over the socket while the page was loading.
+      const since = messages.value.filter((m) => m.id > last);
+      messages.value = merge(since, [...page.messages, ...(post ? [post] : [])]);
+      hasMore.value = page.has_more;
+      lastActive = page.messages.at(-1)?.active ?? undefined;
+      openPostId.value = messages.value.some((m) => m.id === open) ? open : null;
+    });
+    if (openPostId.value) await openThread(openPostId.value);
+    else if (open) notify('That post does not exist any more');
+  });
+  if (selectedId.value === channel) loading.value = false;
+}
+
+export async function openPost(id: string) {
+  openPostId.value = id;
+  await openThread(id);
+}
+
+export function closePost() {
+  const id = openPostId.value;
+  openPostId.value = null;
+  if (id) closeThread(id);
+}
+
+async function loadOlderPosts(channel: string) {
+  if (loading.value) return;
+  loading.value = true;
+  await attempt(async () => {
+    const page = await api.posts(channel, lastActive);
+    if (selectedId.value !== channel) return;
+    batch(() => {
+      messages.value = merge(messages.value, page.messages);
+      hasMore.value = page.has_more;
+      lastActive = page.messages.at(-1)?.active ?? lastActive;
+    });
+  });
+  if (selectedId.value === channel) loading.value = false;
+}
+
 export async function loadOlder() {
+  if (selected.value?.kind === 'forum') return loadOlderPosts(selected.value.id);
   const channel = selectedId.value;
   const first = messages.value[0];
   if (!channel || !first || loading.value) return;
@@ -588,15 +662,20 @@ export async function postMessage(channel: string, input: NewMessage): Promise<b
     toldTyping.at = 0; // For the others, sending ends the writing.
     const message = await api.post(channel, input);
     const root = message.root_id;
-    if (!root) return hasNewer.value ? showNewest() : addMessage(message);
+    if (!root) {
+      if (hasNewer.value) return showNewest();
+      addMessage(message);
+      if (message.title !== null && selectedId.value === channel) await openPost(message.id);
+      return;
+    }
     // Show a reply right away, together with the rest of its thread.
     if (threads.value.has(root)) addReply(root, message);
     else await openThread(root);
   });
 }
 
-export async function edit(message: Message, body: string): Promise<boolean> {
-  return attempt(() => api.edit(message.id, body));
+export async function edit(message: Message, body: string, title?: string): Promise<boolean> {
+  return attempt(() => api.edit(message.id, body, title));
 }
 
 export async function remove(message: Message) {
@@ -691,6 +770,23 @@ export const schedule = (channel: string, body: string, at: Date) =>
 export const reschedule = (id: string, at: Date) => attempt(() => api.reschedule(id, at));
 export const unschedule = (id: string) => attempt(() => api.unschedule(id));
 
+let eventsAsked = 0;
+
+export async function loadEvents() {
+  const turn = ++eventsAsked;
+  await attempt(async () => {
+    const all = await api.events();
+    if (turn === eventsAsked) events.value = all;
+  });
+}
+
+/** A reply came to a post that is not loaded, which moves to the top with it. */
+async function addRevived(post: string) {
+  if (selected.value?.kind !== 'forum' || messages.value.some((m) => m.id === post)) return;
+  const found = await api.message(post).catch(() => null);
+  if (found) addMessage(found);
+}
+
 /** Changes that arrive while the list is on its way, which may be older than them. */
 let news: Person[] | null = null;
 
@@ -734,6 +830,7 @@ function onServerMessage(msg: ServerMsg) {
         rooms.value = new Map(msg.voice.map((r) => [r.channel_id, r.participants]));
         speaking.value = new Set();
         maxUpload.value = msg.max_upload;
+        gifKey.value = msg.gif_key;
       });
       reportVisible();
       void resync();
@@ -745,11 +842,15 @@ function onServerMessage(msg: ServerMsg) {
         ...msg.voice.map((r) => [r.channel_id, r.participants] as const),
       ]);
       void attempt(() => addGuild(msg.guild));
+      void loadEvents();
       void attempt(loadPeople);
       break;
     case 'later_changed':
       if (msg.reminder) notify(msg.reminder);
       void loadLater();
+      break;
+    case 'events_changed':
+      void loadEvents();
       break;
     case 'person_changed':
       news?.push(msg.person);
@@ -772,6 +873,8 @@ function onServerMessage(msg: ServerMsg) {
     case 'channel_changed':
       addChannel(msg.channel);
       leaveForbiddenCall();
+      // Events in a channel are only for those who see it.
+      if (msg.channel.kind === 'voice') void loadEvents();
       if (msg.channel.members.some((m) => !people.value.has(m.name))) void attempt(loadPeople);
       break;
     case 'channel_read':
@@ -795,6 +898,7 @@ function onServerMessage(msg: ServerMsg) {
       if (msg.level === 'none') noteRead(msg.channel_id);
       break;
     case 'channel_deleted':
+      if (events.value.some((e) => e.channel_id === msg.channel_id)) void loadEvents();
       dropChannels(new Set([msg.channel_id]));
       break;
     case 'message_created': {
@@ -803,7 +907,10 @@ function onServerMessage(msg: ServerMsg) {
       if (message.root_id) {
         messages.value = patch(messages.value, message.root_id, {
           reply_count: msg.root_reply_count ?? 0,
+          // Only posts in forums have it.
+          ...(selected.value?.kind === 'forum' && { active: message.id }),
         });
+        void addRevived(message.root_id);
         addReply(message.root_id, message);
       } else {
         addMessage(message);
@@ -878,6 +985,7 @@ function leaveForbiddenCall() {
 async function resync() {
   void attempt(loadPeople);
   void loadLater();
+  void loadEvents();
   const worked = await attempt(async () => {
     const [allGuilds, allChannels] = await Promise.all([api.guilds(), api.channels()]);
     batch(() => {

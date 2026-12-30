@@ -10,6 +10,7 @@ services:
       MEDIA_HOST: ${MEDIA_HOST:-}
       MEDIA_PORT: ${MEDIA_PORT:-3478}
       MAX_UPLOAD_MB: ${MAX_UPLOAD_MB:-50}
+      KLIPY_KEY: ${KLIPY_KEY:-}
     ports:
       - "${BIND_IP:-127.0.0.1}:${PORT:-8080}:8080"
       # The inside and outside port must be equal, because browsers are told this number.

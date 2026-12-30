@@ -130,8 +130,10 @@ fn has_word(pattern: &str) -> Document {
     let find = doc! { "$regex": pattern, "$options": "i" };
     doc! { "$or": [
         { "body": find.clone() },
+        { "title": find.clone() },
         { "forwarded.body": find.clone() },
-        { "files.name": find },
+        { "files.name": find.clone() },
+        { "poll.options": find },
     ] }
 }
 

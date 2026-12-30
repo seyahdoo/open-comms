@@ -562,10 +562,16 @@ mod tests {
     #[test]
     fn spoilers_are_hidden() {
         for (body, shown) in [
-            ("the ||butler|| did it||!||", "the [spoiler] did it[spoiler]"),
+            (
+                "the ||butler|| did it||!||",
+                "the [spoiler] did it[spoiler]",
+            ),
             ("||two\nlines|| | ||", "[spoiler] | ||"),
             ("`||code||` ||`x` y||", "`||code||` [spoiler]"),
-            ("```\na||b||c\n``` a || b || c", "```\na||b||c\n``` a || b || c"),
+            (
+                "```\na||b||c\n``` a || b || c",
+                "```\na||b||c\n``` a || b || c",
+            ),
             ("one ` ||ışık|| ||", "one ` [spoiler] ||"),
         ] {
             assert_eq!(hide_spoilers(body), shown);

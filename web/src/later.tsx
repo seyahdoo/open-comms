@@ -54,7 +54,7 @@ function choices(): [string, Date][] {
 }
 
 /** What the input for times understands, which is the local time without a zone. */
-function inputValue(at: Date): string {
+export function inputValue(at: Date): string {
   return new Date(at.getTime() - at.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
 }
 

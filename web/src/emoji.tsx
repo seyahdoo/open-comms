@@ -70,13 +70,11 @@ export function ReactionPicker({ channel, onPick }: { channel: Channel; onPick: 
   );
 }
 
-const SIZE = 128;
-const MAX_BYTES = 256 * 1024;
 
 /** Makes a picture small. Animations would stop, so those have to be small already. */
-async function makeEmoji(file: File): Promise<Blob> {
+async function makeSmall(file: File, side: number, maxBytes: number): Promise<Blob> {
   if (file.type === 'image/gif') {
-    if (file.size > MAX_BYTES) throw new Error('GIFs can have up to 256 KB');
+    if (file.size > maxBytes) throw new Error(`GIFs can have up to ${maxBytes / 1024} KB`);
     return file;
   }
   let image: ImageBitmap;
@@ -86,11 +84,11 @@ async function makeEmoji(file: File): Promise<Blob> {
     throw new Error('Your browser cannot read that picture');
   }
   const { width, height } = image;
-  if (file.type === 'image/webp' && file.size <= MAX_BYTES && Math.max(width, height) <= SIZE) {
+  if (file.type === 'image/webp' && file.size <= maxBytes && Math.max(width, height) <= side) {
     image.close();
     return file; // It may be an animation.
   }
-  const scale = Math.min(1, SIZE / Math.max(width, height));
+  const scale = Math.min(1, side / Math.max(width, height));
   const canvas = document.createElement('canvas');
   canvas.width = Math.max(1, Math.round(width * scale));
   canvas.height = Math.max(1, Math.round(height * scale));
@@ -119,12 +117,57 @@ interface Props {
 }
 
 /** The emoji of a guild, in its window. */
-export function GuildEmoji({ guild, run }: Props) {
+export const GuildEmoji = (props: Props) => (
+  <GuildPictures
+    {...props}
+    kind="emoji"
+    title="Emoji"
+    about="Write :name: in a message, or choose them as a reaction."
+    show={(name) => `:${name}:`}
+    list={props.guild.emoji}
+    side={128}
+    maxBytes={256 * 1024}
+    add={api.addEmoji}
+    remove={api.removeEmoji}
+  />
+);
+
+export const GuildStickers = (props: Props) => (
+  <GuildPictures
+    {...props}
+    kind="sticker"
+    title="Stickers"
+    about="Large pictures to send on their own, with the button next to where you write."
+    show={(name) => name}
+    list={props.guild.stickers}
+    side={320}
+    maxBytes={512 * 1024}
+    add={api.addSticker}
+    remove={api.removeSticker}
+  />
+);
+
+interface PicturesProps extends Props {
+  kind: 'emoji' | 'sticker';
+  title: string;
+  about: string;
+  /** How a name is written. */
+  show: (name: string) => string;
+  list: CustomEmoji[];
+  /** The longest side that a picture is made small to. */
+  side: number;
+  maxBytes: number;
+  add: (guild: string, name: string, picture: Blob) => Promise<unknown>;
+  remove: (guild: string, id: string) => Promise<void>;
+}
+
+function GuildPictures(props: PicturesProps) {
+  const { guild, run, kind, title, about, show, list } = props;
   const manages = store.allows(guild, store.me.value?.id, 'manage_emoji');
   const file = useRef<HTMLInputElement>(null);
   const name = useSignal('');
   const busy = useSignal(false);
-  if (!manages && !guild.emoji.length) return null;
+  if (!manages && !list.length) return null;
 
   async function add(e: SubmitEvent) {
     e.preventDefault();
@@ -132,7 +175,11 @@ export function GuildEmoji({ guild, run }: Props) {
     await run(async () => {
       const picture = file.current!.files![0];
       if (!picture) throw new Error('Choose a picture first');
-      await api.addEmoji(guild.id, name.value.replaceAll(':', ''), await makeEmoji(picture));
+      await props.add(
+        guild.id,
+        name.value.replaceAll(':', ''),
+        await makeSmall(picture, props.side, props.maxBytes),
+      );
       file.current!.value = '';
       name.value = '';
     });
@@ -140,26 +187,29 @@ export function GuildEmoji({ guild, run }: Props) {
   }
 
   function remove(emoji: CustomEmoji) {
-    if (!confirm(`Delete :${emoji.name}:? Where it was used, only the name will be left.`)) return;
-    void run(() => api.removeEmoji(guild.id, emoji.id));
+    if (!confirm(`Delete ${show(emoji.name)}? Where it was used, only the name will be left.`)) return;
+    void run(() => props.remove(guild.id, emoji.id));
   }
 
   return (
     <section class="groups">
-      <h2>Emoji{guild.emoji.length > 0 && ` (${guild.emoji.length})`}</h2>
+      <h2>
+        {title}
+        {list.length > 0 && ` (${list.length})`}
+      </h2>
       <p>
-        <small>Write :name: in a message, or choose them as a reaction.</small>
+        <small>{about}</small>
       </p>
-      {guild.emoji.length > 0 && (
-        <ul class="emoji-list">
-          {guild.emoji.map((emoji) => (
+      {list.length > 0 && (
+        <ul class={`emoji-list ${kind}`}>
+          {list.map((emoji) => (
             <li key={emoji.id}>
               <EmojiPicture emoji={emoji} />
-              <span class="name">:{emoji.name}:</span>
+              <span class="name">{show(emoji.name)}</span>
               {manages && (
                 <button
                   class="icon-button"
-                  aria-label={`Delete :${emoji.name}:`}
+                  aria-label={`Delete ${show(emoji.name)}`}
                   title="Delete"
                   onClick={() => remove(emoji)}
                 >
@@ -176,7 +226,7 @@ export function GuildEmoji({ guild, run }: Props) {
             ref={file}
             type="file"
             accept="image/*"
-            aria-label="Picture for a new emoji"
+            aria-label={`Picture for a new ${kind}`}
             onChange={(e) => {
               const chosen = e.currentTarget.files![0];
               if (chosen && !name.value) name.value = nameFor(chosen.name);
@@ -184,7 +234,7 @@ export function GuildEmoji({ guild, run }: Props) {
           />
           <div class="inline-form">
             <input
-              aria-label="Name of the new emoji"
+              aria-label={`Name of the new ${kind}`}
               placeholder="Name"
               autocomplete="off"
               autocapitalize="none"
@@ -194,7 +244,7 @@ export function GuildEmoji({ guild, run }: Props) {
               required
             />
             <button class="primary" disabled={busy.value}>
-              Add emoji
+              Add {kind}
             </button>
           </div>
         </form>

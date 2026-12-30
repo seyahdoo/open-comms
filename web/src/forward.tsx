@@ -6,6 +6,7 @@ import { api, type Message, type User } from './api';
 import { Files } from './files';
 import { emojiByName, FormattedText } from './format';
 import { Icon } from './icons';
+import { PictureMessage } from './stickers';
 import * as store from './store';
 
 export async function copyLink(message: Message) {
@@ -33,7 +34,7 @@ interface Place {
 }
 
 function placesFor(people: User[]): Place[] {
-  const channels = store.channels.value.filter((c) => c.kind !== 'voice' && store.may(c, 'write'));
+  const channels = store.channels.value.filter((c) => c.kind !== 'voice' && c.kind !== 'forum' && store.may(c, 'write'));
   const known = new Set(channels.flatMap((c) => (c.kind === 'direct' ? c.members.map((m) => m.id) : [])));
   return [
     ...channels.map((c) => ({ id: c.id, name: store.placeOf(c.id), person: false })),
@@ -159,6 +160,7 @@ export function ForwardedMessage({ message }: { message: Message }) {
         />
       )}
       {message.files.length > 0 && <Files files={message.files} />}
+      <PictureMessage message={message} />
     </figure>
   );
 }

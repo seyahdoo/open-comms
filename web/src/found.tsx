@@ -46,12 +46,15 @@ export function FoundMessage(props: { message: Message; place: boolean; onOpen: 
           <small>{new Date(message.created_at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}</small>
         </span>
         {place && <small class="place">{store.placeOf(message.channel_id)}</small>}
+        {message.title && <strong class="post-title">{message.title}</strong>}
         {message.body && <span class="body">{plain(message.body)}</span>}
         {message.forwarded && (
           <span class="body">
             <Icon name="forward" /> {message.forwarded.author_name}: {plain(message.forwarded.body)}
           </span>
         )}
+        {message.sticker && <span class="body">Sticker: {message.sticker.name}</span>}
+        {message.gif && <span class="body">GIF: {message.gif.title}</span>}
         {message.files.map((f) => (
           <span key={f.id} class="found-file">
             <Icon name="file" />

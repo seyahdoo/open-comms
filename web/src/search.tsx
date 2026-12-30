@@ -54,6 +54,8 @@ export function SearchButton() {
     if (!words && !filters.value) {
       found.value = null;
       hasMore.value = false;
+      // An answer that is still on its way no longer counts.
+      busy.value = false;
       return;
     }
     busy.value = true;

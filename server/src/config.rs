@@ -15,6 +15,8 @@ pub struct Config {
     pub media_addrs: Vec<SocketAddr>,
     /// Largest file that can be attached to a message, in bytes.
     pub max_upload: u64,
+    /// For searching GIFs, which is off without it. Everyone who is signed in gets to know it.
+    pub gif_key: Option<String>,
 }
 
 impl Config {
@@ -29,6 +31,7 @@ impl Config {
             media_port,
             media_addrs: media_addrs(&var("MEDIA_HOST", ""), media_port).await?,
             max_upload: u64::from(max_upload_mb) * 1024 * 1024,
+            gif_key: Some(var("KLIPY_KEY", "").trim().to_owned()).filter(|key| !key.is_empty()),
         })
     }
 }

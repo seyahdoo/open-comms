@@ -2,7 +2,8 @@
 
 import { signal } from '@preact/signals';
 import type { ComponentChildren } from 'preact';
-import { api, type Channel, type Guild, type Participant } from './api';
+import { api, type Channel, type Guild, type GuildChannelKind, type Participant } from './api';
+import { EventsButton } from './calendar';
 import { ChannelIcon } from './channel';
 import { Icon } from './icons';
 import { PingCount } from './mention';
@@ -32,6 +33,7 @@ export function GuildChannels({ guild }: { guild: Guild }) {
   const archived = all.filter((c) => c.archived);
   return (
     <>
+      <EventsButton guild={guild} />
       {loose.length > 0 && <Entries channels={sorted(loose)} />}
       {guild.sections.map((section) => {
         const own = open.filter((c) => sectionOf(guild, c) === section);
@@ -45,7 +47,7 @@ export function GuildChannels({ guild }: { guild: Guild }) {
 
 /** Text first, and otherwise in the order they were made. */
 const sorted = (channels: Channel[]) => [
-  ...channels.filter((c) => c.kind === 'text'),
+  ...channels.filter((c) => c.kind !== 'voice'),
   ...channels.filter((c) => c.kind === 'voice'),
 ];
 
@@ -148,7 +150,7 @@ export function ManageChannels({ guild, run, onAdded }: Props & { onAdded: () =>
       await store.createChannel({
         guild_id: guild.id,
         name: String(data.get('name')),
-        kind: data.get('kind') as 'text' | 'voice',
+        kind: data.get('kind') as GuildChannelKind,
         section_id: String(data.get('section') ?? ''),
       });
       form.reset();
@@ -197,6 +199,7 @@ export function ManageChannels({ guild, run, onAdded }: Props & { onAdded: () =>
         <select name="kind" aria-label="Kind of channel">
           <option value="text">Text</option>
           <option value="voice">Voice</option>
+          <option value="forum">Forum</option>
         </select>
         {sections.length > 0 && (
           <select name="section" aria-label="Section of the new channel">

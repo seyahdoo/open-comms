@@ -12,8 +12,8 @@ import { StatusSigns } from './status';
 import * as store from './store';
 
 export function ChannelIcon({ channel }: { channel: Channel }) {
-  if (channel.kind === 'text' && channel.private) return <Icon name="lock" />;
-  const icons = { text: 'hash', voice: 'speaker', direct: 'person', group: 'people' } as const;
+  if ((channel.kind === 'text' || channel.kind === 'forum') && channel.private) return <Icon name="lock" />;
+  const icons = { text: 'hash', voice: 'speaker', forum: 'forum', direct: 'person', group: 'people' } as const;
   return <Icon name={icons[channel.kind]} />;
 }
 
@@ -102,7 +102,7 @@ export function ChannelSettings({ channel }: { channel: Channel }) {
   }
 
   function remove() {
-    const what = channel.kind === 'text' ? ' and all its messages' : '';
+    const what = channel.kind !== 'voice' ? ' and all its messages' : '';
     if (confirm(`Delete ${channel.name}${what}? This cannot be undone.`)) {
       void run(() => api.deleteChannel(channel.id), true);
     }

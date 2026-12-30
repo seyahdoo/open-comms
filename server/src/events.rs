@@ -22,6 +22,8 @@ pub enum ServerMsg {
         voice: Vec<VoiceRoom>,
         /// Largest file that can be sent, in bytes.
         max_upload: u64,
+        /// For searching GIFs, if that is set up.
+        gif_key: Option<String>,
     },
     /// This user is now in a guild. Carries who is in its voice channels.
     GuildJoined {
@@ -65,6 +67,10 @@ pub enum ServerMsg {
     /// The user saved something for later or dealt with it. `reminder` is to be shown now.
     LaterChanged {
         reminder: Option<String>,
+    },
+    /// Events in a guild are new, different or gone.
+    EventsChanged {
+        guild_id: String,
     },
     /// Someone changed their picture, came or went, or is new to this user.
     PersonChanged {

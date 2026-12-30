@@ -7,7 +7,8 @@ for what it is meant to do.
   members can see what is in a guild.
 - **Direct messages:** between two people or in a group of up to 10, outside of guilds.
 - **Text:** messages, replies to replies (folded away inside the message), emoji reactions, all live. With
-  formatting, files and pictures, and previews of the pages that messages link to.
+  formatting, files and pictures, polls, stickers, and previews of the pages that messages link to.
+- **Forums and events:** channels in which every topic is a post of its own, and a calendar for each guild.
 - **Voice and video:** relayed by the server, with cameras, and screen, window and audio sharing.
 - **App:** can be installed on phones and computers, with notifications for new messages and, if wanted, for
   people joining a voice channel.
@@ -54,6 +55,28 @@ suggestions after two letters, or choose it as a reaction. They work in the chan
 messages, you can use those of all your guilds, and everyone there sees them. When an emoji is deleted, its name
 is left where it was used.
 
+### Stickers and GIFs
+
+Stickers are larger pictures that are sent as a message of their own, with the smiling page next to the input. A
+guild can have up to 50, of up to 512 KB each. The same people add them, in the same window, and they work in
+the same places as the guild's emoji.
+
+The same button searches for GIFs once the server has a key for [KLIPY](https://klipy.com), which is free:
+
+1. Make an account at [partner.klipy.com](https://partner.klipy.com) and create a key for a web app.
+   It starts as a test key, for 100 searches an hour. A form there asks for a key without that limit.
+2. Set `KLIPY_KEY` in `.env` and run `docker compose up -d`.
+
+KLIPY only allows apps to load its GIFs directly. So unlike with previews of links, KLIPY sees the network
+address of everybody who searches for a GIF or sees one, but not who they are here or what they write. Without
+a key, no app contacts KLIPY and the search is not shown.
+
+### Polls
+
+The bars next to the input start a poll with up to 10 answers. People choose one or, if you allow it, several,
+and can change their mind until it ends, which is at a time you choose or when you end it. Everybody in the
+channel can see who chose what. The question and the answers cannot be changed after sending.
+
 ### Mentions and notifications
 
 Write `@` and choose a name to mention someone, or `@everyone` for all who can see the channel. In a guild, the
@@ -87,6 +110,22 @@ proxy in front of the app may have a limit of its own.
 
 The microphone next to the input records a voice or video clip of up to 5 minutes, to listen to before it is
 sent. A clip is a file like any other: a minute of voice takes about 0.5 MB, a minute of video about 8 MB.
+
+### Forums
+
+A forum is a kind of channel for topics that should not get lost in one long conversation. Everything written
+there is a post with a title, and the replies are inside it. The list shows the posts with the latest reply
+first. Notifications, permissions, search and archiving work as in text channels, but posts cannot be
+scheduled. The kind of a channel cannot be changed later.
+
+### Events
+
+"Events" above the channels shows what a guild has planned. Everybody who may write in the guild can plan an
+event, with a start, a place or a voice channel, and optionally an end. Who says "I'm coming" is reminded
+15 minutes before the start, or at another time they choose, also with a notification on devices that have them
+turned on. They are told as well when the event gets a new time or is cancelled. Whoever planned it can change
+or cancel it, and so can those who may change the guild's settings. An event in a voice channel is only
+shown to people who see that channel. Events disappear from the list when they are over.
 
 ### Later
 
@@ -141,7 +180,7 @@ the guild above the channels to see its members or leave it, and to manage it.
 | | Member | Admin | Owner |
 | --- | --- | --- | --- |
 | Read, react | yes | yes | yes |
-| Write messages | unless turned off | yes | yes |
+| Write messages, plan events | unless turned off | yes | yes |
 | Join calls | unless turned off | yes | yes |
 | Pin messages | unless turned off | yes | yes |
 | Mention everyone or a group | unless turned off | yes | yes |
@@ -149,8 +188,8 @@ the guild above the channels to see its members or leave it, and to manage it.
 | Delete other people's messages | if allowed | yes | yes |
 | Add, change, archive and delete channels, and sort them into sections | if allowed | yes | yes |
 | Remove people | if allowed, but nobody who may do so too | only members | yes |
-| Add and delete emoji | if allowed | yes | yes |
-| Rename the guild, cancel open invites | if allowed | yes | yes |
+| Add and delete emoji and stickers | if allowed | yes | yes |
+| Rename the guild, cancel open invites, change and cancel other people's events | if allowed | yes | yes |
 | Choose permissions and groups | | yes | yes |
 | Appoint admins, hand the guild over | | | yes |
 
@@ -329,7 +368,10 @@ docker compose -p open-comms-test down -v
 | `server/src/chat.rs` | Channels, messages, replies, reactions |
 | `server/src/direct.rs` | Direct messages and group chats, which are channels without a guild |
 | `server/src/mention.rs` | Finds who a message mentions |
-| `server/src/emoji.rs` | The emoji that guilds have added |
+| `server/src/emoji.rs` | The emoji and stickers that guilds have added |
+| `server/src/poll.rs` | Polls in messages |
+| `server/src/gif.rs` | Checks GIFs, which the app gets from KLIPY itself |
+| `server/src/calendar.rs` | Events of guilds, and their reminders |
 | `server/src/preview.rs` | Previews of the pages that messages link to |
 | `server/src/section.rs` | Sections that channels are sorted under |
 | `server/src/files.rs` | Files in messages |
@@ -346,6 +388,10 @@ docker compose -p open-comms-test down -v
 | `web/src/guilds.tsx` | The list of guilds, their settings and invites |
 | `web/src/groups.tsx` | What everyone and the groups in a guild may do |
 | `web/src/channel.tsx` | The settings, members and pinned messages of a channel |
+| `web/src/text.tsx` | A text channel: messages, replies and the input |
+| `web/src/forum.tsx` | A forum: its posts, and one of them |
+| `web/src/calendar.tsx` | The events of a guild |
+| `web/src/stickers.tsx` | Choosing stickers and GIFs |
 | `web/src/forward.tsx` | Links to messages, and forwarding them |
 | `web/src/direct.tsx` | Direct messages and group chats |
 | `web/src/device.ts` | Installing the app, and turning on notifications |
@@ -369,6 +415,9 @@ conflicting offers to untangle. All media uses a single UDP port.
   Android. The screen stays on at the ear, because web apps cannot turn it off.
 - Searching goes through the messages one by one. Among 300,000 of them, common words were found at once and
   rare ones took 2 seconds. Millions would need a search index.
+- Forums have no tags, and their posts cannot be sorted in another way.
+- Events happen once. One that takes place every week has to be planned each time.
+- Before going back to a version from before there were forums, delete all forums: it cannot start with them.
 - Files are passed on as they are. Photos can contain the place where they were taken.
 - Clips are sent the way the browser recorded them. Most record MP4, which plays everywhere. Firefox records
   WebM, which old iPhones cannot play.

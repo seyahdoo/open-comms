@@ -1,7 +1,7 @@
 import { useSignal } from '@preact/signals';
 import type { ComponentChildren } from 'preact';
 import { useEffect, useLayoutEffect, useMemo, useRef } from 'preact/hooks';
-import type { Channel, Message, SentFile } from './api';
+import type { Channel, Message, NewMessage, SentFile } from './api';
 import { ClipButton } from './clip';
 import { ReactionPicker, reactionName, ReactionSign } from './emoji';
 import { AttachButton, DropArea, Files, useUploads } from './files';
@@ -11,9 +11,11 @@ import { Icon } from './icons';
 import { askTime, remind, when } from './later';
 import { useSuggestions } from './mention';
 import { Menu } from './menu';
+import { PollButton, PollView } from './poll';
 import { Previews } from './previews';
 import { Avatar, Typing } from './profile';
 import { StatusSigns } from './status';
+import { PictureMessage, StickerButton } from './stickers';
 import * as store from './store';
 
 /** Deeper replies stay at this indentation, so they remain readable on phones. */
@@ -129,22 +131,25 @@ export function TextChannel({ channel }: { channel: Channel }) {
           main
           label={`Message ${title}`}
           onSend={(body, files) => store.post(channel.id, body, files)}
+          onPost={(input) => store.postMessage(channel.id, input)}
         />
       ) : (
-        <p class="read-only">
-          {channel.archived ? 'This channel is archived. You can still read it.' : 'You can read here, but not write.'}
-        </p>
+        <ReadOnly channel={channel} />
       )}
       <Typing channel={channel.id} />
     </>
   );
 }
 
-/** A top-level message, with its replies folded away inside. */
-function Root({ message }: { message: Message }) {
-  const replies = store.threads.value.get(message.id);
-  const count = message.reply_count;
-  const children = useMemo(() => {
+export const ReadOnly = ({ channel }: { channel: Channel }) => (
+  <p class="read-only">
+    {channel.archived ? 'This channel is archived. You can still read it.' : 'You can read here, but not write.'}
+  </p>
+);
+
+/** The replies below a message by what they answer. */
+export function useReplyTree(replies: Message[] | undefined): Map<string, Message[]> {
+  return useMemo(() => {
     const byParent = new Map<string, Message[]>();
     for (const reply of replies ?? []) {
       const siblings = byParent.get(reply.parent_id!);
@@ -160,7 +165,13 @@ function Root({ message }: { message: Message }) {
     }
     return byParent;
   }, [replies]);
+}
 
+/** A top-level message, with its replies folded away inside. */
+function Root({ message }: { message: Message }) {
+  const replies = store.threads.value.get(message.id);
+  const count = message.reply_count;
+  const children = useReplyTree(replies);
   return (
     <MessageRow message={message}>
       {count > 0 && (
@@ -178,7 +189,7 @@ function Root({ message }: { message: Message }) {
   );
 }
 
-function Replies(props: { parent: string; tree: Map<string, Message[]>; depth: number }) {
+export function Replies(props: { parent: string; tree: Map<string, Message[]>; depth: number }) {
   const replies = props.tree.get(props.parent);
   if (!replies?.length) return null;
   return (
@@ -192,13 +203,14 @@ function Replies(props: { parent: string; tree: Map<string, Message[]>; depth: n
   );
 }
 
-function MessageRow({ message, children }: { message: Message; children?: ComponentChildren }) {
+export function MessageRow({ message, children }: { message: Message; children?: ComponentChildren }) {
   const replying = useSignal(false);
   const picking = useSignal(false);
   const editing = useSignal(false);
   const mine = store.me.value?.id ?? '';
   const sent = new Date(message.created_at);
   const row = useRef<HTMLElement>(null);
+  const title = useRef<HTMLInputElement>(null);
   const isTarget = store.target.value === message.id;
   // Messages are only shown inside their channel.
   const channel = store.selected.value!;
@@ -256,6 +268,16 @@ function MessageRow({ message, children }: { message: Message; children?: Compon
               </small>
             )}
           </div>
+          {editing.value && canWrite && message.title !== null && (
+            <input
+              class="edit-title"
+              ref={title}
+              aria-label="Title"
+              autocomplete="off"
+              maxLength={100}
+              defaultValue={message.title}
+            />
+          )}
           {editing.value && canWrite ? (
             <Composer
               focus
@@ -264,7 +286,9 @@ function MessageRow({ message, children }: { message: Message; children?: Compon
               editing={message}
               onCancel={() => (editing.value = false)}
               onSend={async (body) => {
-                const saved = body.trim() === message.body || (await store.edit(message, body));
+                const name = title.current?.value.trim();
+                const same = body.trim() === message.body && (name ?? null) === message.title;
+                const saved = same || (await store.edit(message, body, name));
                 if (saved) editing.value = false;
                 return saved;
               }}
@@ -277,6 +301,8 @@ function MessageRow({ message, children }: { message: Message; children?: Compon
           ) : (
             message.files.length > 0 && <Files files={message.files} />
           )}
+          {!message.forwarded && <PictureMessage message={message} />}
+          {message.poll && <PollView message={message} poll={message.poll} canVote={!channel.archived} />}
           {message.previews.length > 0 && <Previews message={message} />}
           <div class="message-actions">
             {canWrite && (
@@ -301,7 +327,7 @@ function MessageRow({ message, children }: { message: Message; children?: Compon
               </button>
             )}
             <Menu label="More" icon="more">
-              {message.author_id === mine && canWrite && (
+              {message.author_id === mine && canWrite && (!message.poll || message.title !== null) && (
                 <button onClick={() => (editing.value = !editing.value)}>
                   <Icon name="edit" />
                   Edit
@@ -376,6 +402,11 @@ function MessageRow({ message, children }: { message: Message; children?: Compon
               if (sent) replying.value = false;
               return sent;
             }}
+            onPost={async (input) => {
+              const sent = await store.postMessage(message.channel_id, { ...input, parent_id: message.id });
+              if (sent) replying.value = false;
+              return sent;
+            }}
           />
         )}
         {children}
@@ -390,13 +421,17 @@ interface ComposerProps {
   focus?: boolean;
   /** Whether this is where files go that are dropped on the page. */
   main?: boolean;
+  /** Whether it can be sent without text and files, because there is something else to it. */
+  allowEmpty?: boolean;
   /** The message that is being changed. */
   editing?: Message;
   onSend: (body: string, files: SentFile[]) => Promise<boolean>;
+  /** Sends a message that is something else than what is written here, such as a poll. */
+  onPost?: (input: NewMessage) => Promise<boolean>;
   onCancel?: () => void;
 }
 
-function Composer({ channel, label, focus, main, editing, onSend, onCancel }: ComposerProps) {
+export function Composer({ channel, label, focus, main, allowEmpty, editing, onSend, onPost, onCancel }: ComposerProps) {
   const input = useRef<HTMLTextAreaElement>(null);
   const suggestions = useSuggestions(input, channel);
   const uploads = useUploads(channel.id);
@@ -426,7 +461,14 @@ function Composer({ channel, label, focus, main, editing, onSend, onCancel }: Co
   async function submit(): Promise<boolean> {
     const el = input.current!;
     const something = () =>
-      el.value.trim() || uploads.list.value.length || editing?.files.length || editing?.forwarded;
+      el.value.trim() ||
+      uploads.list.value.length ||
+      editing?.files.length ||
+      editing?.forwarded ||
+      editing?.sticker ||
+      editing?.gif ||
+      editing?.title ||
+      allowEmpty;
     if (!something() || busy.value) return false;
     busy.value = true;
     suggestions.close();
@@ -528,7 +570,9 @@ function Composer({ channel, label, focus, main, editing, onSend, onCancel }: Co
           onDone={addClip}
         />
       )}
-      {main && (
+      {onPost && <StickerButton channel={channel} onPost={onPost} />}
+      {main && onPost && <PollButton onPost={onPost} />}
+      {main && channel.kind !== 'forum' && (
         <button type="button" class="icon-button" aria-label="Schedule" title="Send later" onClick={schedule}>
           <Icon name="clock" />
         </button>
