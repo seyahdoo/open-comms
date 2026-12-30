@@ -10,6 +10,8 @@ export interface Keyboard {
   /** The number that the system has for a key. `code` is as in `KeyboardEvent.code`. */
   find(code: string): number | undefined;
   isPressed(key: number): boolean;
+  /** Asks for the permission to notice keys, which only macOS wants. It shows the question only once. */
+  ask?(): void;
 }
 
 function openKeyboard(): Keyboard | undefined {
@@ -38,7 +40,9 @@ export class KeyWatcher {
     clearInterval(this.timer);
     if (this.down) this.set(false);
     this.key = code === null ? undefined : keyboard?.find(code);
-    if (this.key !== undefined) this.timer = setInterval(() => this.check(), CHECK_EVERY);
+    if (this.key === undefined) return;
+    keyboard?.ask?.();
+    this.timer = setInterval(() => this.check(), CHECK_EVERY);
   }
 
   /** The page does not hear any more of a key that is held right now. */

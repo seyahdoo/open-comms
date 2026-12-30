@@ -29,8 +29,10 @@ export function openKeyboard(): Keyboard {
   const isPressed: (source: number, key: number) => boolean = system.func(
     'bool CGEventSourceKeyState(int32 source, uint16 key)',
   );
+  const ask: () => boolean = system.func('bool CGRequestListenEventAccess()');
   const ALL_PROGRAMS = 0;
   return {
+    ask,
     find: (code) => KEYS.get(code),
     isPressed: (key) => isPressed(ALL_PROGRAMS, key),
   };

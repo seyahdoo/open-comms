@@ -398,7 +398,8 @@ menu turns off.
 3. In the system settings, under "Privacy & Security", choose "Open Anyway" at the bottom. This is only needed once.
 
 macOS asks before the app may send notifications, use the microphone or the camera, or record the screen and the sound of
-the computer. After allowing it to record the screen, quit the app and open it again. "Answer" and "Decline" are under
+the computer. For push to talk in other programs, it has to be allowed under "Input Monitoring", which macOS asks for in the
+first call with push to talk. After allowing that or recording the screen, quit the app and open it again. "Answer" and "Decline" are under
 "Options" when the pointer is on the notification. To keep the notification of a call on screen, choose the persistent
 style for the app in the notification settings of macOS.
 

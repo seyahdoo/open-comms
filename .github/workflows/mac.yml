@@ -69,6 +69,7 @@ jobs:
           (cd web && npm ci --no-audit --no-fund && npm run build)
           cargo build --locked
           brew tap mongodb/brew
+          brew trust mongodb/brew
           brew install mongodb-community
           mkdir /tmp/db
           "$(brew --prefix mongodb-community)/bin/mongod" --dbpath /tmp/db > /tmp/mongo.log 2>&1 &
