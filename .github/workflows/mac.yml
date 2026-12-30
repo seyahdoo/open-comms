@@ -39,6 +39,9 @@ jobs:
           key: &key mac-${{ hashFiles('Cargo.lock') }}
       - name: Build the app
         working-directory: apps/desktop
+        env:
+          # It would not sign pull requests, to protect a certificate. There is none.
+          CSC_FOR_PULL_REQUEST: true
         run: |
           npm ci --no-audit --no-fund
           # The app is for both kinds of processors, but npm only installs what this one needs.
