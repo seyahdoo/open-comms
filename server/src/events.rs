@@ -11,6 +11,7 @@ use crate::{
     chat::{Channel, Level, Message, Reaction},
     guild::Guild,
     profile::Person,
+    push::Notification,
 };
 
 #[derive(Serialize)]
@@ -132,6 +133,8 @@ pub enum ServerMsg {
         session: u64,
         sound_id: String,
     },
+    /// For a device without a push service that has the app in the background.
+    Notification(Notification),
     /// Someone calls this user in a conversation.
     Ringing(Ringing),
     /// This user answered or declined on some device, or the caller gave up.

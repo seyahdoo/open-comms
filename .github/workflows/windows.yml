@@ -1,0 +1,114 @@
+# Builds the app for Windows, tries the installed app and an update of it, and publishes what is on `main`.
+name: Windows app
+
+on:
+  pull_request:
+    paths: &paths
+      - apps/windows/**
+      - e2e/apps/windows*.mjs
+      - e2e/apps/friend.mjs
+      - web/src/native.ts
+      - .github/workflows/windows.yml
+  push:
+    branches: [main]
+    paths: *paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# So that an older version is never published after a newer one.
+concurrency:
+  group: windows-${{ github.event_name == 'pull_request' && github.run_id || github.ref }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    env:
+      # What the server needs to be built here, without another tool.
+      AWS_LC_SYS_PREBUILT_NASM: 1
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: windows-${{ hashFiles('Cargo.lock') }}
+      - name: Build the app
+        working-directory: apps/windows
+        run: |
+          npm ci --no-audit --no-fund
+          npm run dist -- -c.extraMetadata.version=1.0.${{ github.run_number }}
+          npm run dist -- -c.extraMetadata.version=1.1.0 -c.directories.output=out-newer
+      # Before trying it, so that it can also be looked at when that fails.
+      - uses: actions/upload-artifact@v5
+        with:
+          name: open-comms-setup
+          path: |
+            apps/windows/out/open-comms-setup.exe
+            apps/windows/out/latest.yml
+      - name: Install it
+        shell: pwsh
+        run: |
+          Start-Process apps/windows/out/open-comms-setup.exe /S -Wait
+          $app = Get-ChildItem "$env:LOCALAPPDATA/Programs/*/Open Comms.exe"
+          "APP=$($app.FullName)" >> $env:GITHUB_ENV
+      - name: Start a server
+        run: |
+          (cd web && npm ci --no-audit --no-fund && npm run build)
+          cargo build --locked
+          powershell -Command "Set-Service MongoDB -StartupType Manual; Start-Service MongoDB"
+          netsh advfirewall set allprofiles state off
+          ./target/debug/open-comms > server.log 2>&1 &
+          curl --silent --show-error --fail --retry 20 --retry-connrefused --retry-delay 1 http://localhost:8080/api/health
+          echo "INVITE=$(./target/debug/open-comms invite | grep -oE '[0-9a-f]{32}')" >> "$GITHUB_ENV"
+      - name: Try it
+        working-directory: e2e
+        env:
+          BROWSER_CHANNEL: chrome
+        run: |
+          npm ci --no-audit --no-fund
+          node apps/windows.mjs
+      - name: Try an update, and to remove it
+        working-directory: e2e
+        run: node apps/windows-update.mjs
+      - if: failure()
+        run: tail -40 server.log
+      - if: always()
+        uses: actions/upload-artifact@v5
+        with:
+          name: windows-pictures
+          path: e2e/results
+          if-no-files-found: ignore
+
+  publish:
+    if: github.ref == 'refs/heads/main'
+    needs: windows
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v5
+        with:
+          name: open-comms-setup
+      # Always the same address, which leads to the newest version. Installed apps look into
+      # `latest.yml`, so it comes last.
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TITLE: Apps
+          NOTES: The newest apps. Open the .apk on an Android phone, or the .exe on a computer with Windows.
+        run: |
+          gh release view apps > /dev/null 2>&1 || gh release create apps --title "$TITLE" --notes "$NOTES"
+          gh release edit apps --title "$TITLE" --notes "$NOTES"
+          gh release upload apps open-comms-setup.exe --clobber
+          gh release upload apps latest.yml --clobber

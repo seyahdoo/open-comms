@@ -7,7 +7,7 @@ import { encode } from 'uqr';
 import { api, type Device } from './api';
 import { BlockedPeople } from './block';
 import { ConfirmInputs, confirmationIn, Problem, Section, useAction, useSecurity } from './confirm';
-import { inApp } from './native';
+import { inApp, onDesktop } from './native';
 import { Avatar, BioChoice, PictureChoice } from './profile';
 import { CodeInput, RESET } from './sign-in';
 import { QuietChoice, StatusChoice, StatusSigns } from './status';
@@ -323,8 +323,8 @@ function NewCodes({ codes }: { codes: string[] }) {
         <button class="primary" onClick={() => copy(codes.join('\n'), 'Recovery codes copied')}>
           Copy
         </button>
-        {/* Our own app cannot save files that the page makes itself. */}
-        {!inApp && (
+        {/* Our own app for Android cannot save files that the page makes itself. */}
+        {(!inApp || onDesktop) && (
           <button class="link" onClick={download}>
             Download
           </button>

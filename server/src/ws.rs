@@ -82,6 +82,7 @@ async fn run(app: App, user: User, socket: WebSocket) {
         return;
     }
 
+    app.push.connect(user.session(), session, direct_tx.clone());
     app.presence.set(user.id, session, false);
     let mut ping = tokio::time::interval(PING_EVERY);
     let mut last_heard = Instant::now();
@@ -152,7 +153,7 @@ async fn run(app: App, user: User, socket: WebSocket) {
             break;
         }
     }
-    app.push.set_visible(user.session(), session, false);
+    app.push.disconnect(user.session(), session);
     app.presence.close(user.id, session);
     app.sfu.send(Command::Leave { session });
     debug!(session, "disconnected");

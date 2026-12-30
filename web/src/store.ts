@@ -1,6 +1,6 @@
 // Everything the screens show, and the actions that change it.
 
-import { batch, computed, signal } from '@preact/signals';
+import { batch, computed, effect, signal } from '@preact/signals';
 import {
   api,
   ApiError,
@@ -407,7 +407,11 @@ export async function start() {
       if (ringing.value.some((r) => r.channel_id === id)) void answer(id);
       else open(id);
     },
+    decline: (id: string) => {
+      if (ringing.value.some((r) => r.channel_id === id)) decline(id);
+    },
     hangUp: voice.leave,
+    talk: voice.talk,
   };
   const currentCall = () => {
     const channel = channels.value.find((c) => c.id === voice.channelId.value);
@@ -416,6 +420,14 @@ export async function start() {
     return { name: titleOf(channel), microphone: !voice.listenOnly.value, earpiece: sound.atEar() };
   };
   native.prepare(actions, () => loaded.value && connected.value, currentCall);
+  effect(() => {
+    const calls = ringing.value.filter((r) => r.channel_id !== voice.channelId.value);
+    native.tellDesktop({ type: 'ringing', calls: calls.map((r) => ({ channel: r.channel_id, name: r.name })) });
+  });
+  effect(() => {
+    const count = [...pings.value.values()].reduce((sum, n) => sum + n, 0);
+    native.tellDesktop({ type: 'pings', count });
+  });
   try {
     signedIn(await api.me());
   } catch (e) {
@@ -1182,6 +1194,9 @@ function onServerMessage(msg: ServerMsg) {
       }
       break;
     }
+    case 'notification':
+      native.tellDesktop({ type: 'notify', title: msg.title, body: msg.body, channel: msg.channel_id, tag: msg.tag });
+      break;
     case 'ringing':
       stopRinging(msg.channel_id);
       ringing.value = [...ringing.value, { channel_id: msg.channel_id, name: msg.name }];

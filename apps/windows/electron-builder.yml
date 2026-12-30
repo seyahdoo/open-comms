@@ -1,0 +1,28 @@
+appId: com.seyahdoo.opencomms
+productName: Open Comms
+directories:
+  output: out
+files:
+  - dist
+  - pages
+  - package.json
+extraResources:
+  - from: ../../web/public/icon-192.png
+    to: icon.png
+# Leaves out what Chromium says in other languages. All of our own text is in English.
+electronLanguages: [en-US]
+win:
+  target: [{ target: nsis, arch: [x64] }]
+  icon: ../../web/public/icon-512.png
+nsis:
+  # Installs for this person only, which needs no administrator, and without questions.
+  oneClick: true
+  perMachine: false
+  # Parts of an installer would not fit, because the newest one is always at the same address.
+  differentialPackage: false
+  include: build/installer.nsh
+  artifactName: open-comms-setup.${ext}
+# Where installed apps look for newer versions.
+publish:
+  provider: generic
+  url: https://github.com/seyahdoo/open-comms/releases/download/apps

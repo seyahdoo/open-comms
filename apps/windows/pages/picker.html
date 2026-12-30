@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'" />
+    <meta name="color-scheme" content="light dark" />
+    <title>Share your screen</title>
+    <style>
+      body {
+        margin: 0;
+        font: 14px 'Segoe UI', system-ui, sans-serif;
+      }
+      form {
+        display: flex;
+        flex-direction: column;
+        height: 100vh;
+      }
+      main {
+        flex: 1;
+        overflow: auto;
+        padding: 0 16px;
+      }
+      h2 {
+        margin: 16px 0 8px;
+        font-size: 14px;
+      }
+      section {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+        gap: 12px;
+      }
+      section label {
+        display: grid;
+        gap: 6px;
+        padding: 8px;
+        border: 2px solid transparent;
+        border-radius: 8px;
+      }
+      section label:hover {
+        background: rgb(128 128 128 / 0.15);
+      }
+      section label:has(:checked) {
+        border-color: #0f766e;
+      }
+      section label:has(:focus-visible) {
+        outline: 2px solid Highlight;
+      }
+      section input {
+        position: absolute;
+        opacity: 0;
+      }
+      img {
+        width: 100%;
+        aspect-ratio: 16 / 9;
+        object-fit: contain;
+        background: rgb(128 128 128 / 0.15);
+      }
+      span {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      footer {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 12px 16px;
+        border-top: 1px solid rgb(128 128 128 / 0.3);
+      }
+      footer label {
+        flex: 1;
+      }
+      button {
+        padding: 8px 16px;
+        font: inherit;
+      }
+      button[type='submit'] {
+        border: 0;
+        border-radius: 4px;
+        background: #0f766e;
+        color: white;
+      }
+    </style>
+  </head>
+  <body>
+    <form>
+      <main>
+        <h2>Screens</h2>
+        <section id="screens"></section>
+        <h2>Windows</h2>
+        <section id="windows"></section>
+      </main>
+      <footer>
+        <label><input type="checkbox" id="sound" /> Also share the sound of this computer</label>
+        <button type="button" id="cancel">Cancel</button>
+        <button type="submit">Share</button>
+      </footer>
+    </form>
+  </body>
+</html>

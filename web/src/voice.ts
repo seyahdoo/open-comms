@@ -7,6 +7,7 @@
 import { computed, effect, signal } from '@preact/signals';
 import type { ServerMsg, Source, TrackInfo } from './api';
 import { type Microphone, needsFilter, openMicrophone, updateFilter } from './microphone';
+import { onDesktop, tellDesktop } from './native';
 import { send } from './socket';
 import * as sound from './sound';
 import { changeSettings, settings, type SoundSettings } from './sound-settings';
@@ -149,8 +150,14 @@ addEventListener('keydown', (e) => {
 addEventListener('keyup', (e) => {
   if (e.code === talkKey.value.code) talk(false);
 });
-// Nobody tells us when the key is let go in another window.
-addEventListener('blur', () => talk(false));
+// Nobody tells us when the key is let go in another window, except our own app for Windows.
+addEventListener('blur', () => {
+  if (!onDesktop) talk(false);
+});
+effect(() => {
+  const code = pushToTalk.value && channelId.value !== null ? talkKey.value.code : null;
+  tellDesktop({ type: 'watch_key', code });
+});
 
 let microphone: Microphone | null = null;
 let display: MediaStream | null = null;
@@ -249,7 +256,13 @@ export async function startShare() {
     stream = await navigator.mediaDevices.getDisplayMedia({
       video: { frameRate: { max: 30 } },
       // Processing meant for speech ruins music and film sound.
-      audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
+      audio: {
+        echoCancellation: false,
+        noiseSuppression: false,
+        autoGainControl: false,
+        // The others would hear themselves. Only some browsers can leave the call out.
+        restrictOwnAudio: true,
+      },
       // Offers "share system audio" where supported; other browsers ignore it.
       systemAudio: 'include',
     } as DisplayMediaStreamOptions);

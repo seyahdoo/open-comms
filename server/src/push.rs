@@ -5,7 +5,7 @@
 //! key that it makes on the first start and keeps in the database.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     sync::{Arc, Mutex},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -29,6 +29,7 @@ use mongodb::Database;
 use reqwest::{Client, Url};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use tokio::sync::mpsc::UnboundedSender;
 use tracing::{debug, warn};
 
 use crate::{
@@ -37,7 +38,7 @@ use crate::{
     block,
     chat::{self, ChannelDoc},
     error::{Error, Result},
-    events::Participant,
+    events::{Participant, ServerMsg},
     guild, status,
 };
 
@@ -64,6 +65,8 @@ const PUBLIC_KEY_LEN: usize = 65;
 /// What the browser hands out when notifications are turned on.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Subscription {
+    /// Empty for our own app for Windows. It is always running and has no push service, so it gets
+    /// them over its WebSocket.
     endpoint: String,
     p256dh: String,
     auth: String,
@@ -80,7 +83,7 @@ pub struct Subscription {
 }
 
 /// What the app for phones does differently from an ordinary notification.
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Ring {
     /// With the name of who is calling.
@@ -89,7 +92,7 @@ pub enum Ring {
     Stop,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 pub struct Notification {
     pub title: String,
     pub body: String,
@@ -112,6 +115,8 @@ struct Inner {
     signed: Mutex<HashMap<(String, String), (String, Instant)>>,
     /// WebSockets of windows that are on screen, by login session.
     visible: Mutex<HashMap<String, HashSet<u64>>>,
+    /// All WebSockets, by login session. The newest is last.
+    connected: Mutex<HashMap<String, BTreeMap<u64, UnboundedSender<ServerMsg>>>>,
     /// When a user was last announced in a voice channel.
     announced: Mutex<HashMap<(ObjectId, String), Instant>>,
 }
@@ -152,8 +157,38 @@ impl Push {
                 .build()?,
             signed: Mutex::default(),
             visible: Mutex::default(),
+            connected: Mutex::default(),
             announced: Mutex::default(),
         })))
+    }
+
+    pub fn connect(&self, login: &str, socket: u64, out: UnboundedSender<ServerMsg>) {
+        let mut all = self.0.connected.lock().expect("connected lock");
+        all.entry(login.to_owned()).or_default().insert(socket, out);
+    }
+
+    pub fn disconnect(&self, login: &str, socket: u64) {
+        self.set_visible(login, socket, false);
+        let mut all = self.0.connected.lock().expect("connected lock");
+        if let Some(sockets) = all.get_mut(login) {
+            sockets.remove(&socket);
+            if sockets.is_empty() {
+                all.remove(login);
+            }
+        }
+    }
+
+    /// For a device without a push service. Does nothing while it is not connected.
+    fn hand_over(&self, login: &str, notification: &Notification) {
+        // The page hears of calls anyway, and says when they end.
+        if notification.ring.is_some() {
+            return;
+        }
+        let all = self.0.connected.lock().expect("connected lock");
+        // Right after a lost connection, the old one can still be there.
+        if let Some((_, out)) = all.get(login).and_then(|sockets| sockets.last_key_value()) {
+            let _ = out.send(ServerMsg::Notification(notification.clone()));
+        }
     }
 
     pub fn set_visible(&self, login: &str, socket: u64, visible: bool) {
@@ -275,6 +310,9 @@ impl Push {
                     if self.is_visible(&device._id) {
                         return;
                     }
+                    if subscription.endpoint.is_empty() {
+                        return self.hand_over(&device._id, notification);
+                    }
                     for pause in ENDED_AGAIN {
                         match self.deliver(&subscription, payload, notification).await {
                             Ok(true) => return,
@@ -391,15 +429,16 @@ pub async fn public_key(State(app): State<App>, _: User) -> Json<PublicKey> {
 
 #[derive(Deserialize)]
 pub struct NewSubscription {
-    endpoint: String,
-    keys: Keys,
+    /// Left out by our own app for Windows, see `Subscription`.
+    endpoint: Option<String>,
+    keys: Option<Keys>,
     #[serde(default)]
     voice: bool,
     #[serde(default)]
     app: bool,
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 struct Keys {
     p256dh: String,
     auth: String,
@@ -411,31 +450,30 @@ pub async fn subscribe(
     headers: HeaderMap,
     Json(input): Json<NewSubscription>,
 ) -> Result<StatusCode> {
-    if input.endpoint.len() > 2000 || push_service(&input.endpoint).is_none() {
-        return Err(Error::Invalid(
-            "Notifications from this browser are not supported",
-        ));
-    }
-    let length = |text: &str| BASE64.decode(text).map(|bytes| bytes.len());
-    if length(&input.keys.p256dh) != Ok(PUBLIC_KEY_LEN) || length(&input.keys.auth) != Ok(16) {
-        return Err(Error::Invalid("That is not a push subscription"));
-    }
+    let (endpoint, keys) = match (input.endpoint, input.keys) {
+        (Some(endpoint), Some(keys)) => {
+            check(&endpoint, &keys)?;
+            // An earlier login on this device may still have it, which would notify twice.
+            auth::sessions(&app.db)
+                .update_many(
+                    doc! { "push.endpoint": &endpoint, "_id": { "$ne": user.session() } },
+                    doc! { "$unset": { "push": "" } },
+                )
+                .await?;
+            (endpoint, keys)
+        }
+        (None, None) => Default::default(),
+        _ => return Err(Error::Invalid("That is not a push subscription")),
+    };
     let host = headers.get(header::HOST).and_then(|v| v.to_str().ok());
     let subscription = Subscription {
-        endpoint: input.endpoint,
-        p256dh: input.keys.p256dh,
-        auth: input.keys.auth,
+        endpoint,
+        p256dh: keys.p256dh,
+        auth: keys.auth,
         contact: format!("https://{}", host.unwrap_or("localhost")),
         voice: input.voice,
         app: input.app,
     };
-    // An earlier login on this device may still have it, which would notify twice.
-    auth::sessions(&app.db)
-        .update_many(
-            doc! { "push.endpoint": &subscription.endpoint, "_id": { "$ne": user.session() } },
-            doc! { "$unset": { "push": "" } },
-        )
-        .await?;
     let subscription =
         bson::serialize_to_bson(&subscription).map_err(|e| Error::Internal(e.into()))?;
     auth::sessions(&app.db)
@@ -445,6 +483,19 @@ pub async fn subscribe(
         )
         .await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+fn check(endpoint: &str, keys: &Keys) -> Result<()> {
+    if endpoint.len() > 2000 || push_service(endpoint).is_none() {
+        return Err(Error::Invalid(
+            "Notifications from this browser are not supported",
+        ));
+    }
+    let length = |text: &str| BASE64.decode(text).map(|bytes| bytes.len());
+    if length(&keys.p256dh) != Ok(PUBLIC_KEY_LEN) || length(&keys.auth) != Ok(16) {
+        return Err(Error::Invalid("That is not a push subscription"));
+    }
+    Ok(())
 }
 
 pub async fn unsubscribe(State(app): State<App>, user: User) -> Result<StatusCode> {

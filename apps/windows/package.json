@@ -1,0 +1,26 @@
+{
+  "name": "open-comms",
+  "productName": "Open Comms",
+  "version": "1.0.0",
+  "description": "Text and voice channels",
+  "author": "seyahdoo",
+  "homepage": "https://github.com/seyahdoo/open-comms",
+  "private": true,
+  "type": "module",
+  "main": "dist/main.js",
+  "scripts": {
+    "build": "tsc",
+    "start": "tsc && electron .",
+    "dist": "tsc && electron-builder --win --publish never"
+  },
+  "dependencies": {
+    "electron-updater": "^6.8.11",
+    "koffi": "^3.6.0"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "electron": "^45.8.3",
+    "electron-builder": "^26.18.0",
+    "typescript": "^7.1.2"
+  }
+}

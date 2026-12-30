@@ -462,6 +462,7 @@ export type ServerMsg =
     }
   | { type: 'guild_joined'; guild: Guild; voice: VoiceRoom[] }
   | { type: 'later_changed'; reminder: string | null }
+  | { type: 'notification'; title: string; body: string; channel_id: string; tag: string }
   | { type: 'events_changed'; guild_id: string }
   | { type: 'blocks_changed' }
   | { type: 'person_changed'; person: Person }
@@ -677,7 +678,7 @@ export const api = {
     call<void>(on ? 'PUT' : 'DELETE', `/blocks/${person}`),
 
   pushKey: () => call<{ key: string }>('GET', '/push'),
-  /** `app` is for our own app, which can also be told to stop ringing. */
+  /** `app` is for our own app for Android, which can also be told to stop ringing. */
   subscribe: (subscription: PushSubscriptionJSON, voice: boolean, app = false) =>
     call<void>('PUT', '/push', { ...subscription, voice, app }),
   unsubscribe: () => call<void>('DELETE', '/push'),
