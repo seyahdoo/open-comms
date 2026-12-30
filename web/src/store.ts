@@ -90,6 +90,7 @@ export function allows(guild: Guild, member: string | undefined, what: Permissio
  */
 export function may(channel: Channel, what: Permission): boolean {
   if (channel.guild_id === null) return what !== 'delete_messages';
+  if (channel.archived && ['write', 'voice', 'pin', 'mention_everyone'].includes(what)) return false;
   const home = guilds.value.find((g) => g.id === channel.guild_id);
   if (!home) return false;
   const own = me.value?.id ?? '';
@@ -107,6 +108,16 @@ export const pings = signal<ReadonlyMap<string, number>>(new Map());
 /** What to be notified of, by channel, where that is not everything. */
 const levels = signal<ReadonlyMap<string, Level>>(new Map());
 
+/** Up to where we have read each channel, as the id of a message. */
+const lastRead = new Map<string, string>();
+/**
+ * The newest message that we had read when the open channel had news, to show where those
+ * start. Null when there were none.
+ */
+export const readUntil = signal<string | null>(null);
+/** The open channel, after it was marked as unread. It stays so until it is opened again. */
+let keptUnread: string | null = null;
+
 export const levelOf = (channel: string): Level => levels.value.get(channel) ?? 'all';
 
 export async function setLevel(channel: string, level: Level) {
@@ -118,7 +129,10 @@ export function isForUs(message: Message): boolean {
   const own = me.value?.id;
   return (
     message.author_id !== own &&
-    (message.everyone || message.reply_to === own || message.mentions.some((m) => m.id === own))
+    (message.everyone ||
+      message.reply_to === own ||
+      message.in_groups.includes(own ?? '') ||
+      message.mentions.some((m) => m.id === own))
   );
 }
 
@@ -132,6 +146,9 @@ function noteNews(message: Message) {
   const { channel_id: id } = message;
   if (levelOf(id) === 'none') return;
   batch(() => {
+    if (id === selectedId.value && document.hidden && !unread.value.has(id)) {
+      readUntil.value = lastRead.get(id) ?? null;
+    }
     unread.value = new Set(unread.value).add(id);
     // A channel that we do not know yet is a conversation that someone just started.
     if (channels.value.find((c) => c.id === id)?.guild_id && !isForUs(message)) return;
@@ -140,6 +157,8 @@ function noteNews(message: Message) {
 }
 
 function noteRead(id: string) {
+  lastRead.set(id, latest.value.get(id) ?? '');
+  if (keptUnread === id) keptUnread = null;
   if (!unread.value.has(id)) return;
   batch(() => {
     unread.value = without(unread.value, id);
@@ -192,12 +211,41 @@ export async function attempt(action: () => Promise<unknown>): Promise<boolean> 
 
 /** Notifications open the app at an address that ends in `#channel=ID`. */
 const CHANNEL = '#channel=';
+/** Links to messages end in `#message=ID`. */
+export const MESSAGE = '#message=';
+/** The message that the link led to with which the app was opened. */
+let linked: string | null = null;
+
+/** The id of the message that an address leads to, if it does. */
+export function linkedMessage(address: string): string | null {
+  const start = `${location.origin}/${MESSAGE}`;
+  return address.startsWith(start) ? address.slice(start.length) : null;
+}
+
+/** Shows a message, wherever it is. */
+export async function followLink(id: string): Promise<boolean> {
+  return attempt(async () => show(await api.message(id)));
+}
+
+function takeLink() {
+  linked = linkedMessage(location.href);
+  if (linked) history.replaceState(null, '', location.pathname);
+}
+
+// Opening a link in a tab that already shows the app does not reload it.
+addEventListener('hashchange', () => {
+  takeLink();
+  if (!linked || !loaded.value) return;
+  void followLink(linked);
+  linked = null;
+});
 
 export async function start() {
   if (location.hash.startsWith(CHANNEL)) {
     localStorage.setItem('channel', location.hash.slice(CHANNEL.length));
     history.replaceState(null, '', location.pathname);
   }
+  takeLink();
   device.prepare((id) => {
     if (id !== selectedId.value && channels.value.some((c) => c.id === id)) void select(id);
   });
@@ -250,6 +298,7 @@ function signedOut() {
     inDirect.value = false;
     menuOpen.value = false;
     unread.value = new Set();
+    readUntil.value = null;
     pings.value = new Map();
     levels.value = new Map();
     messages.value = [];
@@ -282,6 +331,8 @@ export async function select(id: string, keepMenu = false, at?: string) {
     selectedId.value = id;
     if (selected.value) inDirect.value = selected.value.guild_id === null;
     if (!at) target.value = null;
+    readUntil.value = unread.value.has(id) ? (lastRead.get(id) ?? null) : null;
+    keptUnread = null;
     clearMessages();
   });
   localStorage.setItem('channel', id);
@@ -348,9 +399,15 @@ const justRead = new Map<string, string>();
 /** The open channel is on screen, so there is nothing unread in it. */
 function markRead() {
   const id = selectedId.value;
-  if (!id || document.hidden || !unread.value.has(id)) return;
+  if (!id || document.hidden || !unread.value.has(id) || keptUnread === id) return;
   noteRead(id);
   void tellRead(id);
+}
+
+/** Makes a message and everything after it unread. */
+export async function markUnread(message: Message) {
+  justRead.delete(message.channel_id);
+  await attempt(() => api.markUnread(message.id));
 }
 
 /** Tells the server, once for messages that arrive in quick succession. */
@@ -360,15 +417,18 @@ async function tellRead(id: string) {
   justRead.set(id, latest.value.get(id)!);
   if (waiting) return;
   await new Promise((done) => setTimeout(done, 300));
-  const seen = justRead.get(id)!;
+  const seen = justRead.get(id);
   justRead.delete(id);
+  if (!seen) return; // Marked as unread in the meantime.
   // If this fails it shows up as unread next time, which is only a nuisance.
   if (channels.value.some((c) => c.id === id)) await api.markRead(id, seen).catch(() => {});
 }
 
 async function selectOneOf(list: Channel[], preferred: string | null) {
   const channel =
-    list.find((c) => c.id === preferred) ?? list.find((c) => c.kind === 'text') ?? list[0];
+    list.find((c) => c.id === preferred) ??
+    list.find((c) => c.kind === 'text' && !c.archived) ??
+    list[0];
   if (channel) await select(channel.id, true);
 }
 
@@ -404,6 +464,7 @@ async function addNewChannels() {
 }
 
 function noteState(list: OwnChannel[]) {
+  for (const c of list) lastRead.set(c.id, c.read);
   unread.value = new Set([...unread.value, ...list.filter((c) => c.unread).map((c) => c.id)]);
   pings.value = new Map([...pings.value, ...list.map((c) => [c.id, c.pings] as const)]);
   levels.value = new Map([...levels.value, ...list.map((c) => [c.id, c.level] as const)]);
@@ -708,6 +769,19 @@ function onServerMessage(msg: ServerMsg) {
     case 'channel_read':
       if ((latest.value.get(msg.channel_id) ?? '') <= msg.message_id) noteRead(msg.channel_id);
       break;
+    case 'channel_unread':
+      justRead.delete(msg.channel_id);
+      lastRead.set(msg.channel_id, msg.message_id);
+      if (msg.channel_id === selectedId.value) {
+        keptUnread = msg.channel_id;
+        readUntil.value = msg.message_id;
+      }
+      if (levelOf(msg.channel_id) === 'none') break;
+      batch(() => {
+        unread.value = new Set(unread.value).add(msg.channel_id);
+        pings.value = new Map(pings.value).set(msg.channel_id, msg.pings);
+      });
+      break;
     case 'channel_level':
       levels.value = new Map(levels.value).set(msg.channel_id, msg.level);
       if (msg.level === 'none') noteRead(msg.channel_id);
@@ -732,6 +806,10 @@ function onServerMessage(msg: ServerMsg) {
       if (message.author_id !== me.value?.id) {
         noteNews(message);
         markRead();
+      } else {
+        // Whoever answers has read what was there.
+        noteRead(message.channel_id);
+        if (message.channel_id === selectedId.value) readUntil.value = null;
       }
       break;
     }
@@ -781,7 +859,11 @@ function leaveForbiddenCall() {
   const channel = channels.value.find((c) => c.id === voice.channelId.value);
   if (!channel || may(channel, 'voice')) return;
   voice.leave();
-  notify(`You are no longer allowed to join calls in ${channel.name}`);
+  notify(
+    channel.archived
+      ? `The call ended because ${channel.name} was archived`
+      : `You are no longer allowed to join calls in ${channel.name}`,
+  );
 }
 
 /** Loads the current state, both at the start and after a lost connection. */
@@ -808,6 +890,9 @@ async function resync() {
     if (!hasNewer.value) await loadMessages();
     await Promise.all([...threads.value.keys()].map(openThread));
   } else if (!inDirect.value) {
+    const message = linked;
+    linked = null;
+    if (message && (await followLink(message))) return;
     await selectOneOf(channels.value, localStorage.getItem('channel'));
   }
 }
