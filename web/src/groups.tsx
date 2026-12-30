@@ -1,7 +1,8 @@
 // What people may do in a guild: everyone, and those in its groups.
 
 import { useSignal } from '@preact/signals';
-import { api, type Channel, type Group, type Guild, type Permission, type Rule, type User } from './api';
+import { api, type Channel, type Group, GROUP_COLORS, type GroupColor, type Guild, type Permission, type Rule, type User } from './api';
+import { Icon } from './icons';
 import { Avatar } from './profile';
 import * as store from './store';
 
@@ -70,6 +71,7 @@ export function Groups({ guild, members, run }: Props) {
           <li key={group.id}>
             <GroupButton
               name={group.name}
+              color={group.color}
               count={group.member_ids.length}
               open={open.value === group.id}
               onClick={() => toggle(group.id)}
@@ -98,11 +100,11 @@ export function Groups({ guild, members, run }: Props) {
 /** Stands for the id of a group. */
 const EVERYONE = 'everyone';
 
-function GroupButton(props: { name: string; count?: number; open: boolean; onClick: () => void }) {
-  const { name, count, open, onClick } = props;
+function GroupButton(props: { name: string; color?: string; count?: number; open: boolean; onClick: () => void }) {
+  const { name, color = '', count, open, onClick } = props;
   return (
     <button class="group-button" aria-label={`Group: ${name}`} aria-expanded={open} onClick={onClick}>
-      <span class="name">{name}</span>
+      <span class={`name ${store.tint(color)}`}>{name}</span>
       {count !== undefined && (
         <small>
           {count} {count === 1 ? 'member' : 'members'}
@@ -139,6 +141,11 @@ function GroupDetails({ guild, group, members, run }: Props & { group: Group }) 
         />
         <button class="primary">Save name</button>
       </form>
+      <h3>Colour of its members’ names</h3>
+      <ColorChoice
+        chosen={group.color}
+        onChange={(color) => run(() => api.updateGroup(guild.id, group.id, { color }))}
+      />
       <h3>May also</h3>
       <PermissionChoices
         chosen={group.permissions}
@@ -173,6 +180,28 @@ function GroupDetails({ guild, group, members, run }: Props & { group: Group }) 
       <button class="link error" onClick={remove}>
         Delete group
       </button>
+    </div>
+  );
+}
+
+function ColorChoice(props: { chosen: GroupColor | ''; onChange: (color: GroupColor | '') => void }) {
+  return (
+    <div class="colors" role="group" aria-label="Colour">
+      {(['', ...GROUP_COLORS] as const).map((color) => {
+        const name = color ? color[0]!.toUpperCase() + color.slice(1) : 'None';
+        return (
+          <button
+            key={color}
+            class={store.tint(color)}
+            aria-label={name}
+            title={name}
+            aria-pressed={color === props.chosen}
+            onClick={() => props.onChange(color)}
+          >
+            {color === props.chosen && <Icon name="check" />}
+          </button>
+        );
+      })}
     </div>
   );
 }
@@ -362,5 +391,12 @@ function RuleChoice({ label, guild, permission, rule: current, onChange }: RuleP
 export function GroupNames({ guild, member }: { guild: Guild; member: string }) {
   const own = guild.groups.filter((g) => g.member_ids.includes(member));
   if (!own.length) return null;
-  return <small class="group-names">{own.map((g) => g.name).join(', ')}</small>;
+  return <small class="group-names">
+      {own.map((g, i) => (
+        <span key={g.id}>
+          {i > 0 && ', '}
+          <span class={store.tint(g.color)}>{g.name}</span>
+        </span>
+      ))}
+    </small>;
 }

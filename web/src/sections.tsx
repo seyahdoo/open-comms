@@ -99,7 +99,7 @@ function Entries({ channels }: { channels: Channel[] }) {
         <li key={c.id}>
           <button
             class={`channel ${store.stateOf(c)}`}
-            aria-current={c.id === store.selectedId.value ? 'page' : undefined}
+            aria-current={c.id === store.shownId.value ? 'page' : undefined}
             onClick={() => store.select(c.id)}
           >
             <ChannelIcon channel={c} />
@@ -121,7 +121,7 @@ function Occupants({ channel, people }: { channel: string; people: Participant[]
       {people.map((p) => (
         <li key={p.session}>
           <Avatar name={p.name} speaking={store.speaking.value.has(p.session)} />
-          <span class="name" title={p.name}>
+          <span class={`name ${store.tint(store.colorAt(channel, p.user_id))}`} title={p.name}>
             {store.calledAt(channel, p.user_id, p.name)}
           </span>
           {p.camera && <Icon name="camera" />}

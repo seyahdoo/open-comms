@@ -63,13 +63,13 @@ export function VoiceChannel({ channel, inside }: { channel: Channel; inside?: b
                     title="Volume and more"
                     onClick={() => (chosen.value = p.session)}
                   >
-                    <span class="name" title={p.name}>
+                    <span class={`name ${store.tint(store.colorAt(channel.id, p.user_id))}`} title={p.name}>
                       {called(p)}
                     </span>
                     <Icon name="more" />
                   </button>
                 ) : (
-                  <span class="name" title={p.name}>
+                  <span class={`name ${store.tint(store.colorAt(channel.id, p.user_id))}`} title={p.name}>
                       {called(p)}
                     </span>
                 )}

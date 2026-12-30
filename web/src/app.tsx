@@ -10,8 +10,11 @@ import { ForumChannel } from './forum';
 import { ForwardDialog } from './forward';
 import { GuildHeader, GuildRail, Invite, NoGuild } from './guilds';
 import { Icon } from './icons';
+import { Inbox } from './inbox';
+import { JumpButton, JumpDialog } from './jump';
 import { TimeDialog } from './later';
 import { NotificationChoice } from './mention';
+import { PersonDialog } from './person';
 import { SearchButton } from './search';
 import { ResetPassword, resetCode, SignIn } from './sign-in';
 import { connected } from './socket';
@@ -45,12 +48,15 @@ export function App() {
 
 function Main() {
   const { menuOpen } = store;
-  const channel = store.selected.value;
+  const inbox = store.inboxOpen.value;
+  const channel = inbox ? undefined : store.selected.value;
 
   return (
     <div class={`layout ${menuOpen.value ? 'menu-open' : ''}`}>
       <Sidebar />
       <IncomingCalls />
+      <JumpDialog />
+      <PersonDialog />
       <div class="scrim" onClick={() => (menuOpen.value = false)} />
       <main class="content">
         <header>
@@ -63,7 +69,8 @@ function Main() {
             <Icon name="menu" />
           </button>
           {channel && <ChannelIcon channel={channel} />}
-          <h1>{channel && store.titleOf(channel)}</h1>
+          {inbox && <Icon name="inbox" />}
+          <h1>{inbox ? 'Inbox' : channel && store.titleOf(channel)}</h1>
           {channel?.kind === 'direct' && <StatusSigns name={store.titleOf(channel)} text />}
           {!connected.value && <span class="offline">Reconnecting…</span>}
           {store.loaded.value && <SearchButton />}
@@ -78,8 +85,9 @@ function Main() {
           )}
         </header>
         {channel && <Topic key={channel.id} channel={channel} />}
-        {store.loaded.value && !channel && store.inDirect.value && <NoConversation />}
-        {store.loaded.value && !channel && !store.guilds.value.length && !store.inDirect.value && (
+        {inbox && <Inbox />}
+        {store.loaded.value && !inbox && !channel && store.inDirect.value && <NoConversation />}
+        {store.loaded.value && !inbox && !channel && !store.guilds.value.length && !store.inDirect.value && (
           <NoGuild />
         )}
         {channel?.kind === 'voice' && <VoiceChannel key={channel.id} channel={channel} />}
@@ -112,6 +120,7 @@ function Sidebar() {
           <DeviceButtons />
         </div>
         <div class="channels">
+          {store.loaded.value && <JumpButton />}
           {direct && <Conversations />}
           {guild && <GuildChannels key={guild.id} guild={guild} />}
         </div>

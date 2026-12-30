@@ -437,6 +437,7 @@ mod tests {
                 name_key: "mods".to_owned(),
                 permissions: [permission].into(),
                 members: vec![person],
+                color: String::new(),
             });
         }
         let below = |user| {

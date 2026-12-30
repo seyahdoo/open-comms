@@ -2,7 +2,7 @@
 
 import { useSignal } from '@preact/signals';
 import { useRef } from 'preact/hooks';
-import { api, type Guild, type GuildEvent } from './api';
+import { api, type Every, type Guild, type GuildEvent, type Repeat } from './api';
 import { Icon } from './icons';
 import { inputValue, when } from './later';
 import * as store from './store';
@@ -16,6 +16,20 @@ const REMINDERS: [number | null, string][] = [
   [24 * 60, 'Remind me 1 day before'],
 ];
 const USUAL_REMINDER = 15;
+
+const EVERY: [Every, string][] = [
+  ['day', 'Every day'],
+  ['weekday', 'From Monday to Friday'],
+  ['week', 'Every week'],
+  ['two_weeks', 'Every 2 weeks'],
+  ['month', 'Every month'],
+];
+
+function describe({ every, until }: Repeat): string {
+  const often = EVERY.find(([e]) => e === every)?.[1] ?? '';
+  if (!until) return often;
+  return `${often} until ${new Date(until).toLocaleDateString([], { dateStyle: 'medium' })}`;
+}
 
 /** On top of the channels. */
 export function EventsButton({ guild }: { guild: Guild }) {
@@ -103,8 +117,15 @@ function EventView({ guild, event, onEdit, onLeave }: ViewProps) {
   const end = event.ends_at === null ? '' : `, ${endOf(start, new Date(event.ends_at))}`;
 
   function cancel() {
-    if (!confirm(`Cancel ${event.title}? Everyone who is coming is told.`)) return;
+    const all = event.repeat ? ' It does not take place again. To leave out only the next time, use “Skip once”.' : '';
+    if (!confirm(`Cancel ${event.title}? Everyone who is coming is told.${all}`)) return;
     void store.attempt(() => api.cancelEvent(event.id));
+  }
+
+  function skip() {
+    const next = when(start).replace(/^on /, '');
+    if (!confirm(`Leave out ${event.title} ${next}? Everyone who is coming is told.`)) return;
+    void store.attempt(() => api.skipEvent(event.id));
   }
 
   return (
@@ -116,6 +137,12 @@ function EventView({ guild, event, onEdit, onLeave }: ViewProps) {
         {end}
       </small>
       <strong>{event.title}</strong>
+      {event.repeat && (
+        <small>
+          <Icon name="repeat" />
+          {describe(event.repeat)}
+        </small>
+      )}
       {channel && (
         <button
           class="link"
@@ -166,6 +193,11 @@ function EventView({ guild, event, onEdit, onLeave }: ViewProps) {
             <button class="link" onClick={onEdit}>
               Change
             </button>
+            {event.repeat && (
+              <button class="link" onClick={skip}>
+                Skip once
+              </button>
+            )}
             <button class="link error" onClick={cancel}>
               Cancel event
             </button>
@@ -193,6 +225,7 @@ function EventForm({ guild, event, onDone }: { guild: Guild; event: GuildEvent |
   const error = useSignal('');
   const busy = useSignal(false);
   const channelId = useSignal(event?.channel_id ?? '');
+  const every = useSignal<Every | ''>(event?.repeat?.every ?? '');
   const calls = store.channels.value.filter(
     (c) => c.guild_id === guild.id && c.kind === 'voice' && (!c.archived || c.id === channelId.value),
   );
@@ -208,6 +241,14 @@ function EventForm({ guild, event, onDone }: { guild: Guild; event: GuildEvent |
       channel_id: channelId.value || null,
       starts_at: new Date(text('start')).getTime(),
       ends_at: text('end') ? new Date(text('end')).getTime() : null,
+      repeat: every.value
+        ? {
+            every: every.value,
+            // The whole of the last day counts.
+            until: text('until') ? new Date(`${text('until')}T23:59:59`).getTime() : null,
+            zone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+          }
+        : null,
     };
     busy.value = true;
     error.value = '';
@@ -244,6 +285,28 @@ function EventForm({ guild, event, onDone }: { guild: Guild; event: GuildEvent |
           defaultValue={event?.ends_at ? inputValue(new Date(event.ends_at)) : ''}
         />
       </label>
+      <label>
+        Repeat
+        <select value={every.value} onChange={(e) => (every.value = e.currentTarget.value as Every | '')}>
+          <option value="">Never</option>
+          {EVERY.map(([value, label]) => (
+            <option key={value} value={value}>
+              {label}
+            </option>
+          ))}
+        </select>
+        {every.value && <small>Whoever says that they are coming is coming every time.</small>}
+      </label>
+      {every.value && (
+        <label>
+          Last day <small>Can be left empty</small>
+          <input
+            name="until"
+            type="date"
+            defaultValue={event?.repeat?.until ? inputValue(new Date(event.repeat.until)).slice(0, 10) : ''}
+          />
+        </label>
+      )}
       <label>
         Where
         <select value={channelId.value} onChange={(e) => (channelId.value = e.currentTarget.value)}>

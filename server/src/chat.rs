@@ -7,6 +7,9 @@
 //! Everything belongs to its channel. For people who are not in its guild, or not in the
 //! conversation, it does not exist. Conversations are channels without a guild, see direct.rs.
 
+pub mod forum;
+pub mod inbox;
+
 use std::collections::{HashMap, HashSet};
 
 use axum::{
@@ -26,7 +29,9 @@ use tokio::sync::Mutex;
 use crate::{
     App,
     auth::User,
-    block, calendar, direct,
+    block, calendar,
+    chat::forum::{NewTag, Tag, TagJson},
+    direct,
     emoji::{self, Emoji, EmojiJson},
     error::{Error, Result, is_duplicate},
     events::{ServerMsg, To},
@@ -102,6 +107,9 @@ pub struct ChannelDoc {
     /// Slow mode: how long everyone but moderators has to wait between two messages. 0 is off.
     #[serde(default)]
     pub slow_seconds: i64,
+    /// What posts can be tagged with, in forums.
+    #[serde(default)]
+    pub tags: Vec<Tag>,
     /// The newest message, including replies.
     #[serde(default)]
     pub last_message: Option<ObjectId>,
@@ -223,6 +231,9 @@ pub struct MessageDoc {
     /// The newest message in a post of a forum, which may be the post itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     active: Option<ObjectId>,
+    /// The tags of a post in a forum, as ids. May have some that are gone.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    tags: Vec<ObjectId>,
     created_at: DateTime,
     #[serde(default)]
     edited: bool,
@@ -321,6 +332,7 @@ pub struct Channel {
     section_id: Option<String>,
     archived: bool,
     slow_seconds: i64,
+    tags: Vec<TagJson>,
 }
 
 /// See `Rule`.
@@ -367,6 +379,7 @@ pub struct Message {
     body: String,
     title: Option<String>,
     active: Option<String>,
+    tags: Vec<String>,
     created_at: i64,
     edited: bool,
     deleted: bool,
@@ -428,6 +441,7 @@ impl Channel {
             section_id: doc.section_id.map(|id| id.to_hex()),
             archived: doc.archived,
             slow_seconds: doc.slow_seconds,
+            tags: doc.tags.iter().map(TagJson::from).collect(),
         }
     }
 }
@@ -444,6 +458,7 @@ impl From<MessageDoc> for Message {
             body: m.body,
             title: m.title,
             active: m.active.map(|id| id.to_hex()),
+            tags: m.tags.iter().map(|id| id.to_hex()).collect(),
             created_at: m.created_at.timestamp_millis(),
             edited: m.edited,
             deleted: m.deleted,
@@ -698,6 +713,7 @@ fn new_channel(guild_id: ObjectId, name: &str, kind: ChannelKind) -> ChannelDoc 
         section_id: None,
         archived: false,
         slow_seconds: 0,
+        tags: Vec::new(),
         last_message: None,
         created_at: DateTime::now(),
     }
@@ -839,45 +855,86 @@ pub async fn visible(db: &Database, user: ObjectId) -> mongodb::error::Result<Ve
         .await
 }
 
-pub async fn list_channels(State(app): State<App>, user: User) -> Result<Json<Vec<OwnChannel>>> {
-    let mut all = visible(&app.db, user.id).await?;
-    // Someone who only thought about writing has not said anything yet.
-    all.retain(|c| {
-        c.kind != ChannelKind::Direct || c.last_message.is_some() || c.opened_by.contains(&user.id)
-    });
-    let marks: Vec<MarkDoc> = marks(&app.db)
-        .find(doc! { "user_id": user.id })
-        .await?
-        .try_collect()
-        .await?;
-    let marks: HashMap<ObjectId, MarkDoc> = marks.into_iter().map(|m| (m.channel_id, m)).collect();
-    let level = |c: &ChannelDoc| marks.get(&c._id).map(|m| m.level).unwrap_or_default();
-    // What was written before someone had an account is not news to them. Ids start with
-    // the time, so the id of the account can stand in for a message.
-    let seen = |c: &ChannelDoc| marks.get(&c._id).and_then(|m| m.read).unwrap_or(user.id);
-    let unread =
-        |c: &ChannelDoc| level(c) != Level::None && c.last_message.is_some_and(|m| m > seen(c));
-    let mut news: Vec<&ChannelDoc> = all.iter().filter(|c| unread(c)).collect();
-    let blocked = block::blocked_by(&app.db, user.id).await?;
-    if !blocked.is_empty() {
-        // What blocked people write is not news.
-        let since = news.iter().map(|c| (c._id, seen(c)));
-        let by_others = with_news(&app.db, &blocked, since).await?;
-        news.retain(|c| by_others.contains(&c._id));
+/// Everything that someone can see, and what is new to them in it.
+struct Overview {
+    user: ObjectId,
+    channels: Vec<ChannelDoc>,
+    marks: HashMap<ObjectId, MarkDoc>,
+    /// Whom they have blocked. What those people write is not news.
+    blocked: Vec<ObjectId>,
+    /// The channels with something new.
+    unread: HashSet<ObjectId>,
+    /// How many new messages are meant for them, by channel.
+    pings: HashMap<ObjectId, usize>,
+}
+
+impl Overview {
+    async fn load(db: &Database, user: ObjectId) -> mongodb::error::Result<Self> {
+        let mut channels = visible(db, user).await?;
+        // Someone who only thought about writing has not said anything yet.
+        channels.retain(|c| {
+            c.kind != ChannelKind::Direct || c.last_message.is_some() || c.opened_by.contains(&user)
+        });
+        let marks: Vec<MarkDoc> = marks(db)
+            .find(doc! { "user_id": user })
+            .await?
+            .try_collect()
+            .await?;
+        let mut all = Self {
+            user,
+            channels,
+            marks: marks.into_iter().map(|m| (m.channel_id, m)).collect(),
+            blocked: block::blocked_by(db, user).await?,
+            unread: HashSet::new(),
+            pings: HashMap::new(),
+        };
+        let unread = |c: &&ChannelDoc| {
+            all.level(c._id) != Level::None && c.last_message.is_some_and(|m| m > all.seen(c._id))
+        };
+        let mut news: Vec<&ChannelDoc> = all.channels.iter().filter(unread).collect();
+        if !all.blocked.is_empty() {
+            let since = news.iter().map(|c| (c._id, all.seen(c._id)));
+            let by_others = with_news(db, &all.blocked, since).await?;
+            news.retain(|c| by_others.contains(&c._id));
+        }
+        let since = news.iter().map(|c| (*c, all.seen(c._id)));
+        let pings = count_pings(db, user, &all.blocked, since).await?;
+        all.unread = news.iter().map(|c| c._id).collect();
+        all.pings = pings;
+        Ok(all)
     }
-    let since = news.iter().map(|c| (*c, seen(c)));
-    let pings = count_pings(&app.db, user.id, &blocked, since).await?;
-    let news: HashSet<ObjectId> = news.iter().map(|c| c._id).collect();
-    let people: HashSet<ObjectId> = all.iter().flat_map(|c| c.members.clone()).collect();
+
+    fn level(&self, channel: ObjectId) -> Level {
+        let mark = self.marks.get(&channel);
+        mark.map(|m| m.level).unwrap_or_default()
+    }
+
+    /// The newest message that they have read. What was written before someone had an account is
+    /// not news to them. Ids start with the time, so the id of the account can stand in for a
+    /// message.
+    fn seen(&self, channel: ObjectId) -> ObjectId {
+        let mark = self.marks.get(&channel);
+        mark.and_then(|m| m.read).unwrap_or(self.user)
+    }
+}
+
+pub async fn list_channels(State(app): State<App>, user: User) -> Result<Json<Vec<OwnChannel>>> {
+    let all = Overview::load(&app.db, user.id).await?;
+    let people: HashSet<ObjectId> = all
+        .channels
+        .iter()
+        .flat_map(|c| c.members.clone())
+        .collect();
     let names = guild::names(&app.db, people).await?;
-    let own = all.iter().map(|c| OwnChannel {
+    let own = all.channels.iter().map(|c| OwnChannel {
         channel: Channel::new(c, &names),
-        unread: news.contains(&c._id),
-        pings: pings.get(&c._id).copied().unwrap_or_default(),
-        level: level(c),
+        unread: all.unread.contains(&c._id),
+        pings: all.pings.get(&c._id).copied().unwrap_or_default(),
+        level: all.level(c._id),
         last_message: c.last_message.map(|id| id.to_hex()),
-        read: seen(c).to_hex(),
-        slow_left: marks
+        read: all.seen(c._id).to_hex(),
+        slow_left: all
+            .marks
             .get(&c._id)
             .and_then(|m| m.wrote_at)
             .map_or(0, |at| slow_left(at, c.slow_seconds)),
@@ -908,6 +965,16 @@ async fn with_news(
     Ok(found.iter().filter_map(Bson::as_object_id).collect())
 }
 
+/// What messages that are meant for someone have, of which one is enough.
+fn meant_for(user: ObjectId) -> Vec<Document> {
+    vec![
+        doc! { "mentions.id": user },
+        doc! { "in_groups": user },
+        doc! { "everyone": true },
+        doc! { "reply_to": user },
+    ]
+}
+
 /// Counts what is meant for this user, by channel, in messages newer than the given ones and not
 /// by people they blocked.
 async fn count_pings(
@@ -920,13 +987,7 @@ async fn count_pings(
         .map(|(channel, seen)| {
             let mut new = doc! { "channel_id": channel._id, "_id": { "$gt": seen } };
             if channel.guild_id.is_some() {
-                let own = [
-                    doc! { "mentions.id": user },
-                    doc! { "in_groups": user },
-                    doc! { "everyone": true },
-                    doc! { "reply_to": user },
-                ];
-                new.insert("$or", own.to_vec());
+                new.insert("$or", meant_for(user));
             }
             new
         })
@@ -1196,6 +1257,8 @@ pub struct ChannelSettings {
     section_id: Option<String>,
     /// 0 turns slow mode off.
     slow_seconds: Option<i64>,
+    /// All tags of a forum. Those that are left out are deleted.
+    tags: Option<Vec<NewTag>>,
 }
 
 pub async fn update_channel(
@@ -1240,6 +1303,12 @@ pub async fn update_channel(
         }
         change.insert("slow_seconds", seconds);
     }
+    if let Some(tags) = input.tags {
+        if channel.kind != ChannelKind::Forum {
+            return Err(Error::Invalid("Only forums have tags"));
+        }
+        change.insert("tags", to_bson(&forum::valid_tags(tags, &channel.tags)?)?);
+    }
     if change.is_empty() {
         return Err(Error::Invalid("There is nothing to change"));
     }
@@ -1250,6 +1319,7 @@ pub async fn update_channel(
         .map_err(name_taken)?;
     if let Some(after) = changed {
         show_changed(&app, &after).await?;
+        forum::forget_tags(&app.db, &channel, &after).await?;
         for what in changes(&channel, &after) {
             log::note_channel(&app, &after, &user, what).await;
         }
@@ -1269,6 +1339,9 @@ fn changes(before: &ChannelDoc, after: &ChannelDoc) -> Vec<String> {
     }
     if before.section_id != after.section_id {
         all.push(format!("moved {name} to another section"));
+    }
+    if before.tags != after.tags {
+        all.push(format!("changed the tags of {name}"));
     }
     if before.slow_seconds != after.slow_seconds {
         all.push(match after.slow_seconds {
@@ -1673,46 +1746,6 @@ pub async fn list_messages(
     }))
 }
 
-#[derive(Deserialize)]
-pub struct Older {
-    /// Only posts whose newest message is older than this one.
-    before: Option<String>,
-}
-
-/// The posts of a forum, those with the newest messages first.
-pub async fn list_posts(
-    State(app): State<App>,
-    user: User,
-    Path(channel): Path<String>,
-    Query(page): Query<Older>,
-) -> Result<Json<Page>> {
-    let channel = open_channel(&app, &user, parse_id(&channel)?).await?;
-    let before = page.before.as_deref().map(parse_id).transpose()?;
-    let mut active = doc! { "$ne": null };
-    if let Some(before) = before {
-        active.insert("$lt", before);
-    }
-    let mut found: Vec<MessageDoc> = messages(&app.db)
-        .find(doc! {
-            "channel_id": channel._id,
-            "root_id": null,
-            "active": active,
-            "$nor": [{ "deleted": true, "reply_count": 0 }],
-        })
-        .sort(doc! { "active": -1 })
-        .limit(PAGE as i64 + 1)
-        .await?
-        .try_collect()
-        .await?;
-    let has_more = found.len() > PAGE;
-    found.truncate(PAGE);
-    Ok(Json(Page {
-        messages: found.into_iter().map(Message::from).collect(),
-        has_more,
-        has_newer: false,
-    }))
-}
-
 /// Top-level messages on one side of `from`, those next to it first, and whether there are
 /// more than `limit`.
 async fn page_of(
@@ -1834,6 +1867,9 @@ pub struct NewMessage {
     parent_id: Option<String>,
     /// For a post in a forum.
     title: Option<String>,
+    /// The ids of its tags, for a post in a forum.
+    #[serde(default)]
+    tags: Vec<String>,
     /// Ids of files that were uploaded before.
     #[serde(default)]
     files: Vec<String>,
@@ -1856,6 +1892,7 @@ impl NewMessage {
             body,
             parent_id: None,
             title: None,
+            tags: Vec::new(),
             files: Vec::new(),
             spoilers: Vec::new(),
             poll: None,
@@ -2004,6 +2041,10 @@ async fn write(
         None => return Err(Error::Invalid("Give the post a title")),
         title => title,
     };
+    let tags = match title {
+        Some(_) => forum::tags_in(&channel, &input.tags)?,
+        None => Vec::new(),
+    };
     let has_more = title.is_some()
         || !input.files.is_empty()
         || input.forward.is_some()
@@ -2026,6 +2067,7 @@ async fn write(
         body: body.to_owned(),
         active: title.is_some().then_some(id),
         title,
+        tags,
         created_at: DateTime::now(),
         edited: false,
         deleted: false,
@@ -2444,7 +2486,7 @@ pub async fn delete_message(
         "$set": { "body": "", "reactions": {}, "deleted": true },
         "$unset": {
             "pinned_at": "", "previews": "", "files": "", "mentions": "", "everyone": "",
-            "forwarded": "", "title": "", "poll": "", "sticker": "", "gif": "", "emoji": "", "groups": "", "in_groups": "",
+            "forwarded": "", "title": "", "tags": "", "poll": "", "sticker": "", "gif": "", "emoji": "", "groups": "", "in_groups": "",
         },
     };
     let id = parse_id(&id)?;

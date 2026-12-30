@@ -33,6 +33,7 @@ use crate::{
 
 /// The app makes pictures small before it sends them.
 const MAX_PICTURE: usize = 60 * 1024;
+const MAX_BIO: usize = 300;
 /// Someone who has not had the app on screen for this long is away.
 const AWAY_AFTER: Duration = Duration::from_secs(5 * 60);
 /// Long enough to load the app again, or to change from one network to another.
@@ -54,6 +55,8 @@ pub struct Person {
     picture: Option<String>,
     presence: Presence,
     status: Option<ShownStatus>,
+    /// What they say about themselves. May be empty.
+    bio: String,
     /// Whether they get no notifications at the moment.
     quiet: bool,
 }
@@ -75,6 +78,8 @@ struct ProfileDoc {
     picture: Option<ObjectId>,
     #[serde(default)]
     status: Option<Status>,
+    #[serde(default)]
+    bio: String,
     #[serde(default)]
     quiet: Option<Quiet>,
 }
@@ -112,7 +117,7 @@ pub async fn known(db: &Database, user: ObjectId) -> mongodb::error::Result<Hash
 async fn load(app: &App, ids: HashSet<ObjectId>) -> mongodb::error::Result<Vec<Person>> {
     let found: Vec<ProfileDoc> = profiles(&app.db)
         .find(doc! { "_id": { "$in": Vec::from_iter(ids) } })
-        .projection(doc! { "name": 1, "picture": 1, "status": 1, "quiet": 1 })
+        .projection(doc! { "name": 1, "picture": 1, "status": 1, "bio": 1, "quiet": 1 })
         .await?
         .try_collect()
         .await?;
@@ -126,6 +131,7 @@ async fn load(app: &App, ids: HashSet<ObjectId>) -> mongodb::error::Result<Vec<P
             text: s.text().to_owned(),
             until: s.until(),
         }),
+        bio: p.bio,
         quiet: p.quiet.is_some_and(|quiet| quiet.is_now()),
     };
     Ok(found.into_iter().map(person).collect())
@@ -145,6 +151,30 @@ pub async fn show(app: &App, user: ObjectId) -> mongodb::error::Result<()> {
     app.bus
         .send(To::People(to.into()), &ServerMsg::PersonChanged { person });
     Ok(())
+}
+
+#[derive(Deserialize)]
+pub struct Bio {
+    /// Empty for none.
+    text: String,
+}
+
+pub async fn set_bio(
+    State(app): State<App>,
+    user: User,
+    Json(input): Json<Bio>,
+) -> Result<StatusCode> {
+    let text = input.text.trim();
+    if text.chars().count() > MAX_BIO || text.chars().any(|c| c.is_control() && c != '\n') {
+        return Err(Error::Invalid(
+            "What you say about yourself can have up to 300 characters",
+        ));
+    }
+    profiles(&app.db)
+        .update_one(doc! { "_id": user.id }, doc! { "$set": { "bio": text } })
+        .await?;
+    show(&app, user.id).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 pub async fn set_picture(State(app): State<App>, user: User, data: Bytes) -> Result<StatusCode> {

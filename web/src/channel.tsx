@@ -11,6 +11,7 @@ import { duration, SLOW } from './moderation';
 import { Avatar } from './profile';
 import { StatusSigns } from './status';
 import * as store from './store';
+import { TagSettings } from './tags';
 
 export function ChannelIcon({ channel }: { channel: Channel }) {
   if ((channel.kind === 'text' || channel.kind === 'forum') && channel.private) return <Icon name="lock" />;
@@ -185,6 +186,9 @@ export function ChannelSettings({ channel }: { channel: Channel }) {
               )}
               <button class="primary">Save</button>
             </form>
+          )}
+          {manages && channel.kind === 'forum' && (
+            <TagSettings channel={channel} run={(action) => run(action, false)} />
           )}
           <ChannelRules channel={channel} run={(action) => run(action, false)} />
           {closed && (

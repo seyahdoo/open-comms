@@ -50,7 +50,7 @@ pub async fn delete(
             "recovery_codes": [],
         },
         "$unset": {
-            "second_factor": "", "new_second_factor": "", "picture": "", "status": "",
+            "second_factor": "", "new_second_factor": "", "picture": "", "status": "", "bio": "",
             "quiet": "", "blocked": "",
         },
     };

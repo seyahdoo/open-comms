@@ -1,4 +1,10 @@
 :root {
+  font: 15px/1.45 system-ui, sans-serif;
+}
+
+/* Also on elements inside the page, for the samples in the choice of themes. */
+:root,
+[data-theme] {
   color-scheme: light dark;
   --bg: light-dark(#ffffff, #16191d);
   --side: light-dark(#f1f3f2, #0f1215);
@@ -12,7 +18,137 @@
   --accent-soft: light-dark(#d9f0ec, #17393a);
   --danger: light-dark(#b42318, #ff8a7d);
   --speaking: #22c55e;
-  font: 15px/1.45 system-ui, sans-serif;
+}
+
+[data-theme='light'],
+[data-theme='sand'],
+[data-theme='rose'] {
+  color-scheme: light;
+}
+
+[data-theme='dark'],
+[data-theme='black'],
+[data-theme='ocean'],
+[data-theme='forest'],
+[data-theme='plum'] {
+  color-scheme: dark;
+}
+
+[data-theme='sand'] {
+  --bg: #fbf6ec;
+  --side: #f1e8d8;
+  --raised: #fffdf8;
+  --line: #dfd2bb;
+  --text: #2e261a;
+  --dim: #6d604b;
+  --accent: #96470f;
+  --accent-soft: #f4dfc6;
+}
+
+[data-theme='rose'] {
+  --bg: #fff7f9;
+  --side: #fbeaef;
+  --raised: #ffffff;
+  --line: #efd3dc;
+  --text: #2c1b21;
+  --dim: #745962;
+  --accent: #b0225c;
+  --accent-soft: #fbd9e4;
+}
+
+/* Pixels that are black use no power on many phones. */
+[data-theme='black'] {
+  --bg: #000000;
+  --side: #000000;
+  --raised: #121416;
+  --line: #2a2e32;
+  --accent-soft: #0f2f2f;
+}
+
+[data-theme='ocean'] {
+  --bg: #0f1726;
+  --side: #0a101c;
+  --raised: #182338;
+  --line: #26344f;
+  --text: #e3e9f4;
+  --dim: #94a3bf;
+  --accent: #6ab1ff;
+  --on-accent: #06192f;
+  --accent-soft: #17335a;
+}
+
+[data-theme='forest'] {
+  --bg: #121a15;
+  --side: #0c120e;
+  --raised: #1b261f;
+  --line: #2a3a30;
+  --text: #e4ebe5;
+  --dim: #98a89c;
+  --accent: #6cc687;
+  --on-accent: #08200f;
+  --accent-soft: #1d3d28;
+}
+
+[data-theme='plum'] {
+  --bg: #1b1522;
+  --side: #130e19;
+  --raised: #271e31;
+  --line: #3a2e48;
+  --text: #ece6f2;
+  --dim: #a99bb8;
+  --accent: #cf9df0;
+  --on-accent: #24092f;
+  --accent-soft: #40285a;
+}
+
+/* Light or dark like the system. */
+[data-theme='contrast'] {
+  --bg: light-dark(#ffffff, #000000);
+  --side: light-dark(#ffffff, #000000);
+  --raised: light-dark(#ffffff, #000000);
+  --line: light-dark(#4a4a4a, #b5b5b5);
+  --text: light-dark(#000000, #ffffff);
+  --dim: light-dark(#333333, #dddddd);
+  --accent: light-dark(#004d47, #5ff0e0);
+  --on-accent: light-dark(#ffffff, #000000);
+  --accent-soft: light-dark(#c9f2ec, #003d39);
+  --danger: light-dark(#8f0f06, #ffb3aa);
+}
+
+/* The colours of groups, which have to be readable in all themes. */
+.tint-red {
+  --tint: light-dark(#b3261e, #ff8f85);
+}
+.tint-orange {
+  --tint: light-dark(#a34100, #ffa561);
+}
+.tint-yellow {
+  --tint: light-dark(#7a5b00, #ecc94b);
+}
+.tint-green {
+  --tint: light-dark(#1f7030, #74d685);
+}
+.tint-teal {
+  --tint: light-dark(#0b6b6b, #4fd1cc);
+}
+.tint-blue {
+  --tint: light-dark(#0b60b8, #7cb8ff);
+}
+.tint-indigo {
+  --tint: light-dark(#4549c4, #a5abff);
+}
+.tint-purple {
+  --tint: light-dark(#8030b5, #d49bfa);
+}
+.tint-pink {
+  --tint: light-dark(#b01f74, #ff92c9);
+}
+.tint-brown {
+  --tint: light-dark(#7c4d2c, #d7ab8a);
+}
+
+[class*='tint-'] {
+  color: var(--tint);
 }
 
 * {
@@ -188,6 +324,277 @@ dialog .presence {
   font-size: 28px;
 }
 
+.bio-choice textarea {
+  resize: vertical;
+}
+
+.bio-choice .link {
+  justify-self: start;
+}
+
+.person-name {
+  max-width: 100%;
+  overflow: hidden;
+  padding: 0;
+  font-weight: inherit;
+  text-align: left;
+  text-overflow: ellipsis;
+}
+
+.person-name:hover {
+  text-decoration: underline;
+}
+
+.person-card {
+  gap: 20px;
+}
+
+.person-card h1 {
+  overflow-wrap: anywhere;
+}
+
+.person-card .picture-choice > div {
+  display: grid;
+  min-width: 0;
+}
+
+.person-card .status {
+  max-width: 100%;
+}
+
+.person-card section {
+  display: grid;
+  gap: 8px;
+}
+
+.person-card > .row {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+
+.bio {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.themes {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  width: 100%;
+}
+
+.themes label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--text);
+  cursor: pointer;
+}
+
+.themes input {
+  position: absolute;
+  width: 1px;
+  opacity: 0;
+}
+
+.themes label:has(:checked) {
+  outline: 3px solid var(--accent);
+}
+
+.themes label:has(:focus-visible) {
+  outline: 3px solid var(--text);
+}
+
+.theme-sample {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  flex: none;
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  background: var(--side);
+}
+
+.theme-sample span {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.colors {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.colors button {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 1px solid var(--dim);
+  border-radius: 50%;
+  background: var(--tint, transparent);
+  color: var(--text);
+}
+
+.colors [class*='tint-'] {
+  border-color: transparent;
+  color: var(--bg);
+}
+
+.colors [aria-pressed='true'] {
+  outline: 2px solid var(--text);
+  outline-offset: 1px;
+}
+
+.tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.tag {
+  max-width: 100%;
+  overflow: hidden;
+  padding: 1px 9px;
+  border: 1px solid var(--line);
+  border-radius: 99px;
+  font-size: 13px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+button.tag {
+  padding: 4px 12px;
+  background: var(--raised);
+}
+
+button.tag:hover:enabled {
+  border-color: var(--accent);
+}
+
+button.tag[aria-pressed='true'] {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  font-weight: 600;
+}
+
+.inbox {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 16px;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 16px 16px calc(16px + env(safe-area-inset-bottom));
+}
+
+.inbox > * {
+  flex: none;
+  width: min(100%, 720px);
+  margin-inline: auto;
+}
+
+.inbox > .empty {
+  margin-block: auto;
+}
+
+.inbox .all-read {
+  width: auto;
+  margin-right: max(0px, (100% - 720px) / 2);
+}
+
+.inbox .found {
+  max-height: none;
+  margin: 0;
+}
+
+.inbox section {
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+
+.inbox-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.inbox-head h2 {
+  flex: 1;
+  min-width: 0;
+  font-size: 15px;
+}
+
+.inbox-head h2 button {
+  max-width: 100%;
+  overflow: hidden;
+  padding: 4px 8px;
+  font-weight: inherit;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.inbox-head h2 button:hover {
+  text-decoration: underline;
+}
+
+.inbox-head .pings {
+  margin: 0;
+}
+
+.jump {
+  gap: 12px;
+}
+
+.jump ul {
+  max-height: 50vh;
+  overflow-y: auto;
+}
+
+.jump li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.jump li:hover {
+  background: var(--hover);
+}
+
+.jump li[aria-selected='true'] {
+  background: var(--accent-soft);
+}
+
+.jump li > .icon {
+  width: 24px;
+  color: var(--dim);
+}
+
+.jump li .avatar {
+  width: 24px;
+  height: 24px;
+  font-size: 12px;
+}
+
+.jump li .name:not(small) {
+  flex: 1 1 auto;
+}
+
 .picture-choice .row {
   display: flex;
   flex-wrap: wrap;
@@ -303,6 +710,8 @@ dialog {
   border-radius: 12px;
   background: var(--bg);
   color: var(--text);
+  /* Some are inside the list of channels, which phones hide. */
+  visibility: visible;
 }
 
 dialog::backdrop {
@@ -2206,7 +2615,7 @@ dialog.clip[open] {
 
 /* Events */
 
-.events-button {
+.jump-button {
   margin-top: 8px;
 }
 
@@ -2291,8 +2700,35 @@ dialog .event-form {
   padding: 16px;
 }
 
-.posts > .primary {
-  align-self: start;
+.posts-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+}
+
+.posts-head label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+  color: var(--dim);
+}
+
+.posts-head select {
+  color: var(--text);
+}
+
+.new-post .tags {
+  margin: 0 16px;
+}
+
+.post-tags {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  padding: 0 16px 8px 54px;
 }
 
 .posts ul {

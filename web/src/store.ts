@@ -17,10 +17,12 @@ import {
   type Participant,
   type Permission,
   type Person,
+  type PostSort,
   type Ringing,
   type Role,
   type SentFile,
   type ServerMsg,
+  type Unread,
 } from './api';
 import * as device from './device';
 import { connect, disconnect, send } from './socket';
@@ -38,6 +40,12 @@ export const channels = signal<Channel[]>([]);
 const latest = signal<ReadonlyMap<string, string>>(new Map());
 export const selectedId = signal<string | null>(null);
 export const selected = computed(() => channels.value.find((c) => c.id === selectedId.value));
+/** Whether the inbox is on screen, in place of the selected channel. */
+export const inboxOpen = signal(false);
+/** What is new everywhere, while the inbox is open. */
+export const inbox = signal<Unread[] | null>(null);
+/** The channel that is on screen. */
+export const shownId = computed(() => (inboxOpen.value ? null : selectedId.value));
 /** Whether the conversations are open instead of a guild. There may be none yet. */
 export const inDirect = signal(false);
 /** The open guild is the one of the open channel. Every guild has channels. */
@@ -45,13 +53,14 @@ export const guild = computed(() =>
   inDirect.value ? undefined : guilds.value.find((g) => g.id === selected.value?.guild_id),
 );
 /** Conversations outside of guilds, those with the newest messages first. */
-export const conversations = computed(() => {
+export const conversations = computed(() => channels.value.filter((c) => c.guild_id === null).sort(byNews));
+
+/** Sorts channels by their newest messages. */
+export function byNews(a: Channel, b: Channel): number {
   // Both are ids that start with the time.
   const time = (c: Channel) => latest.value.get(c.id) ?? c.id;
-  return channels.value
-    .filter((c) => c.guild_id === null)
-    .sort((a, b) => (time(a) < time(b) ? 1 : -1));
-});
+  return time(a) < time(b) ? 1 : -1;
+}
 
 /** What a channel is called for us. */
 export function titleOf(channel: Channel): string {
@@ -105,12 +114,26 @@ export function calledIn(guild: Guild | undefined, person: string, name: string)
   return guild?.nicknames.find((n) => n.user_id === person)?.name ?? name;
 }
 
+/** The colour of someone's name in a guild, which is that of their first group with one. */
+export const colorIn = (guild: Guild | undefined, person: string): string =>
+  guild?.groups.find((g) => g.color && g.member_ids.includes(person))?.color ?? '';
+
+/** The same in a channel. */
+export const colorAt = (channel: string, person: string) =>
+  colorIn(guildOf(channels.value.find((c) => c.id === channel)), person);
+
+/** The class for something with the colour of a group. */
+export const tint = (color: string) => (color ? `tint-${color}` : '');
+
 /** What someone is called in a channel. */
 export const calledAt = (channel: string, person: string, name: string) =>
   calledIn(guildOf(channels.value.find((c) => c.id === channel)), person, name);
 
 export const authorOf = (message: Message) =>
   calledAt(message.channel_id, message.author_id, message.author_name);
+
+/** The class that gives the name of an author its colour. */
+export const tintOf = (message: Message) => tint(colorAt(message.channel_id, message.author_id));
 
 /** The ids of people that we have blocked. */
 export const blocked = signal<ReadonlySet<string>>(new Set());
@@ -240,8 +263,16 @@ export const messages = signal<Message[]>([]);
 export const hasMore = signal(false);
 /** In a forum, the post that is open. Its replies are in `threads`. */
 export const openPostId = signal<string | null>(null);
-/** In a forum, where the loaded posts end, as the id of the newest message in the last one. */
-let lastActive: string | undefined;
+/** In a forum, the last post that was loaded. */
+let lastPost: Message | undefined;
+const POST_SORT = 'post-sort';
+const POST_SORTS: PostSort[] = ['active', 'new', 'replies'];
+/** The order of posts in all forums, which this device remembers. */
+export const postSort = signal<PostSort>(
+  POST_SORTS.find((s) => s === localStorage.getItem(POST_SORT)) ?? 'active',
+);
+/** Only posts with this tag are listed. */
+export const postTag = signal<string | null>(null);
 /** Whether there are newer messages than the loaded ones, after going back to an old one. */
 export const hasNewer = signal(false);
 /** A message to scroll to and point out. */
@@ -365,7 +396,7 @@ export async function start() {
   }
   takeLink();
   device.prepare((id) => {
-    if (id !== selectedId.value && channels.value.some((c) => c.id === id)) void select(id);
+    if (id !== shownId.value && channels.value.some((c) => c.id === id)) void select(id);
   });
   try {
     signedIn(await api.me());
@@ -413,6 +444,8 @@ export function signedOut() {
     channels.value = [];
     latest.value = new Map();
     selectedId.value = null;
+    inboxOpen.value = false;
+    inbox.value = null;
     inDirect.value = false;
     menuOpen.value = false;
     unread.value = new Set();
@@ -451,6 +484,8 @@ function clearMessages() {
 export async function select(id: string, keepMenu = false, at?: string) {
   batch(() => {
     if (!keepMenu) menuOpen.value = false;
+    inboxOpen.value = false;
+    postTag.value = null;
     selectedId.value = id;
     if (selected.value) inDirect.value = selected.value.guild_id === null;
     if (!at) target.value = null;
@@ -471,7 +506,7 @@ export const timeOf = (id: string) => new Date(parseInt(id.slice(0, 8), 16) * 10
 export async function show(message: Pick<Message, 'id' | 'channel_id' | 'root_id'>) {
   const root = message.root_id ?? message.id;
   target.value = message.id;
-  if (message.channel_id === selectedId.value && messages.value.some((m) => m.id === root)) {
+  if (message.channel_id === shownId.value && messages.value.some((m) => m.id === root)) {
     menuOpen.value = false;
     if (selected.value?.kind === 'forum') return openPost(root);
   } else {
@@ -489,14 +524,14 @@ export async function showNewest() {
 
 /** Opens the channel that was open last in a guild. The menu stays, to choose another one. */
 export async function selectGuild(id: string) {
-  if (id === guild.value?.id) return;
+  if (id === guild.value?.id && !inboxOpen.value) return;
   const own = channels.value.filter((c) => c.guild_id === id);
   await selectOneOf(own, localStorage.getItem(lastChannel(id)));
 }
 
 /** Opens the conversations, at the one that was open last. */
 export async function selectDirect() {
-  if (inDirect.value) return;
+  if (inDirect.value && !inboxOpen.value) return;
   if (!conversations.value.length) return showNoConversation();
   await selectOneOf(conversations.value, localStorage.getItem(lastChannel(null)));
 }
@@ -504,6 +539,7 @@ export async function selectDirect() {
 function showNoConversation() {
   batch(() => {
     inDirect.value = true;
+    inboxOpen.value = false;
     selectedId.value = null;
     clearMessages();
   });
@@ -525,8 +561,32 @@ const justRead = new Map<string, string>();
 
 /** The open channel is on screen, so there is nothing unread in it. */
 function markRead() {
-  const id = selectedId.value;
+  const id = shownId.value;
   if (!id || document.hidden || !unread.value.has(id) || keptUnread === id) return;
+  noteRead(id);
+  void tellRead(id);
+}
+
+/** Shows what is new in all channels. */
+export function openInbox() {
+  batch(() => {
+    menuOpen.value = false;
+    inboxOpen.value = true;
+  });
+}
+
+let inboxAsked = 0;
+
+export async function loadInbox() {
+  const turn = ++inboxAsked;
+  await attempt(async () => {
+    const all = await api.unread();
+    if (turn === inboxAsked) inbox.value = all;
+  });
+}
+
+/** Marks a channel as read without opening it. */
+export function markChannelRead(id: string) {
   noteRead(id);
   void tellRead(id);
 }
@@ -654,28 +714,43 @@ async function loadMessages(at?: string) {
   if (selectedId.value === channel.id) loading.value = false;
 }
 
+/** The order may change while the posts are on their way. Only the last question counts. */
+let postsAsked = 0;
+
 /** Loads the posts of a forum, and opens one of them. */
 async function loadPosts(channel: string, open: string | null) {
+  const turn = ++postsAsked;
   loading.value = true;
   await attempt(async () => {
-    const page = await api.posts(channel);
+    const page = await api.posts(channel, postSort.value, postTag.value);
     // It may be an old one.
     const missing = open && !page.messages.some((m) => m.id === open);
     const post = missing ? await api.message(open).catch(() => null) : null;
-    if (selectedId.value !== channel) return;
+    if (selectedId.value !== channel || turn !== postsAsked) return;
     const last = page.messages.reduce((id, m) => (m.id > id ? m.id : id), '');
     batch(() => {
       // Keep what arrived over the socket while the page was loading.
       const since = messages.value.filter((m) => m.id > last);
       messages.value = merge(since, [...page.messages, ...(post ? [post] : [])]);
       hasMore.value = page.has_more;
-      lastActive = page.messages.at(-1)?.active ?? undefined;
+      lastPost = page.messages.at(-1);
       openPostId.value = messages.value.some((m) => m.id === open) ? open : null;
     });
     if (openPostId.value) await openThread(openPostId.value);
     else if (open) notify('That post does not exist any more');
   });
-  if (selectedId.value === channel) loading.value = false;
+  if (selectedId.value === channel && turn === postsAsked) loading.value = false;
+}
+
+/** Lists the posts of the open forum in another order, or only those with one tag. */
+export async function listPosts(sort: PostSort, tag: string | null) {
+  batch(() => {
+    postSort.value = sort;
+    postTag.value = tag;
+    clearMessages();
+  });
+  localStorage.setItem(POST_SORT, sort);
+  if (selectedId.value) await loadPosts(selectedId.value, null);
 }
 
 export async function openPost(id: string) {
@@ -691,17 +766,18 @@ export function closePost() {
 
 async function loadOlderPosts(channel: string) {
   if (loading.value) return;
+  const turn = ++postsAsked;
   loading.value = true;
   await attempt(async () => {
-    const page = await api.posts(channel, lastActive);
-    if (selectedId.value !== channel) return;
+    const page = await api.posts(channel, postSort.value, postTag.value, lastPost);
+    if (selectedId.value !== channel || turn !== postsAsked) return;
     batch(() => {
       messages.value = merge(messages.value, page.messages);
       hasMore.value = page.has_more;
-      lastActive = page.messages.at(-1)?.active ?? lastActive;
+      lastPost = page.messages.at(-1) ?? lastPost;
     });
   });
-  if (selectedId.value === channel) loading.value = false;
+  if (selectedId.value === channel && turn === postsAsked) loading.value = false;
 }
 
 export async function loadOlder() {
@@ -1053,6 +1129,7 @@ function onServerMessage(msg: ServerMsg) {
     case 'message_changed': {
       const { message } = msg;
       const root = message.root_id;
+      updateInbox(message);
       if (!root) {
         messages.value = patch(messages.value, message.id, message);
         break;
@@ -1111,6 +1188,15 @@ function onServerMessage(msg: ServerMsg) {
     default:
       voice.onSignal(msg);
   }
+}
+
+/** Shows a change of a message that is in the inbox, or takes it out when it was deleted. */
+function updateInbox(message: Message) {
+  if (!inbox.value?.some((u) => u.messages.some((m) => m.id === message.id))) return;
+  inbox.value = inbox.value.map((u) => {
+    const changed = patch(u.messages, message.id, message);
+    return { ...u, messages: changed.filter((m) => !m.deleted) };
+  });
 }
 
 /** The server has already ended our part in a call that we may no longer be in. */

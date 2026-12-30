@@ -127,7 +127,23 @@ export interface Group {
   name: string;
   permissions: Permission[];
   member_ids: string[];
+  /** For the names of its members. Empty for none. */
+  color: GroupColor | '';
 }
+
+export const GROUP_COLORS = [
+  'red',
+  'orange',
+  'yellow',
+  'green',
+  'teal',
+  'blue',
+  'indigo',
+  'purple',
+  'pink',
+  'brown',
+] as const;
+export type GroupColor = (typeof GROUP_COLORS)[number];
 
 export type Role = 'member' | 'admin' | 'owner';
 
@@ -152,7 +168,17 @@ export interface Channel {
   archived: boolean;
   /** How long to wait between two messages. 0 when slow mode is off. */
   slow_seconds: number;
+  /** What posts can be tagged with, in forums. */
+  tags: Tag[];
 }
+
+export interface Tag {
+  id: string;
+  name: string;
+}
+
+/** By the newest message, by when they were written, or by how many replies they have. */
+export type PostSort = 'active' | 'new' | 'replies';
 
 export type GuildChannelKind = 'text' | 'voice' | 'forum';
 
@@ -267,6 +293,16 @@ export interface GuildEvent extends NewEvent {
   going: string[];
   /** How many minutes before the start we are reminded. */
   remind: number | null;
+  repeat: Repeat | null;
+}
+
+export type Every = 'day' | 'weekday' | 'week' | 'two_weeks' | 'month';
+
+/** An event that repeats is listed once, with the next time it takes place. */
+export interface Repeat {
+  every: Every;
+  /** The end of the last day on which it can start. */
+  until: number | null;
 }
 
 export interface NewEvent {
@@ -278,6 +314,7 @@ export interface NewEvent {
   channel_id: string | null;
   starts_at: number;
   ends_at: number | null;
+  repeat: (Repeat & { zone?: string }) | null;
 }
 
 /** What a message was like when it was forwarded. */
@@ -303,6 +340,8 @@ export interface Message {
   title: string | null;
   /** Id of the newest message in a post of a forum. */
   active: string | null;
+  /** Ids of the tags of a post. They may be gone. */
+  tags: string[];
   created_at: number;
   edited: boolean;
   deleted: boolean;
@@ -349,6 +388,8 @@ export interface NewMessage {
   parent_id?: string;
   /** For a post in a forum. */
   title?: string;
+  /** Ids of the tags of a post. */
+  tags?: string[];
   poll?: NewPoll;
   /** The id of a sticker. */
   sticker?: string;
@@ -365,6 +406,15 @@ export interface Page {
   /** Whether there are older ones. */
   has_more: boolean;
   has_newer: boolean;
+}
+
+/** What we have not read in one channel. */
+export interface Unread {
+  channel_id: string;
+  /** The newest ones, oldest first. Empty when all of them were deleted. */
+  messages: Message[];
+  /** Whether there are older ones. */
+  has_more: boolean;
 }
 
 export interface Participant {
@@ -478,6 +528,8 @@ export interface Person extends User {
   } | null;
   /** Whether they get no notifications at the moment. */
   quiet: boolean;
+  /** What they say about themselves. May be empty. */
+  bio: string;
 }
 
 /** When we get no notifications. */
@@ -606,6 +658,7 @@ export const api = {
   removePicture: () => call<void>('DELETE', '/me/picture'),
   setStatus: (emoji: string, text: string, until: Date | null) =>
     call<void>('PUT', '/me/status', { emoji, text, until: until?.getTime() }),
+  setBio: (text: string) => call<void>('PUT', '/me/bio', { text }),
   clearStatus: () => call<void>('DELETE', '/me/status'),
   quiet: () => call<QuietTimes>('GET', '/me/quiet'),
   setQuiet: (times: QuietTimes) => call<void>('PUT', '/me/quiet', times),
@@ -638,7 +691,7 @@ export const api = {
   updateGroup: (
     guild: string,
     group: string,
-    change: { name?: string; permissions?: Permission[] },
+    change: { name?: string; permissions?: Permission[]; color?: GroupColor | '' },
   ) => call<void>('PATCH', `/guilds/${guild}/groups/${group}`, change),
   deleteGroup: (guild: string, group: string) =>
     call<void>('DELETE', `/guilds/${guild}/groups/${group}`),
@@ -721,7 +774,14 @@ export const api = {
   /** An empty section is none. */
   updateChannel: (
     channel: string,
-    change: { name?: string; topic?: string; section_id?: string; slow_seconds?: number },
+    change: {
+      name?: string;
+      topic?: string;
+      section_id?: string;
+      slow_seconds?: number;
+      /** All of them. New ones have no id yet. */
+      tags?: { id?: string; name: string }[];
+    },
   ) =>
     call<void>('PATCH', `/channels/${channel}`, change),
   setArchived: (channel: string, on: boolean) =>
@@ -733,9 +793,25 @@ export const api = {
   /** The newest messages of a channel, or those next to the one with this id. */
   messages: (channel: string, side?: 'before' | 'after' | 'around', id?: string) =>
     call<Page>('GET', `/channels/${channel}/messages${side ? `?${side}=${id}` : ''}`),
-  /** The posts of a forum with the newest messages first, or those after the one that was active then. */
-  posts: (channel: string, before?: string) =>
-    call<Page>('GET', `/channels/${channel}/posts${before ? `?before=${before}` : ''}`),
+  /** The first posts of a forum in this order, or those that follow after another one. */
+  posts: (channel: string, sort: PostSort, tag: string | null, after?: Message) =>
+    call<Page>(
+      'GET',
+      `/channels/${channel}/posts?${new URLSearchParams({
+        sort,
+        ...(tag && { tag }),
+        ...(after && {
+          before: sort === 'active' ? (after.active ?? after.id) : after.id,
+          replies: String(after.reply_count),
+        }),
+      })}`,
+    ),
+  setTags: (post: string, tags: string[]) => call<void>('PUT', `/messages/${post}/tags`, { tags }),
+  /** Every channel with something new, what is meant for us first. */
+  unread: () => call<Unread[]>('GET', '/unread'),
+  /** Mentions and replies to us, read or not, the newest first. */
+  mentions: (before?: string) =>
+    call<{ messages: Message[]; has_more: boolean }>('GET', `/mentions${before ? `?before=${before}` : ''}`),
   /** Choices are places in the list of options. Without any, our vote is taken back. */
   vote: (message: string, choices: number[]) => call<void>('PUT', `/messages/${message}/vote`, { choices }),
   endPoll: (message: string) => call<void>('PUT', `/messages/${message}/poll/end`),
@@ -745,6 +821,8 @@ export const api = {
   createEvent: (guild: string, event: NewEvent) =>
     call<GuildEvent>('POST', `/guilds/${guild}/events`, event),
   updateEvent: (id: string, event: NewEvent) => call<void>('PUT', `/events/${id}`, event),
+  /** Moves an event that repeats on to the time after the next one. */
+  skipEvent: (id: string) => call<void>('POST', `/events/${id}/skip`),
   cancelEvent: (id: string) => call<void>('DELETE', `/events/${id}`),
   /** Says that we are coming, and when to remind us. */
   goToEvent: (id: string, remind: number | null) => call<void>('PUT', `/events/${id}/going`, { remind }),

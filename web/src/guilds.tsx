@@ -9,9 +9,11 @@ import { DirectButton } from './direct';
 import { GuildEmoji, GuildStickers } from './emoji';
 import { GroupNames, Groups } from './groups';
 import { Icon } from './icons';
+import { InboxButton } from './inbox';
 import { LaterButton } from './later';
 import { PingCount } from './mention';
 import { Bans, DeleteGuild, Log, MemberActions, NicknameForm, powersOver, TimedOut } from './moderation';
+import { showPerson } from './person';
 import { Avatar, hueOf } from './profile';
 import { ManageChannels } from './sections';
 import { GuildSounds } from './soundboard';
@@ -32,6 +34,7 @@ export function GuildRail() {
   const channels = store.channels.value;
   return (
     <nav class="guilds" aria-label="Guilds">
+      <InboxButton />
       <DirectButton />
       <LaterButton />
       <ul>
@@ -298,7 +301,12 @@ export function GuildHeader({ guild }: { guild: Guild }) {
                   <li key={m.id}>
                     <Avatar name={m.name} presence />
                     <span class="name" title={m.name}>
-                      {called}
+                      <button
+                        class={`person-name ${store.tint(store.colorIn(guild, m.id))}`}
+                        onClick={() => showPerson(m, guild)}
+                      >
+                        {called}
+                      </button>
                       {called !== m.name && <small> {m.name}</small>}
                     </span>
                     <TimedOut guild={guild} member={m.id} />

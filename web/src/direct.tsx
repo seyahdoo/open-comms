@@ -39,7 +39,7 @@ export function Conversations() {
           <li key={c.id}>
             <button
               class={`channel ${store.stateOf(c)}`}
-              aria-current={c.id === store.selectedId.value ? 'page' : undefined}
+              aria-current={c.id === store.shownId.value ? 'page' : undefined}
               onClick={() => store.select(c.id)}
             >
               {c.kind === 'group' ? <Icon name="people" /> : <Avatar name={title} presence />}
