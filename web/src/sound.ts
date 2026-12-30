@@ -10,8 +10,12 @@
 //
 // The detour through Web Audio also makes single people louder than normal, or quieter on iPhones,
 // which ignore the volume of an audio element.
+//
+// While someone speaks, everything else gets quieter. While nobody does, there can be a very quiet
+// noise, so that the call does not seem dead.
 
 import { signal } from '@preact/signals';
+import { settings } from './sound-settings';
 
 /** Lets the system decide: a connected headset, otherwise the loudspeaker. */
 export const AUTOMATIC = '';
@@ -36,6 +40,8 @@ export const byMicrophone = /Android/.test(navigator.userAgent);
 export interface Playing {
   track: MediaStreamTrack;
   volume: number;
+  /** Not a voice, so it makes room for voices. */
+  background: boolean;
 }
 
 const canSetVolume = (() => {
@@ -47,15 +53,104 @@ const canSetVolume = (() => {
 let playing: Playing[] = [];
 /** Whether nothing of the call is to be heard. */
 let deaf = false;
-/** How many sounds of the soundboard are playing. */
-let clips = 0;
+/** The sounds of the soundboard that are playing. */
+const clips = new Set<{ gain: GainNode; volume: number }>();
 const players = new Map<string, HTMLAudioElement>();
 let relay: {
   context: AudioContext;
   mix: MediaStreamAudioDestinationNode;
   player: HTMLAudioElement;
   sources: Map<string, { source: MediaStreamAudioSourceNode; gain: GainNode }>;
+  /** The noise, once it was needed. */
+  comfort: GainNode | null;
 } | null = null;
+
+/** Whether someone else is speaking. */
+let voices = false;
+/** What is left of everything in the background at the moment. */
+let room = 1;
+/** And while someone speaks. */
+const DUCKED = 0.3;
+/** Pauses between sentences are shorter than this. In milliseconds, like the others. */
+const DUCK_HOLD = 700;
+const DUCK_DOWN = 150;
+const DUCK_UP = 600;
+const DUCK_STEP = 30;
+let duckHold: number | undefined;
+let duckSteps: number | undefined;
+
+/** Someone else started to speak, or nobody does any more. */
+export function setVoices(speaking: boolean) {
+  if (voices === speaking) return;
+  voices = speaking;
+  updateComfort();
+  clearTimeout(duckHold);
+  if (speaking) duck();
+  else duckHold = window.setTimeout(duck, DUCK_HOLD);
+}
+
+const roomNow = () => (voices && settings.value.ducking ? DUCKED : 1);
+
+/** Moves the background to where it should be, in small steps that nobody notices. */
+function duck() {
+  clearInterval(duckSteps);
+  duckSteps = window.setInterval(() => {
+    const target = roomNow();
+    const step = ((1 - DUCKED) * DUCK_STEP) / (target < room ? DUCK_DOWN : DUCK_UP);
+    room = target < room ? Math.max(target, room - step) : Math.min(target, room + step);
+    if (room === target) clearInterval(duckSteps);
+    applyVolumes();
+  }, DUCK_STEP);
+}
+
+/** How loud something is right now. */
+const levelOf = ({ volume, background }: Playing) => (background ? volume * room : volume);
+
+function applyVolumes() {
+  for (const wanted of playing) {
+    const level = levelOf(wanted);
+    const player = players.get(wanted.track.id);
+    if (player) player.volume = Math.min(1, level);
+    const gain = relay?.sources.get(wanted.track.id)?.gain;
+    if (gain) gain.gain.value = level;
+  }
+  for (const { gain, volume } of clips) gain.gain.value = volume * room;
+}
+
+/** About 60 decibels below the loudest possible sound. */
+const COMFORT_LEVEL = 0.001;
+/** In seconds. Slow enough that it does not sound like a switch. */
+const COMFORT_FADE = 0.25;
+
+/** Whether there should be a noise in the pauses, which takes a call with someone in it. */
+const wantsComfort = () => settings.value.comfort && !deaf && playing.some((p) => !p.background);
+
+function updateComfort() {
+  if (!relay) return;
+  const wanted = wantsComfort();
+  if (wanted) relay.comfort ??= createComfort(relay.context, relay.mix);
+  const { context, comfort } = relay;
+  comfort?.gain.setTargetAtTime(wanted && !voices ? COMFORT_LEVEL : 0, context.currentTime, COMFORT_FADE);
+}
+
+/** Noise like that of a quiet room, with less of the high tones that make it a hiss. */
+function createComfort(context: AudioContext, mix: AudioNode): GainNode {
+  const buffer = context.createBuffer(1, context.sampleRate * 5, context.sampleRate);
+  const samples = buffer.getChannelData(0);
+  let last = 0;
+  for (let i = 0; i < samples.length; i++) {
+    last = last * 0.9 + (Math.random() * 2 - 1) * 0.75; // About as loud as 1 on average.
+    samples[i] = last;
+  }
+  const source = context.createBufferSource();
+  source.buffer = buffer;
+  source.loop = true;
+  const gain = context.createGain();
+  gain.gain.value = 0;
+  source.connect(gain).connect(mix);
+  source.start();
+  return gain;
+}
 
 // The system stops Web Audio for a phone call, for example.
 document.addEventListener('visibilitychange', () => {
@@ -66,6 +161,7 @@ document.addEventListener('visibilitychange', () => {
 export function playTracks(wanted: Playing[], deafened: boolean) {
   playing = wanted;
   deaf = deafened;
+  if (room !== roomNow()) duck();
   update();
 }
 
@@ -94,13 +190,14 @@ export async function playClip(id: string, volume: number) {
   const source = context.createBufferSource();
   source.buffer = await context.decodeAudioData(data.slice(0)); // Takes the data for itself.
   const gain = context.createGain();
-  gain.gain.value = volume;
+  gain.gain.value = volume * room;
   source.connect(gain).connect(mix);
-  clips++;
+  const clip = { gain, volume };
+  clips.add(clip);
   update();
   source.onended = () => {
     gain.disconnect();
-    clips--;
+    clips.delete(clip);
     update();
   };
   source.start();
@@ -149,12 +246,13 @@ function createRelay() {
   const player = document.createElement('audio');
   player.srcObject = mix.stream;
   document.body.append(player);
-  return { context, mix, player, sources: new Map() };
+  return { context, mix, player, sources: new Map(), comfort: null };
 }
 
 /** Whether something has to take the detour through Web Audio. */
-function takesDetour({ volume }: Playing): boolean {
+function takesDetour({ volume, background }: Playing): boolean {
   if (volume === 0) return false;
+  if (background && settings.value.ducking && !canSetVolume) return true;
   if (byElement && output.value !== AUTOMATIC) return true;
   return volume > 1 || (volume !== 1 && !canSetVolume);
 }
@@ -166,7 +264,7 @@ function update() {
 
 function updateRelay(wanted: Playing[]) {
   if (!relay) {
-    if (!wanted.length) return;
+    if (!wanted.length && !wantsComfort()) return;
     relay = createRelay();
   }
   const { context, mix, player, sources } = relay;
@@ -177,7 +275,8 @@ function updateRelay(wanted: Playing[]) {
     gain.disconnect();
     sources.delete(id);
   }
-  for (const { track, volume } of wanted) {
+  for (const next of wanted) {
+    const { track } = next;
     let entry = sources.get(track.id);
     if (!entry) {
       const source = context.createMediaStreamSource(new MediaStream([track]));
@@ -186,10 +285,11 @@ function updateRelay(wanted: Playing[]) {
       entry = { source, gain };
       sources.set(track.id, entry);
     }
-    entry.gain.gain.value = volume;
+    entry.gain.gain.value = levelOf(next);
   }
   player.muted = deaf;
-  if (wanted.length > 0 || clips > 0) {
+  updateComfort();
+  if (wanted.length > 0 || clips.size > 0 || wantsComfort()) {
     context.resume().catch(() => {}); // Tried again when the app is back on screen.
     play(player);
   } else {
@@ -216,7 +316,7 @@ function updatePlayers() {
     const isNew = !player;
     player ??= document.createElement('audio');
     player.muted = deaf || volume === 0 || takesDetour(wanted);
-    player.volume = Math.min(1, volume);
+    player.volume = Math.min(1, levelOf(wanted));
     if (!isNew) continue;
     player.srcObject = new MediaStream([track]);
     // Safari only plays elements that are part of the page.

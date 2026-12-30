@@ -76,7 +76,7 @@ impl App {
     }
 }
 
-/// What pages of this app may load. Other sites are only among it when GIFs are set up.
+/// What pages of this app may load. WebAssembly is for the noise removal in calls. Other sites are only among it when GIFs are set up.
 fn content_policy(gifs: bool) -> String {
     let (search, pictures) = if gifs {
         let hosts = gif::HOSTS.map(|host| format!(" https://{host}"));
@@ -85,7 +85,7 @@ fn content_policy(gifs: bool) -> String {
         Default::default()
     };
     format!(
-        "default-src 'self'; connect-src 'self' ws: wss:{search}; \
+        "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self' ws: wss:{search}; \
          media-src 'self' blob: mediastream:; img-src 'self' data: blob:{pictures}; \
          frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
     )

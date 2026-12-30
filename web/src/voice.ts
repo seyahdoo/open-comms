@@ -4,11 +4,13 @@
 // `publisher` is offered once by us and has a fixed slot per source, `receiver` is
 // offered by the server whenever there is something new to hear or see.
 
-import { signal } from '@preact/signals';
+import { computed, effect, signal } from '@preact/signals';
 import type { ServerMsg, Source, TrackInfo } from './api';
+import { type Microphone, needsFilter, openMicrophone, updateFilter } from './microphone';
 import { send } from './socket';
 import * as sound from './sound';
-import { channels, notify, select, selectedId } from './store';
+import { changeSettings, settings, type SoundSettings } from './sound-settings';
+import { channels, notify, select, selectedId, speaking } from './store';
 
 export type Status = 'idle' | 'connecting' | 'connected' | 'reconnecting';
 
@@ -77,10 +79,9 @@ export function setVolume(whose: string, volume: number) {
   playHeard();
 }
 
-const PUSH_TO_TALK = 'push-to-talk';
 const TALK_KEY = 'push-to-talk-key';
-/** Whether the microphone is only on while a key or button is held. Kept on this device. */
-export const pushToTalk = signal(localStorage.getItem(PUSH_TO_TALK) === 'on');
+/** Whether the microphone is only on while a key or button is held. */
+export const pushToTalk = computed(() => settings.value.mode === 'key');
 
 export interface Key {
   /** Where it is on the keyboard, whatever is printed on it. */
@@ -97,10 +98,22 @@ export const talking = signal(false);
 const TALK_TAIL = 200;
 let talkTimer: number | undefined;
 
-export function setPushToTalk(on: boolean) {
-  pushToTalk.value = on;
-  localStorage.setItem(PUSH_TO_TALK, on ? 'on' : 'off');
+/** Also changes the call that we are in. */
+export async function changeSound(change: Partial<SoundSettings>) {
+  const { noise, echo, gain } = settings.value;
+  changeSettings(change);
   updateMicrophone();
+  updateFilter();
+  playHeard();
+  const now = settings.value;
+  const same = noise === now.noise && echo === now.echo && gain === now.gain;
+  if (!microphone || (same && microphone.filtered === needsFilter())) return;
+  try {
+    await replaceMicrophone(microphone.deviceId);
+  } catch (e) {
+    console.warn('Could not open the microphone again:', e);
+    notify('This is used from your next call on');
+  }
 }
 
 export function setTalkKey(key: Key) {
@@ -139,7 +152,7 @@ addEventListener('keyup', (e) => {
 // Nobody tells us when the key is let go in another window.
 addEventListener('blur', () => talk(false));
 
-let microphone: MediaStream | null = null;
+let microphone: Microphone | null = null;
 let display: MediaStream | null = null;
 let facing: 'user' | 'environment' = 'user';
 let publisher: RTCPeerConnection | null = null;
@@ -158,23 +171,24 @@ let generation = 0;
 /** Offers are handled strictly one after the other. */
 let offers: Promise<void> = Promise.resolve();
 
+/** Not from the start, because store.ts, which knows who is speaking, comes after this file. */
+let watching: (() => void) | undefined;
+
 export async function join(id: string) {
   if (channelId.value === id) return;
   leave();
   const current = ++generation;
+  watching ??= effect(noticeVoices);
   channelId.value = id;
   status.value = 'connecting';
   muted.value = false;
   deafened.value = false;
 
-  const stream = await openMicrophone();
-  if (current !== generation) {
-    stream?.getTracks().forEach((t) => t.stop());
-    return;
-  }
-  microphone = stream;
+  const opened = await startMicrophone();
+  if (current !== generation) return opened?.stop();
+  microphone = opened;
   updateMicrophone();
-  listenOnly.value = !stream;
+  listenOnly.value = !opened;
   void updateOutputs();
   attempts = 0;
   joined = false;
@@ -186,7 +200,8 @@ export function leave() {
   generation++;
   send({ type: 'voice_leave' });
   closeConnections();
-  for (const stream of [microphone, display]) stream?.getTracks().forEach((t) => t.stop());
+  microphone?.stop();
+  display?.getTracks().forEach((t) => t.stop());
   ownCamera.value?.stop();
   ownCamera.value = null;
   microphone = null;
@@ -213,8 +228,7 @@ export function setDeafened(value: boolean) {
 }
 
 function updateMicrophone() {
-  const on = !muted.value && (!pushToTalk.value || talking.value);
-  microphone?.getAudioTracks().forEach((t) => (t.enabled = on));
+  microphone?.enable(!muted.value && (!pushToTalk.value || talking.value));
 }
 
 /** Joins another channel in place of the current one, with everything that is turned on. */
@@ -333,32 +347,38 @@ async function updateOutputs() {
 /** Changes where the call is heard. Has to be called directly from a click. */
 export async function setOutput(id: string) {
   try {
-    if (sound.byMicrophone) await switchMicrophone(id);
-    else await sound.sendTo(id);
+    if (sound.byMicrophone) {
+      // On Android, the microphone decides where the sound comes out. See sound.ts.
+      await replaceMicrophone(id === sound.AUTOMATIC ? 'default' : { exact: id });
+      sound.output.value = id;
+    } else {
+      await sound.sendTo(id);
+    }
   } catch (e) {
     console.warn('Could not change the sound output:', e);
     notify('This phone did not allow changing the sound output');
   }
 }
 
-/** On Android, the microphone decides where the sound comes out. See sound.ts. */
-async function switchMicrophone(id: string) {
+/** Goes up with every microphone we ask for during a call, since only the last one counts. */
+let replacement = 0;
+
+/** Opens the microphone again, with other settings or another device. */
+async function replaceMicrophone(deviceId: ConstrainDOMString | undefined) {
   const current = generation;
-  const stream = await navigator.mediaDevices.getUserMedia({
-    audio: { ...PROCESSING, deviceId: id === sound.AUTOMATIC ? 'default' : { exact: id } },
-  });
-  if (current !== generation) {
-    stream.getTracks().forEach((t) => t.stop());
-    return;
-  }
-  const track = stream.getAudioTracks()[0]!;
+  const mine = ++replacement;
+  const opened = await openMicrophone(deviceId, sendMicrophone);
+  if (current !== generation || mine !== replacement) return opened.stop();
   const old = microphone;
-  microphone = stream;
+  microphone = opened;
   updateMicrophone();
-  sound.output.value = id;
   // A connection that is being set up right now takes the new one by itself.
-  await slots?.mic.sender.replaceTrack(track);
-  old?.getTracks().forEach((t) => t.stop());
+  await sendMicrophone();
+  old?.stop();
+}
+
+async function sendMicrophone() {
+  await slots?.mic.sender.replaceTrack(microphone?.track ?? null);
 }
 
 /** The WebSocket is up. After an outage the server has forgotten our voice session. */
@@ -400,21 +420,15 @@ export function onSignal(msg: ServerMsg) {
   }
 }
 
-const PROCESSING = { echoCancellation: true, noiseSuppression: true, autoGainControl: true };
-
-async function openMicrophone(): Promise<MediaStream | null> {
+async function startMicrophone(): Promise<Microphone | null> {
   if (!navigator.mediaDevices) {
     notify('Browsers only allow the microphone over HTTPS or on localhost. You can listen only.');
     return null;
   }
   try {
-    return await navigator.mediaDevices.getUserMedia({
-      audio: {
-        ...PROCESSING,
-        // The choice from the call before. Without it the browser takes its default.
-        deviceId: sound.byMicrophone && sound.output.value ? sound.output.value : undefined,
-      },
-    });
+    // The choice from the call before. Without it the browser takes its default.
+    const chosen = sound.byMicrophone && sound.output.value ? sound.output.value : undefined;
+    return await openMicrophone(chosen, sendMicrophone);
   } catch (e) {
     const blocked = (e as DOMException).name === 'NotAllowedError';
     notify(
@@ -445,7 +459,7 @@ async function negotiate() {
   };
 
   const sendonly: RTCRtpTransceiverInit = { direction: 'sendonly' };
-  const mic = microphone?.getAudioTracks()[0];
+  const mic = microphone?.track;
   slots = {
     mic: pc.addTransceiver(mic ?? 'audio', sendonly),
     screen: pc.addTransceiver('video', sendonly),
@@ -565,6 +579,14 @@ function playHeard() {
   const wanted = heard.map(({ track, source, user_id }) => ({
     track,
     volume: volumeOf(source === 'screen_audio' ? `screen:${user_id}` : user_id),
+    background: source === 'screen_audio',
   }));
   sound.playTracks(wanted, deafened.value);
+  noticeVoices();
+}
+
+/** Tells sound.ts whether someone else in the call is speaking. */
+function noticeVoices() {
+  const now = speaking.value;
+  sound.setVoices(heard.some((t) => t.source === 'mic' && now.has(t.session)));
 }

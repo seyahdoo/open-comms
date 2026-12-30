@@ -133,9 +133,21 @@ shown to people who see that channel. Events disappear from the list when they a
 Click someone's name in a call to choose how loud you hear them, up to twice as loud as normal. The sound that
 they share with their screen has a volume of its own. Both are kept on the device.
 
-The headphones stop everything you hear, and mute you until you turn them back on. "Microphone settings" offers push
-to talk: the microphone is then only on while you hold a key, or the button that shows up during calls. The key works
-only while the app is in front, because web pages do not get to see keys pressed elsewhere.
+The headphones stop everything you hear, and mute you until you turn them back on.
+
+"Sound settings", behind the gear in a call, are kept on each device and also change a call that is going on:
+
+- The microphone is on when you speak, always, or while you hold a key or the button that shows up during calls (push
+  to talk). The key works only while the app is in front, because web pages do not get to see keys pressed elsewhere.
+- "Strong" noise removal takes out everything that is not a voice, such as typing and fans, on your own device. That
+  includes music and singing without words, so choose "Always" and "Off" to play something for others. "Basic" is the
+  noise removal of the browser.
+- Echo removal and evening out how loud you are come from the browser, and can be turned off.
+- While someone else speaks, shared screens and the soundboard get quieter for you.
+- While nobody speaks, there is a very soft noise, so that the call does not seem dead.
+
+Computers start with "When I speak" and "Strong". Phones start with "Always" and "Basic" and without the soft noise,
+because they may stop such processing in the background, and iPhones have had crackling sound with it.
 
 The phone on top of a direct message or group chat calls the people in it. It rings for 45 seconds on all devices
 where they have the app open, and shows up as a notification on those that have them turned on. It does not ring for
@@ -474,6 +486,7 @@ docker compose -p open-comms-test down -v
 | `web/src/voice-view.tsx`, `voice-buttons.tsx`, `voice-person.tsx` | What a call looks like, its buttons, and the options for a person |
 | `web/src/call.tsx` | Calls in conversations, and the ringing |
 | `web/src/soundboard.tsx` | Playing and adding sounds |
+| `web/src/microphone.ts`, `microphone-filter.ts` | Takes noise out of the microphone with [RNNoise](https://github.com/xiph/rnnoise), and notices when someone speaks |
 | `web/src/sound.ts` | Plays the call, on the loudspeaker or the earpiece |
 | `e2e/` | Browser tests |
 
