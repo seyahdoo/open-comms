@@ -134,7 +134,7 @@ const inSystem = () => {
   if (mac) {
     return app.evaluate(async ({ Notification }) => {
       const all = await Notification.getHistory();
-      return all.map((n) => `${n.title}: ${n.body} ${n.actions.map((a) => a.text)}`).join('\n');
+      return all.map((n) => `${n.title}: ${n.body}`).join('\n');
     });
   }
   return powershell(`
@@ -264,7 +264,9 @@ try {
   await step('rings, and declines', async () => {
     await friend.call();
     await until('the call', async () => /friend is calling/.test((await shown()).at(-1)));
-    if (APP || desktop) await until('the call in the system', async () => /friend is calling[^]*Decline/.test(await inSystem()));
+    // On a Mac, Electron does not say which buttons it has.
+    const call = mac ? /friend is calling/ : /friend is calling[^]*Decline/;
+    if (APP || desktop) await until('the call in the system', async () => call.test(await inSystem()));
     const file = join(process.cwd(), 'results/desktop-ringing.png');
     if (mac) execFileSync('screencapture', [file]);
     if (windows) {
@@ -291,6 +293,7 @@ try {
     await setHidden(false);
     await until('sound', async () => (await energy()) > QUIET);
     await shot('answered');
+    if (mac) execFileSync('screencapture', ['results/desktop-screen.png']);
   });
 } catch (e) {
   await shot('problem').catch(() => {});
