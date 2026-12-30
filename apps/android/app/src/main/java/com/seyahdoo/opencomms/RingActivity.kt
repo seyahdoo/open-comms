@@ -4,6 +4,7 @@ import android.app.KeyguardManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.view.Gravity
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
@@ -43,14 +44,10 @@ class RingActivity : ComponentActivity() {
             setTextColor(Color.WHITE)
             setPadding(0, 0, 0, 160)
         }
-        val decline = Button(this).apply {
-            text = "Decline"
-            setOnClickListener { sendBroadcast(DeclineReceiver.intent(this@RingActivity, channel)) }
+        val decline = button("Decline", R.color.decline) {
+            sendBroadcast(DeclineReceiver.intent(this, channel))
         }
-        val answer = Button(this).apply {
-            text = "Answer"
-            setOnClickListener { answer() }
-        }
+        val answer = button("Answer", R.color.answer, ::answer)
         val buttons = LinearLayout(this).apply {
             gravity = Gravity.CENTER
             val size = LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { setMargins(48, 0, 48, 0) }
@@ -65,6 +62,19 @@ class RingActivity : ComponentActivity() {
                 listOf(name, calling, buttons).forEach { addView(it, MATCH_PARENT, WRAP_CONTENT) }
             },
         )
+    }
+
+    private fun button(label: String, color: Int, action: () -> Unit) = Button(this).apply {
+        text = label
+        textSize = 18f
+        isAllCaps = false
+        setTextColor(Color.WHITE)
+        setPadding(0, 40, 0, 40)
+        background = GradientDrawable().apply {
+            cornerRadius = 200f
+            setColor(getColor(color))
+        }
+        setOnClickListener { action() }
     }
 
     /** Asks for the code of the phone first, because the app shows everything. */

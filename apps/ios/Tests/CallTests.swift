@@ -34,36 +34,55 @@ final class CallTests: XCTestCase {
         add(picture)
     }
 
+    private struct Missing: Error {
+        let what: String
+    }
+
+    /// Simulators can be very slow.
+    @MainActor
+    private func find(_ element: XCUIElement, _ what: String) throws -> XCUIElement {
+        if element.waitForExistence(timeout: 90) { return element }
+        keep("without \(what)")
+        throw Missing(what: what)
+    }
+
     @MainActor
     func testCallGoesOnInTheBackground() async throws {
-        continueAfterFailure = false
+        try await callInTheBackground([:])
+    }
+
+    @MainActor
+    func testWithoutSilence() async throws {
+        try await callInTheBackground(["NO_SILENCE": "1"])
+    }
+
+    @MainActor
+    private func callInTheBackground(_ environment: [String: String]) async throws {
         let app = XCUIApplication()
+        app.launchEnvironment = environment
         app.launchEnvironment["TEST_MICROPHONE"] = "1"
         app.launch()
         let page = app.webViews.firstMatch
 
-        let name = page.textFields["Name"]
-        XCTAssertTrue(name.waitForExistence(timeout: 60))
-        keep("sign-in")
-        name.tap()
-        name.typeText("phone")
-        let password = page.secureTextFields["Password"]
-        password.tap()
-        password.typeText("correct horse battery\n")
-
+        // The second test finds the app signed in.
         let menu = page.buttons["Channels"]
-        XCTAssertTrue(menu.waitForExistence(timeout: 30))
+        if !menu.waitForExistence(timeout: 20) {
+            let name = try find(page.textFields["Name"], "name")
+            keep("sign-in")
+            name.tap()
+            name.typeText("phone")
+            let password = try find(page.secureTextFields["Password"], "password")
+            password.tap()
+            password.typeText("correct horse battery\n")
+            _ = try find(menu, "menu")
+        }
         // iPhones may offer to keep the password.
         let later = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Not Now"]
         if later.waitForExistence(timeout: 5) { later.tap() }
         if app.buttons["Not Now"].exists { app.buttons["Not Now"].tap() }
         menu.tap()
-        let lounge = page.buttons["Lounge"].firstMatch
-        XCTAssertTrue(lounge.waitForExistence(timeout: 10))
-        lounge.tap()
-        let join = page.buttons["Join voice"].firstMatch
-        XCTAssertTrue(join.waitForExistence(timeout: 10))
-        keep("before the call")
+        try find(page.buttons["Lounge"].firstMatch, "channel").tap()
+        let join = try find(page.buttons["Join voice"].firstMatch, "button to join")
         join.tap()
         try await pause(10)
         keep("call")
@@ -78,5 +97,8 @@ final class CallTests: XCTestCase {
         try await pause(3)
         keep("back")
         try await expectSound("back on screen")
+        app.terminate()
+        // Until the server notices that we are gone.
+        try await pause(10)
     }
 }

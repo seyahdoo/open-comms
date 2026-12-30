@@ -157,8 +157,9 @@ jobs:
             -scheme OpenComms -destination 'generic/platform=iOS Simulator' -derivedDataPath build \
             CODE_SIGNING_ALLOWED=NO SERVER_URL='http:/$()/localhost:8080') &
           for job in $(jobs -p); do wait "$job"; done
-      - name: Start a server and a friend
+      - name: Start a server, an iPhone and a friend
         run: |
+          xcrun simctl boot 'iPhone 17' && xcrun simctl bootstatus 'iPhone 17' > /dev/null
           mkdir -p /tmp/db e2e/results
           /tmp/mongo/bin/mongod --dbpath /tmp/db > /tmp/mongo.log &
           sleep 5
@@ -171,7 +172,6 @@ jobs:
           cat /tmp/friend.log /tmp/server.log && exit 1
       - name: Try it
         run: |
-          xcrun simctl boot 'iPhone 17' && xcrun simctl bootstatus 'iPhone 17'
           cd apps/ios
           xcodebuild test-without-building -project OpenComms.xcodeproj -scheme OpenComms \
             -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath build \
@@ -179,7 +179,7 @@ jobs:
       - if: always()
         run: |
           cat /tmp/friend.log /tmp/server.log | tail -40 || true
-          xcrun simctl spawn booted log show --style compact --last 8m --predicate \
+          xcrun simctl spawn booted log show --style compact --last 9m --predicate \
             '(process == "OpenComms" OR process == "runningboardd" OR process == "audiomxd" OR process == "mediaserverd") AND (eventMessage CONTAINS[c] "suspen" OR eventMessage CONTAINS[c] "interrupt" OR eventMessage CONTAINS[c] "opencomms" OR eventMessage CONTAINS[c] "foreground assertion")' \
             | cut -c1-300 | tail -250 || true # TEMPORARY
           cd e2e/results && xcrun xcresulttool export attachments --path ios.xcresult --output-path ios || true

@@ -19,6 +19,7 @@ final class PageController: UIViewController {
     private var inCall = false
     /// Whether the page was told to use the earpiece.
     private var choseEarpiece = false
+    private let silence = Silence()
 
     override func loadView() {
         let configuration = WKWebViewConfiguration()
@@ -61,6 +62,8 @@ final class PageController: UIViewController {
         }
         let center = NotificationCenter.default
         center.addObserver(self, selector: #selector(updateEar), name: AVAudioSession.routeChangeNotification, object: nil)
+        center.addObserver(self, selector: #selector(left), name: UIApplication.willResignActiveNotification, object: nil)
+        center.addObserver(self, selector: #selector(returned), name: UIApplication.didBecomeActiveNotification, object: nil)
         load()
     }
 
@@ -107,8 +110,20 @@ final class PageController: UIViewController {
         }
     }
 
+    @objc private func left() {
+        #if DEBUG
+        if ProcessInfo.processInfo.environment["NO_SILENCE"] != nil { return }
+        #endif
+        if inCall { silence.start() }
+    }
+
+    @objc private func returned() {
+        silence.stop()
+    }
+
     private func endCall() {
         inCall = false
+        silence.stop()
         updateEar()
     }
 
