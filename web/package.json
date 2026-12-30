@@ -8,6 +8,7 @@
   },
   "dependencies": {
     "@preact/signals": "^2.12.0",
+    "@sapphi-red/web-noise-suppressor": "^0.4.2",
     "lowlight": "^3.3.0",
     "preact": "^11.3.0",
     "uqr": "^0.1.3"

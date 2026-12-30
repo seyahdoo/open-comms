@@ -63,6 +63,11 @@ async function newUser(browser: Browser, prefix: string) {
   const context = await browser.newContext();
   contexts.push(context);
   await context.addInitScript(() => {
+    // The microphone of the test browser beeps, which would be taken out as noise.
+    if (!localStorage.getItem('sound-settings')) {
+      const off = { mode: 'open', noise: 'basic', ducking: false, comfort: false };
+      localStorage.setItem('sound-settings', JSON.stringify(off));
+    }
     // Keep the connections, so tests can check what really arrives.
     const w = window as any;
     w.connections = [];
@@ -3602,8 +3607,8 @@ test('push to talk sends only while a key or button is held', async ({ browser }
   await joinVoice(ada.page);
   await joinVoice(bob.page);
   const own = ada.page.getByRole('main');
-  await own.getByRole('button', { name: 'Microphone settings' }).click();
-  const dialog = ada.page.getByRole('dialog', { name: 'Microphone settings' });
+  await own.getByRole('button', { name: 'Sound settings' }).click();
+  const dialog = ada.page.getByRole('dialog', { name: 'Sound settings' });
   await dialog.getByLabel('Push to talk').check();
   await dialog.getByRole('button', { name: 'Change' }).click();
   await ada.page.keyboard.press('t');
@@ -3637,6 +3642,203 @@ test('push to talk sends only while a key or button is held', async ({ browser }
   await expect(ada.page.getByRole('textbox', { name: /^Message #/ })).toHaveValue('t');
   await expect(ada.page.locator('.voice-bar').getByRole('button', { name: 'Hold to talk' })).toBeVisible();
   await ada.page.keyboard.up('t');
+  expect([...ada.errors, ...bob.errors]).toEqual([]);
+});
+
+/** Replaces the microphone with one that does what the test says: `speak`, `type` or nothing. */
+async function useStudio({ page }: Person) {
+  await page.evaluate(() => {
+    const w = window as any;
+    const rate = 48_000;
+    /** Vowels, one after the other, each shaped by three resonances like those of a mouth. */
+    const speech = () => {
+      const samples = new Float32Array(rate * 4);
+      const vowels = [
+        [700, 1200, 2600],
+        [300, 2300, 3000],
+        [500, 900, 2500],
+        [400, 1900, 2600],
+      ];
+      const state = [0, 0, 0].map(() => [0, 0]);
+      let phase = 0;
+      for (let i = 0; i < samples.length; i++) {
+        const t = i / rate;
+        const syllable = Math.floor(t / 0.22);
+        const loud = syllable % 6 === 5 ? 0 : Math.sin(Math.PI * ((t % 0.22) / 0.22));
+        phase += (120 + 20 * Math.sin(t * 3) + 15 * Math.sin(syllable * 2)) / rate;
+        const pulse = phase >= 1 ? 1 : 0;
+        phase -= pulse;
+        vowels[syllable % 4]!.forEach((f, k) => {
+          const decay = Math.exp((-Math.PI * (80 + 40 * k)) / rate);
+          const [a, b] = state[k] as [number, number];
+          const now = pulse + 2 * decay * Math.cos((2 * Math.PI * f) / rate) * a - decay * decay * b;
+          state[k] = [now, a];
+          samples[i]! += now * (1 - decay) * [1.5, 0.9, 0.45][k]! * loud;
+        });
+      }
+      return samples;
+    };
+    /** Short bursts of noise. */
+    const typing = () => {
+      const samples = new Float32Array(rate * 4);
+      for (let start = 0; start < samples.length; start += Math.floor(rate * (0.1 + 0.08 * Math.random()))) {
+        for (let i = 0; i < rate * 0.03 && start + i < samples.length; i++) {
+          samples[start + i] = 0.25 * (Math.random() * 2 - 1) * Math.exp(-i / (rate * 0.006));
+        }
+      }
+      return samples;
+    };
+    const context = new AudioContext({ sampleRate: rate });
+    const gains = Object.entries({ speak: speech(), type: typing() }).map(([what, samples]) => {
+      const buffer = context.createBuffer(1, samples.length, rate);
+      buffer.copyToChannel(samples, 0);
+      const source = new AudioBufferSourceNode(context, { buffer, loop: true });
+      const gain = new GainNode(context, { gain: 0 });
+      source.connect(gain);
+      source.start();
+      return { what, gain };
+    });
+    w.studio = (what: string) => gains.forEach((g) => (g.gain.gain.value = g.what === what ? 1 : 0));
+    w.asked = [];
+    navigator.mediaDevices.getUserMedia = async (constraints) => {
+      w.asked.push(constraints!.audio);
+      const out = context.createMediaStreamDestination();
+      gains.forEach(({ gain }) => gain.connect(out));
+      return out.stream;
+    };
+  });
+}
+
+/** Sound energy that arrives during a second and a half, after things have settled. */
+async function energy(page: Page) {
+  await page.waitForTimeout(700);
+  const sum = async () => (await heard(page)).reduce((a, b) => a + b, 0);
+  const before = await sum();
+  await page.waitForTimeout(1500);
+  return (await sum()) - before;
+}
+
+const doing = ({ page }: Person, what: string) => page.evaluate((w) => (window as any).studio(w), what);
+
+test('typing is taken out of the microphone, and it opens for a voice', async ({ browser }) => {
+  const [ada, bob] = await Promise.all([newUser(browser, 'ada'), newUser(browser, 'bob')]);
+  await useStudio(ada);
+  await joinVoice(bob.page);
+  await joinVoice(ada.page);
+  await doing(ada, 'type');
+  const typed = await energy(bob.page);
+  await doing(ada, 'speak');
+  const spoken = await energy(bob.page);
+  expect(Math.min(typed, spoken)).toBeGreaterThan(1e-3);
+
+  // Only the noise removal.
+  await ada.page.getByRole('main').getByRole('button', { name: 'Sound settings' }).click();
+  const dialog = ada.page.getByRole('dialog', { name: 'Sound settings' });
+  await dialog.getByLabel('Strong').check();
+  await expect.poll(() => ada.page.evaluate(() => (window as any).asked.length)).toBe(2);
+  const stillSpoken = await energy(bob.page);
+  expect(stillSpoken).toBeGreaterThan(spoken / 3);
+  await doing(ada, 'type');
+  expect(await energy(bob.page)).toBeLessThan(typed / 5);
+
+  // And nothing at all while nobody speaks. That does not need the microphone to be opened again.
+  await dialog.getByLabel('When I speak').check();
+  expect(await energy(bob.page)).toBeLessThan(typed / 1000);
+  await doing(ada, 'speak');
+  expect(await energy(bob.page)).toBeGreaterThan(spoken / 3);
+  await expect(dialog.getByText('could not start')).toBeHidden();
+  if (process.env.SHOTS) await dialog.screenshot({ path: `${process.env.SHOTS}/sound-settings.png` });
+
+  // The rest is up to the browser.
+  await dialog.getByLabel('Off', { exact: true }).check();
+  await dialog.getByLabel('Remove echo').uncheck();
+  await dialog.getByLabel('Even out').uncheck();
+  await expect
+    .poll(() => ada.page.evaluate(() => (window as any).asked.at(-1)))
+    .toMatchObject({ echoCancellation: false, noiseSuppression: false, autoGainControl: false });
+  expect(await energy(bob.page)).toBeGreaterThan(spoken / 3);
+  // Muting still works on what the filter lets through.
+  await dialog.getByRole('button', { name: 'Done' }).click();
+  await ada.page.getByRole('main').getByRole('button', { name: 'Mute', exact: true }).click();
+  expect(await energy(bob.page)).toBeLessThan(typed / 1000);
+  expect([...ada.errors, ...bob.errors]).toEqual([]);
+});
+
+test('without any choice, a computer filters the microphone from the start', async ({ browser }) => {
+  const [ada, bob] = await Promise.all([newUser(browser, 'ada'), newUser(browser, 'bob')]);
+  // An empty choice is as good as none, and keeps `newUser` from making one.
+  await ada.context.addInitScript(() => localStorage.setItem('sound-settings', '{}'));
+  await ada.page.reload();
+  await useStudio(ada);
+  await joinVoice(bob.page);
+  await joinVoice(ada.page);
+  expect(await ada.page.evaluate(() => (window as any).asked)).toMatchObject([{ noiseSuppression: false }]);
+  await doing(ada, 'type');
+  expect(await energy(bob.page)).toBeLessThan(1e-5);
+  await doing(ada, 'speak');
+  expect(await energy(bob.page)).toBeGreaterThan(1e-3);
+  expect([...ada.errors, ...bob.errors]).toEqual([]);
+});
+
+test('the microphone still works where the filter does not', async ({ browser }) => {
+  const [ada, bob] = await Promise.all([newUser(browser, 'ada'), newUser(browser, 'bob')]);
+  await useStudio(ada);
+  await ada.page.evaluate(() => {
+    AudioWorklet.prototype.addModule = () => Promise.reject(new Error('not today'));
+  });
+  await joinVoice(bob.page);
+  await joinVoice(ada.page);
+  await doing(ada, 'speak');
+  await ada.page.getByRole('main').getByRole('button', { name: 'Sound settings' }).click();
+  const dialog = ada.page.getByRole('dialog', { name: 'Sound settings' });
+  await dialog.getByLabel('Strong').check();
+  await expect(dialog.getByText('could not start')).toBeVisible();
+  expect(await energy(bob.page)).toBeGreaterThan(1e-4);
+});
+
+test('other sounds make room for voices, and pauses are not silent', async ({ browser }) => {
+  const [ada, bob] = await Promise.all([newUser(browser, 'ada'), newUser(browser, 'bob')]);
+  await useStudio(ada);
+  await joinVoice(ada.page);
+  await joinVoice(bob.page);
+  await ada.page.getByRole('main').getByRole('button', { name: 'Share screen' }).click();
+  await expect(bob.page.locator('audio')).toHaveCount(2);
+  const volumes = () =>
+    bob.page.evaluate(() => [...document.querySelectorAll('audio')].slice(0, 2).map((a) => a.volume).sort());
+
+  await doing(ada, 'speak');
+  await bob.page.getByRole('main').getByRole('button', { name: 'Sound settings' }).click();
+  const dialog = bob.page.getByRole('dialog', { name: 'Sound settings' });
+  expect(await volumes()).toEqual([1, 1]);
+  await dialog.getByLabel('Quieter screens').check();
+  await expect.poll(volumes).toEqual([0.3, 1]);
+  await doing(ada, 'nothing');
+  await expect.poll(volumes).toEqual([1, 1]);
+
+  // A noise far too quiet to get in the way.
+  await dialog.getByLabel('Soft noise').check();
+  await expect(bob.page.locator('audio')).toHaveCount(3);
+  const noise = () =>
+    bob.page.evaluate(async () => {
+      const el = [...document.querySelectorAll('audio')].at(-1)!;
+      const context = new AudioContext();
+      const analyser = context.createAnalyser();
+      context.createMediaStreamSource(el.srcObject as MediaStream).connect(analyser);
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      const samples = new Float32Array(analyser.fftSize);
+      analyser.getFloatTimeDomainData(samples);
+      void context.close();
+      return Math.sqrt(samples.reduce((sum, v) => sum + v * v, 0) / samples.length);
+    });
+  await expect.poll(noise).toBeGreaterThan(0.0005);
+  expect(await noise()).toBeLessThan(0.003);
+  await doing(ada, 'speak');
+  await expect.poll(noise).toBeLessThan(0.0001);
+  await doing(ada, 'nothing');
+  await expect.poll(noise).toBeGreaterThan(0.0005);
+  await dialog.getByRole('button', { name: 'Done' }).click();
+  await bob.page.getByRole('main').getByRole('button', { name: 'Leave voice' }).click();
+  await expect.poll(() => bob.page.evaluate(() => document.querySelector('audio')!.paused)).toBe(true);
   expect([...ada.errors, ...bob.errors]).toEqual([]);
 });
 

@@ -31,6 +31,7 @@
 - Direct messages between two people and group chats of up to 10, outside of guilds, for people who have a guild in common.
 - People can secure their account with an authenticator app, see where it is signed in and sign those devices out. There is no email: whoever runs the server makes links for forgotten passwords, and everyone can save recovery codes.
 - In calls, everyone chooses how loud they hear each of the others, and can deafen themselves or use push to talk. Conversations can be calls too, which ring. Guilds have a soundboard, and moderators who can mute, move and disconnect people.
+- The microphone is cleaned up before it is sent: echo, noise and typing are removed, the volume is evened out, and it can open only when someone speaks. Other sounds get quieter while someone speaks, and pauses have a soft noise. Each of these can be turned off.
 - No end-to-end encryption; rely on in-transit encryption (TLS/WSS, DTLS-SRTP for WebRTC) for MITM protection.
 - Media uses WebRTC with server-side relay/SFU behavior.
 - Mobile targets (Android and iOS) are first-class with best-effort full feature parity; platform-specific limitations (e.g. window/system-audio capture semantics) should be handled as close to desktop parity as possible.

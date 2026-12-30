@@ -4,7 +4,9 @@ import { useSignal } from '@preact/signals';
 import { useLayoutEffect, useRef } from 'preact/hooks';
 import { Icon } from './icons';
 import { Soundboard } from './soundboard';
+import { filterFailed } from './microphone';
 import * as sound from './sound';
+import { settings, type SoundSettings } from './sound-settings';
 import * as store from './store';
 import * as voice from './voice';
 
@@ -64,7 +66,7 @@ export function VoiceButtons({ all }: { all?: boolean }) {
       )}
       <SoundOutput />
       {all && <Soundboard disabled={silenced} />}
-      {all && !voice.listenOnly.value && <MicrophoneSettings />}
+      {all && <SoundOptions />}
       <button class="icon-button danger" aria-label="Leave voice" title="Leave voice" onClick={voice.leave}>
         <Icon name="leave" />
       </button>
@@ -139,10 +141,21 @@ function TalkButton() {
   );
 }
 
-function MicrophoneSettings() {
+const MODES: [SoundSettings['mode'], string][] = [
+  ['voice', 'When I speak'],
+  ['open', 'Always, unless muted'],
+  ['key', 'Push to talk'],
+];
+
+const NOISE: [SoundSettings['noise'], string][] = [
+  ['strong', 'Strong: noise and typing'],
+  ['basic', 'Basic: what the browser offers'],
+  ['off', 'Off'],
+];
+
+function SoundOptions() {
   const dialog = useRef<HTMLDialogElement>(null);
   const choosing = useSignal(false);
-  const on = voice.pushToTalk.value;
 
   // Right away, so that even a quick key press is noticed.
   useLayoutEffect(() => {
@@ -162,24 +175,30 @@ function MicrophoneSettings() {
     <>
       <button
         class="icon-button"
-        aria-label="Microphone settings"
-        title="Microphone settings"
+        aria-label="Sound settings"
+        title="Sound settings"
         onClick={() => dialog.current?.showModal()}
       >
         <Icon name="settings" />
       </button>
-      <dialog ref={dialog} aria-label="Microphone settings" onClose={() => (choosing.value = false)}>
+      <dialog ref={dialog} aria-label="Sound settings" onClose={() => (choosing.value = false)}>
         <form method="dialog">
-          <h1>Microphone</h1>
-          <label class="choice">
-            <input type="radio" name="mode" checked={!on} onChange={() => voice.setPushToTalk(false)} />
-            Always on, unless muted
-          </label>
-          <label class="choice">
-            <input type="radio" name="mode" checked={on} onChange={() => voice.setPushToTalk(true)} />
-            Push to talk
-          </label>
-          {on && (
+          <h1>Sound settings</h1>
+          <fieldset>
+            <legend>Your microphone is on</legend>
+            {MODES.map(([mode, label]) => (
+              <label key={mode} class="choice">
+                <input
+                  type="radio"
+                  name="mode"
+                  checked={settings.value.mode === mode}
+                  onChange={() => voice.changeSound({ mode })}
+                />
+                {label}
+              </label>
+            ))}
+          </fieldset>
+          {voice.pushToTalk.value && (
             <>
               <p>
                 Key: <strong>{voice.talkKey.value.label}</strong>{' '}
@@ -193,10 +212,48 @@ function MicrophoneSettings() {
               </small>
             </>
           )}
+          <fieldset>
+            <legend>Remove noise</legend>
+            {NOISE.map(([noise, label]) => (
+              <label key={noise} class="choice">
+                <input
+                  type="radio"
+                  name="noise"
+                  checked={settings.value.noise === noise}
+                  onChange={() => voice.changeSound({ noise })}
+                />
+                {label}
+              </label>
+            ))}
+            <small>To play music for others, choose "Always" and "Off".</small>
+          </fieldset>
+          {filterFailed.value && (
+            <p>This browser could not start the strong noise removal, so its own is used instead.</p>
+          )}
+          <fieldset>
+            <legend>More</legend>
+            <Switch name="echo" label="Remove echo of the others" />
+            <Switch name="gain" label="Even out how loud I am" />
+            <Switch name="ducking" label="Quieter screens and sounds while someone speaks" />
+            <Switch name="comfort" label="Soft noise while nobody speaks" />
+          </fieldset>
           <button class="primary">Done</button>
         </form>
       </dialog>
     </>
+  );
+}
+
+function Switch({ name, label }: { name: 'echo' | 'gain' | 'ducking' | 'comfort'; label: string }) {
+  return (
+    <label class="choice">
+      <input
+        type="checkbox"
+        checked={settings.value[name]}
+        onChange={(e) => voice.changeSound({ [name]: e.currentTarget.checked })}
+      />
+      {label}
+    </label>
   );
 }
 
