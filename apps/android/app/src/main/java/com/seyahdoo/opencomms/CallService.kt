@@ -19,6 +19,8 @@ class CallService : Service() {
     data class Call(val name: String, val microphone: Boolean, val earpiece: Boolean)
 
     private var nearEar: PowerManager.WakeLock? = null
+    /** Whether it was told to stop. A new one may be starting by the time that has happened. */
+    private var stopped = false
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -33,7 +35,8 @@ class CallService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == HANG_UP) MainActivity.current?.hangUp()
-        update()
+        // Starts can still arrive afterwards, which the new one takes care of.
+        if (!stopped) update()
         return START_NOT_STICKY
     }
 
@@ -56,10 +59,13 @@ class CallService : Service() {
         running = this
         if (now.earpiece) nearEar?.acquire(LONGEST_CALL)
         else if (nearEar?.isHeld == true) nearEar?.release(PowerManager.RELEASE_FLAG_WAIT_FOR_NO_PROXIMITY)
-        if (call == null) {
-            running = null
-            stopSelf()
-        }
+        if (call == null) stop()
+    }
+
+    private fun stop() {
+        stopped = true
+        running = null
+        stopSelf()
     }
 
     private fun showNotification(now: Call, type: Int) =
@@ -90,12 +96,11 @@ class CallService : Service() {
             }
         }
 
-        fun end(context: Context) {
+        fun end() {
             if (call == null) return
             call = null
             // One that is only just starting ends by itself.
-            if (running != null) context.stopService(Intent(context, CallService::class.java))
-            running = null
+            running?.stop()
         }
 
         fun hangUp(context: Context): Intent = Intent(context, CallService::class.java).setAction(HANG_UP)
