@@ -9,11 +9,12 @@ const PERMISSIONS: [Permission, string][] = [
   ['write', 'Write messages'],
   ['voice', 'Join calls'],
   ['pin', 'Pin messages'],
-  ['mention_everyone', 'Mention everyone'],
+  ['mention_everyone', 'Mention everyone and groups'],
   ['invite', 'Invite people'],
   ['delete_messages', 'Delete other people’s messages'],
   ['manage_channels', 'Add, change and delete channels'],
   ['remove_people', 'Remove members'],
+  ['manage_emoji', 'Add and delete emoji'],
   ['manage_guild', 'Rename the guild, cancel open invites'],
 ];
 
@@ -223,7 +224,7 @@ const IN_CHANNEL: Record<'text' | 'voice', [Permission, string][]> = {
     ['view', 'Who sees this channel'],
     ['write', 'Who may write messages'],
     ['pin', 'Who may pin messages'],
-    ['mention_everyone', 'Who may mention everyone'],
+    ['mention_everyone', 'Who may mention everyone and groups'],
     ['delete_messages', 'Who may delete other people’s messages'],
   ],
   voice: [

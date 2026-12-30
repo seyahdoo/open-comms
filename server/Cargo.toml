@@ -10,6 +10,8 @@ aws-lc-rs = "1"
 axum = { version = "0.8", features = ["ws"] }
 base64 = "0.22"
 bson = { version = "3", features = ["serde_with-3"] }
+chrono = { version = "0.4", default-features = false }
+chrono-tz = { version = "0.10", default-features = false }
 encoding_rs = "0.8.44"
 futures-util = "0.3"
 getrandom = "0.3"

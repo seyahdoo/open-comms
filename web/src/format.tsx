@@ -1,7 +1,8 @@
 // The formatting of messages: a small part of Markdown, and links.
 
 import type { ComponentChildren } from 'preact';
-import type { Message } from './api';
+import type { CustomEmoji, Message } from './api';
+import { EmojiPicture } from './emoji';
 import * as store from './store';
 
 type Style = 'strong' | 'em' | 's';
@@ -9,6 +10,7 @@ type Style = 'strong' | 'em' | 's';
 export type Inline =
   | string
   | { kind: 'code' | 'link' | 'mention'; text: string }
+  | { kind: 'emoji'; text: string; id: string }
   | { kind: Style; children: Inline[] };
 
 type Block =
@@ -20,8 +22,9 @@ type Block =
 /** Marks count only next to a word, so `2 * 3 * 4` and `snake_case_name` stay as they are. */
 const INLINE = new RegExp(
   [
-    // The letters are those that the server allows in names.
-    /(?<![\p{Alphabetic}\p{N}])@(?<name>[\p{Alphabetic}\p{N}._-]+)/u,
+    /(?<![\p{Alphabetic}\p{N}])(?<at>@)(?=\S)/u,
+    // Only the first colon, because the second one may belong to the next emoji.
+    /:(?=(?<emoji>[A-Za-z0-9_-]{2,32}):)/,
     /(?<!`)(?<ticks>`{1,3})(?!`)(?<code>.+?)(?<!`)\k<ticks>(?!`)/,
     /(?<link>https?:\/\/[^\s<>"]*[^\s<>".,:;!?)\]}'*~])/,
     /\*\*(?=\S)(?<strong>.+?)(?<=\S)\*\*(?!\*)/,
@@ -37,29 +40,58 @@ const INLINE = new RegExp(
 /** Nobody needs more, and without a limit a message could be built to stall the app. */
 const MAX_DEPTH = 4;
 
-/** `names` are the people who are mentioned, in lowercase. Others stay plain text. */
-export function parseInline(text: string, names: string[] = [], depth = 0): Inline[] {
+/** The longest of these names with which a text starts, as it is written there. */
+function nameAt(text: string, names: Names): string | undefined {
+  const found = [...names.keys()].filter((name) => {
+    const start = text.slice(0, name.length);
+    return start.toLowerCase() === name && !/^[\p{L}\p{N}]/u.test(text.slice(name.length));
+  });
+  const longest = found.sort((a, b) => b.length - a.length)[0];
+  return longest && text.slice(0, longest.length);
+}
+
+type Names = ReadonlyMap<string, boolean>;
+
+/** What stands for something else in a message. All other names stay plain text. */
+interface Known {
+  /** Who is mentioned, in lowercase, and whether that includes us. */
+  names: Names;
+  /** The ids of guild emoji by their names. */
+  emoji: ReadonlyMap<string, string>;
+}
+const NOTHING: Known = { names: new Map(), emoji: new Map() };
+
+export const emojiByName = (list: CustomEmoji[]) => new Map(list.map((e) => [e.name, e.id]));
+
+export function parseInline(text: string, known: Known = NOTHING, depth = 0): Inline[] {
   if (depth === MAX_DEPTH) return [text];
   const parts: Inline[] = [];
   let end = 0;
   for (const match of text.matchAll(INLINE)) {
-    const { name, code, link, strong, s, star, low } = match.groups!;
-    if (name !== undefined) {
-      // Signs at the end belong to the name or to the sentence.
-      let known = name;
-      while (known && !names.includes(known.toLowerCase())) {
-        known = /[._-]$/.test(known) ? known.slice(0, -1) : '';
-      }
-      if (!known) continue;
+    // Names of groups can have signs in them that mean something elsewhere.
+    if (match.index < end) continue;
+    const { at, emoji, code, link, strong, s, star, low } = match.groups!;
+    if (at !== undefined) {
+      const name = nameAt(text.slice(match.index + 1), known.names);
+      if (!name) continue;
       if (match.index > end) parts.push(text.slice(end, match.index));
-      end = match.index + 1 + known.length;
-      parts.push({ kind: 'mention', text: known });
+      end = match.index + 1 + name.length;
+      parts.push({ kind: 'mention', text: name });
+      continue;
+    }
+    if (emoji !== undefined) {
+      const name = emoji.toLowerCase();
+      const id = known.emoji.get(name);
+      if (!id) continue;
+      if (match.index > end) parts.push(text.slice(end, match.index));
+      end = match.index + name.length + 2;
+      parts.push({ kind: 'emoji', text: name, id });
       continue;
     }
     if (match.index > end) parts.push(text.slice(end, match.index));
     end = match.index + match[0].length;
     const styled = (kind: Style, inner: string) =>
-      parts.push({ kind, children: parseInline(inner, names, depth + 1) });
+      parts.push({ kind, children: parseInline(inner, known, depth + 1) });
     if (code !== undefined) parts.push({ kind: 'code', text: code });
     else if (link !== undefined) parts.push({ kind: 'link', text: link });
     else if (strong !== undefined) styled('strong', strong);
@@ -111,13 +143,26 @@ function parse(body: string, quoted = false): Block[] {
 
 /** A message as people see it. */
 export function Formatted({ message }: { message: Message }) {
-  const names = message.mentions.map((m) => m.name.toLowerCase());
-  if (message.everyone) names.push('everyone');
-  return <div class="body">{showBlocks(parse(message.body), names)}</div>;
+  const own = store.me.value?.id;
+  const names = new Map([
+    ...message.groups.map((g) => {
+      // Not who was in it at that time, because that is only known for all groups together.
+      const home = store.guilds.value.flatMap((h) => h.groups).find((h) => h.id === g.id);
+      const ours = message.in_groups.includes(own ?? '') && home?.member_ids.includes(own ?? '');
+      return [g.name.toLowerCase(), !!ours] as const;
+    }),
+    ...message.mentions.map((m) => [m.name.toLowerCase(), m.id === own] as const),
+  ]);
+  if (message.everyone) names.set('everyone', true);
+  return <FormattedText body={message.body} known={{ names, emoji: emojiByName(message.emoji) }} />;
 }
 
-function showBlocks(blocks: Block[], names: string[]): ComponentChildren {
-  const inline = (text: string) => showInline(parseInline(text, names));
+export function FormattedText({ body, known }: { body: string; known: Known }) {
+  return <div class="body">{showBlocks(parse(body), known)}</div>;
+}
+
+function showBlocks(blocks: Block[], known: Known): ComponentChildren {
+  const inline = (text: string) => showInline(parseInline(text, known), known.names);
   return blocks.map((block, i) => {
     switch (block.kind) {
       case 'text':
@@ -125,7 +170,7 @@ function showBlocks(blocks: Block[], names: string[]): ComponentChildren {
       case 'code':
         return <pre key={i}>{block.text}</pre>;
       case 'quote':
-        return <blockquote key={i}>{showBlocks(block.blocks, names)}</blockquote>;
+        return <blockquote key={i}>{showBlocks(block.blocks, known)}</blockquote>;
       case 'list': {
         const items = block.items.map((item, n) => <li key={n}>{inline(item)}</li>);
         return block.start === null ? (
@@ -140,30 +185,49 @@ function showBlocks(blocks: Block[], names: string[]): ComponentChildren {
   });
 }
 
-function showInline(parts: Inline[]): ComponentChildren {
+function showInline(parts: Inline[], names: Names): ComponentChildren {
   return parts.map((part, i) => {
     if (typeof part === 'string') return part;
     switch (part.kind) {
       case 'code':
         return <code key={i}>{part.text}</code>;
+      case 'emoji':
+        return <EmojiPicture key={i} emoji={{ id: part.id, name: part.text }} />;
       case 'mention': {
-        const wanted = part.text.toLowerCase();
-        const own = wanted === 'everyone' || wanted === store.me.value?.name.toLowerCase();
+        const own = names.get(part.text.toLowerCase());
         return (
           <span key={i} class={`mention ${own ? 'own' : ''}`}>
             @{part.text}
           </span>
         );
       }
-      case 'link':
+      case 'link': {
+        const message = store.linkedMessage(part.text);
+        if (message) {
+          return (
+            <a
+              key={i}
+              href={part.text}
+              onClick={(e) => {
+                // With these, the browser opens it in another tab or window.
+                if (e.ctrlKey || e.metaKey || e.shiftKey) return;
+                e.preventDefault();
+                void store.followLink(message);
+              }}
+            >
+              Link to a message
+            </a>
+          );
+        }
         return (
           <a key={i} href={part.text} target="_blank" rel="noopener noreferrer">
             {part.text}
           </a>
         );
+      }
       default: {
         const Tag = part.kind;
-        return <Tag key={i}>{showInline(part.children)}</Tag>;
+        return <Tag key={i}>{showInline(part.children, names)}</Tag>;
       }
     }
   });
@@ -196,6 +260,7 @@ function plainInline(parts: Inline[]): string {
   return parts
     .map((part) => {
       if (typeof part === 'string') return part;
+      if (part.kind === 'emoji') return `:${part.text}:`;
       return 'text' in part ? part.text : plainInline(part.children);
     })
     .join('');

@@ -6,6 +6,7 @@ import { api, type User } from './api';
 import { Icon } from './icons';
 import { PingCount } from './mention';
 import { Avatar } from './profile';
+import { StatusSigns } from './status';
 import * as store from './store';
 
 /** On top of the list of guilds. */
@@ -43,6 +44,7 @@ export function Conversations() {
             >
               {c.kind === 'group' ? <Icon name="people" /> : <Avatar name={title} presence />}
               <span class="name">{title}</span>
+              {c.kind === 'direct' && <StatusSigns name={title} />}
               <PingCount count={store.pings.value.get(c.id) ?? 0} />
             </button>
           </li>
