@@ -81,6 +81,11 @@ Files are stored in the database, so whatever backs up the `mongo` volume covers
 size, so keep an eye on the free space. One file can have 50 MB, which `MAX_UPLOAD_MB` in `.env` changes. A
 proxy in front of the app may have a limit of its own.
 
+### Voice and video clips
+
+The microphone next to the input records a voice or video clip of up to 5 minutes, to listen to before it is
+sent. A clip is a file like any other: a minute of voice takes about 0.5 MB, a minute of video about 8 MB.
+
 ### Later
 
 The menu of a message can save it for later or remind you of it, and the clock next to the input sends a
@@ -314,6 +319,8 @@ conflicting offers to untangle. All media uses a single UDP port.
 - Searching goes through the messages one by one. Among 300,000 of them, common words were found at once and
   rare ones took 2 seconds. Millions would need a search index.
 - Files are passed on as they are. Photos can contain the place where they were taken.
+- Clips are sent the way the browser recorded them. Most record MP4, which plays everywhere. Firefox records
+  WebM, which old iPhones cannot play.
 - Voice can still cut out on phones while the app is in the background.
 - There is no TURN server, so voice fails on networks that block UDP.
 - After 10 wrong passwords a name is locked for 15 minutes. Someone could use that to keep another

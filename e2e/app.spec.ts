@@ -1636,6 +1636,96 @@ test('people see pictures, who is there and who is writing', async ({ browser })
   expect([...ada.errors, ...bob.errors]).toEqual([]);
 });
 
+test('voice and video clips can be recorded and played', async ({ browser }) => {
+  const { people } = await newCrew(browser, 'ada', 'bob');
+  const [ada, bob] = people as [Person, Person];
+  const id = unique();
+  const dialog = ada.page.getByRole('dialog', { name: 'Record a clip' });
+  const record = ada.page.getByRole('button', { name: 'Record a clip' });
+  const button = (name: string) => dialog.getByRole('button', { name, exact: true });
+  const shot = async (name: string) => {
+    if (process.env.SHOTS) await ada.page.screenshot({ path: `${process.env.SHOTS}/clip-${name}.png` });
+  };
+  /** How long it is, and whether it really plays. */
+  const plays = (player: ReturnType<Page['locator']>) =>
+    player.evaluate(async (media: HTMLMediaElement) => {
+      while (!Number.isFinite(media.duration) || media.currentTime > 0.1) await new Promise((r) => setTimeout(r, 50));
+      const { duration } = media;
+      media.muted = true;
+      await media.play();
+      await new Promise((done) => (media.onended = done));
+      return duration;
+    });
+
+  await record.click();
+  await shot('choice');
+  await button('Voice').click();
+  await expect(dialog.getByRole('timer')).toContainText('0:02');
+  await shot('voice');
+  await ada.page.keyboard.press('Escape');
+  await button('Stop').click();
+  await expect(dialog.getByLabel('Your clip')).toBeVisible();
+  await shot('review');
+  await button('Send').click();
+  await expect(dialog).toHaveCount(0);
+  const voice = bob.page.locator('article audio');
+  await expect(voice).toHaveAccessibleName(/^Voice clip\.(mp4|webm)$/);
+  const length = await plays(voice);
+  expect(length).toBeGreaterThan(1.5);
+  expect(length).toBeLessThan(6);
+
+  // With text in the message already, the clip waits next to it. A bad take is recorded again.
+  await ada.page.getByRole('textbox', { name: /^Message #/ }).fill(`look ${id}`);
+  await record.click();
+  await button('Video').click();
+  const own = dialog.getByLabel('Your camera');
+  await expect.poll(() => own.evaluate((v: HTMLVideoElement) => v.videoWidth)).toBeGreaterThan(0);
+  await shot('camera');
+  for (const last of [false, true]) {
+    await button('Start recording').click();
+    await expect(dialog.getByRole('timer')).toContainText('0:01');
+    await button('Stop').click();
+    if (!last) await button('Record again').click();
+  }
+  await button('Add to message').click();
+  await expect(dialog).toHaveCount(0);
+  await expect(ada.page.getByRole('list', { name: 'Files to send' }).getByRole('listitem')).toHaveCount(1);
+  await ada.page.getByRole('button', { name: 'Send' }).click();
+  const video = bob.page.locator('article').filter({ hasText: `look ${id}` }).locator('video');
+  expect(await plays(video)).toBeGreaterThan(0.5);
+  if (process.env.SHOTS) await bob.page.screenshot({ path: `${process.env.SHOTS}/clip-sent.png` });
+
+  // The devices are off again, also after a recording that is thrown away.
+  await ada.page.evaluate(() => {
+    const ask = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+    navigator.mediaDevices.getUserMedia = async (wanted) => ((window as any).stream = await ask(wanted));
+  });
+  await record.click();
+  await button('Video').click();
+  await button('Start recording').click();
+  const live = () =>
+    ada.page.evaluate(() => (window as any).stream.getTracks().filter((t: any) => t.readyState === 'live').length);
+  expect(await live()).toBe(2);
+  await button('Discard').click();
+  await expect(dialog).toHaveCount(0);
+  await expect.poll(live).toBe(0);
+  await expect(ada.page.getByRole('list', { name: 'Files to send' })).toHaveCount(0);
+
+  // Without permission it says so, and the choice stays.
+  await ada.page.evaluate(() => {
+    navigator.mediaDevices.getUserMedia = () => Promise.reject(new DOMException('no', 'NotAllowedError'));
+  });
+  await record.click();
+  await button('Voice').click();
+  await expect(dialog.getByRole('alert')).toHaveText('The microphone is blocked for this site');
+  await button('Cancel').click();
+  await expect(dialog).toHaveCount(0);
+  await ada.page.setViewportSize({ width: 360, height: 700 });
+  if (process.env.SHOTS) await ada.page.waitForTimeout(500);
+  await shot('phone');
+  expect([...ada.errors, ...bob.errors]).toEqual([]);
+});
+
 test('guilds have emoji of their own', async ({ browser }) => {
   const { people, guild, name } = await newCrew(browser, 'ada', 'bob');
   const [ada, bob] = people as [Person, Person];

@@ -3,6 +3,7 @@
 import { useSignal } from '@preact/signals';
 import { useEffect, useRef } from 'preact/hooks';
 import { type Attachment, api, uploadFile } from './api';
+import { Player } from './clip';
 import { Icon } from './icons';
 import * as store from './store';
 
@@ -220,16 +221,14 @@ function FileView({ file }: { file: Attachment }) {
   }
   const [type] = file.kind.split('/');
   if (!broken.value && (type === 'video' || type === 'audio')) {
-    const props = {
-      controls: true,
-      preload: 'metadata',
-      src: address,
-      'aria-label': file.name,
-      onError: () => (broken.value = true),
-    } as const;
     return (
       <figure>
-        {type === 'video' ? <video {...props} playsInline /> : <audio {...props} />}
+        <Player
+          video={type === 'video'}
+          src={address}
+          label={file.name}
+          onError={() => (broken.value = true)}
+        />
         <figcaption>
           <FileLink file={file} />
         </figcaption>

@@ -2,6 +2,7 @@ import { useSignal } from '@preact/signals';
 import type { ComponentChildren } from 'preact';
 import { useEffect, useLayoutEffect, useMemo, useRef } from 'preact/hooks';
 import type { Channel, Message } from './api';
+import { ClipButton } from './clip';
 import { ReactionPicker, reactionName, ReactionSign } from './emoji';
 import { AttachButton, DropArea, Files, useUploads } from './files';
 import { copyLink, forward, ForwardedMessage } from './forward';
@@ -416,11 +417,12 @@ function Composer({ channel, label, focus, main, editing, onSend, onCancel }: Co
     el.style.height = `${el.scrollHeight}px`;
   }
 
-  async function submit() {
+  /** Whether the files got there, also when the message then could not be sent. */
+  async function submit(): Promise<boolean> {
     const el = input.current!;
     const something = () =>
       el.value.trim() || uploads.list.value.length || editing?.files.length || editing?.forwarded;
-    if (!something() || busy.value) return;
+    if (!something() || busy.value) return false;
     busy.value = true;
     suggestions.close();
     const files = await uploads.finish();
@@ -435,6 +437,14 @@ function Composer({ channel, label, focus, main, editing, onSend, onCancel }: Co
       }
     }
     busy.value = false;
+    return files !== null;
+  }
+
+  async function addClip(file: File, send: boolean): Promise<boolean> {
+    const before = uploads.list.value.length;
+    uploads.add([file]);
+    if (uploads.list.value.length === before) return false;
+    return send ? submit() : (await uploads.finish()) !== null;
   }
 
   async function schedule() {
@@ -507,6 +517,12 @@ function Composer({ channel, label, focus, main, editing, onSend, onCancel }: Co
           }
         }}
       />
+      {!editing && (
+        <ClipButton
+          sends={() => !input.current!.value.trim() && !uploads.list.value.length}
+          onDone={addClip}
+        />
+      )}
       {main && (
         <button type="button" class="icon-button" aria-label="Schedule" title="Send later" onClick={schedule}>
           <Icon name="clock" />

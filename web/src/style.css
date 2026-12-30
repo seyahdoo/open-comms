@@ -1636,6 +1636,70 @@ dialog.search {
   margin: 8px 0 4px;
 }
 
+dialog.clip[open] {
+  display: grid;
+  gap: 16px;
+}
+
+.clip video {
+  width: 100%;
+  max-height: 50vh;
+  border-radius: 8px;
+  background: #000;
+}
+
+.clip video.mirror {
+  transform: scaleX(-1);
+}
+
+.clip audio {
+  width: 100%;
+}
+
+.clip-kinds {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.clip-kinds button {
+  display: grid;
+  justify-items: center;
+  gap: 6px;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--raised);
+  font-weight: 600;
+}
+
+.clip-time {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 20px;
+  font-variant-numeric: tabular-nums;
+}
+
+.recording-dot {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--danger);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .recording-dot {
+    animation: recording 1.2s ease-in-out infinite alternate;
+  }
+}
+
+@keyframes recording {
+  to {
+    opacity: 0.3;
+  }
+}
+
 /* Voice */
 
 .voice {
@@ -1879,6 +1943,23 @@ dialog.search {
 
   .composer {
     margin-inline: 8px;
+  }
+}
+
+/* The buttons go below the text, which would have little room next to them. */
+@media (max-width: 480px) {
+  .composer textarea {
+    flex: 1 0 100%;
+    order: -1;
+  }
+
+  .composer .pending,
+  .composer .format-bar {
+    order: -2;
+  }
+
+  .composer > .icon-button:last-child {
+    margin-left: auto;
   }
 }
 
