@@ -19,12 +19,13 @@ class CallService : Service() {
     data class Call(val name: String, val microphone: Boolean, val earpiece: Boolean)
 
     private var nearEar: PowerManager.WakeLock? = null
+    /** Whether it was told to stop. A new one may be starting by the time that has happened. */
+    private var stopped = false
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate()
-        running = this
         val power = getSystemService(PowerManager::class.java)
         if (power.isWakeLockLevelSupported(PowerManager.PROXIMITY_SCREEN_OFF_WAKE_LOCK)) {
             nearEar = power.newWakeLock(PowerManager.PROXIMITY_SCREEN_OFF_WAKE_LOCK, "open-comms:ear")
@@ -34,7 +35,8 @@ class CallService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == HANG_UP) MainActivity.current?.hangUp()
-        update()
+        // Starts can still arrive afterwards, which the new one takes care of.
+        if (!stopped) update()
         return START_NOT_STICKY
     }
 
@@ -47,18 +49,30 @@ class CallService : Service() {
             else -> ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
         }
         try {
-            ServiceCompat.startForeground(this, Notifications.CALL_ID, Notifications.call(this, now.name), type)
+            showNotification(now, type)
         } catch (e: RuntimeException) {
-            // For example, the app left the screen before the call was there.
-            Log.w("OpenComms", "The call may stop in the background", e)
+            // For example, the app left the screen before the call was there. Without any
+            // notification, the system would end the app.
+            Log.w("OpenComms", "The microphone may stop in the background", e)
+            showNotification(now, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
         }
+        running = this
         if (now.earpiece) nearEar?.acquire(LONGEST_CALL)
         else if (nearEar?.isHeld == true) nearEar?.release(PowerManager.RELEASE_FLAG_WAIT_FOR_NO_PROXIMITY)
-        if (call == null) stopSelf()
+        if (call == null) stop()
     }
 
-    override fun onDestroy() {
+    private fun stop() {
+        stopped = true
         running = null
+        stopSelf()
+    }
+
+    private fun showNotification(now: Call, type: Int) =
+        ServiceCompat.startForeground(this, Notifications.CALL_ID, Notifications.call(this, now.name), type)
+
+    override fun onDestroy() {
+        if (running === this) running = null
         if (nearEar?.isHeld == true) nearEar?.release(PowerManager.RELEASE_FLAG_WAIT_FOR_NO_PROXIMITY)
         super.onDestroy()
     }
@@ -67,6 +81,7 @@ class CallService : Service() {
         private const val HANG_UP = "hang_up"
         private const val LONGEST_CALL = 12 * 60 * 60 * 1000L
 
+        /** Only once it has its notification. The system ends apps that stop a service before that. */
         private var running: CallService? = null
         private var call: Call? = null
 
@@ -81,11 +96,11 @@ class CallService : Service() {
             }
         }
 
-        fun end(context: Context) {
+        fun end() {
             if (call == null) return
             call = null
             // One that is only just starting ends by itself.
-            if (running != null) context.stopService(Intent(context, CallService::class.java))
+            running?.stop()
         }
 
         fun hangUp(context: Context): Intent = Intent(context, CallService::class.java).setAction(HANG_UP)

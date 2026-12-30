@@ -93,6 +93,22 @@ try {
   });
   const menu = phone.getByRole('button', { name: 'Channels', exact: true });
 
+  // The app must not stop its service while the system is still starting it.
+  await step('survives calls that end right away', async () => {
+    const before = shell(`pidof ${APP}`);
+    await phone.evaluate(async () => {
+      for (let i = 0; i < 60; i++) {
+        openCommsApp.postMessage(JSON.stringify({ type: 'call', name: 'Short', microphone: true, earpiece: false }));
+        await new Promise((resolve) => setTimeout(resolve, i % 20));
+        openCommsApp.postMessage(JSON.stringify({ type: 'call_ended' }));
+        await new Promise((resolve) => setTimeout(resolve, (i * 7) % 50));
+      }
+    });
+    await sleep(3000);
+    assert.equal(shell(`pidof ${APP}`), before);
+    assert.doesNotMatch(shell(`dumpsys activity services ${APP}`), /isForeground=true/);
+  });
+
   await step('joins a call', async () => {
     if (await menu.isVisible()) await menu.click();
     await phone.getByRole('button', { name: 'Lounge', exact: true }).first().click();

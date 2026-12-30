@@ -262,7 +262,7 @@ class MainActivity : ComponentActivity() {
                     message.getBoolean("earpiece"),
                 ),
             )
-            "call_ended" -> CallService.end(this)
+            "call_ended" -> CallService.end()
             "subscribe" -> subscribe(message.getString("key"))
             "unsubscribe" -> PushReceiver.unregister(this)
         }
@@ -322,7 +322,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         if (current === this) current = null
-        CallService.end(this)
+        CallService.end()
         frame.removeAllViews()
         web.destroy()
         super.onDestroy()
@@ -356,7 +356,7 @@ class MainActivity : ComponentActivity() {
             failed = false
             ready = false
             page = null
-            CallService.end(this@MainActivity)
+            CallService.end()
         }
 
         override fun onPageFinished(view: WebView, url: String) {
