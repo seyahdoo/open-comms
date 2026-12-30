@@ -229,7 +229,7 @@ class MainActivity : ComponentActivity() {
         gravity = Gravity.CENTER
         setBackgroundColor(getColor(R.color.brand))
         visibility = View.GONE
-        val text = TextView(context).apply {
+        val label = TextView(context).apply {
             text = "Cannot reach ${server.host}"
             textSize = 18f
             setTextColor(Color.WHITE)
@@ -239,7 +239,7 @@ class MainActivity : ComponentActivity() {
             text = "Try again"
             setOnClickListener { web.reload() }
         }
-        addView(text, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
+        addView(label, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
         addView(button, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
     }
 

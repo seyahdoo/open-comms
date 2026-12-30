@@ -350,6 +350,38 @@ guild together. Everyone in a group chat can name it and add people, who can the
 written before. Only the people in a conversation can see it, in the app; whoever runs the server can
 read the database.
 
+### Apps for phones
+
+These show the same app as the browser and add what phones do not let web apps do:
+
+| | Android | iPhone |
+| --- | --- | --- |
+| Calls go on while the app is in the background or the screen is off | yes | yes |
+| The screen turns off while the phone is at the ear | yes | yes |
+| Notifications | yes | no, see below |
+| Rings like a phone for calls, also when locked, with "Answer" and "Decline" | yes | no |
+
+They are not in the stores. The newest ones are always here:
+
+- [open-comms.apk](https://github.com/seyahdoo/open-comms/releases/download/apps/open-comms.apk) for Android 10 or
+  later. Open it on the phone and allow the browser to install apps.
+- [open-comms.ipa](https://github.com/seyahdoo/open-comms/releases/download/apps/open-comms.ipa) for iOS 17 or later.
+
+The interface comes from the server, so it is always up to date. The apps themselves only have to be installed again when
+something in `apps/` changes.
+
+**Installing on an iPhone** takes a computer and an Apple account, which can be a free one:
+
+1. Install [Sideloadly](https://sideloadly.io) and, on Windows, iTunes from Apple's website, not the one from the
+   Microsoft Store.
+2. Connect the iPhone with a cable, drop the `.ipa` on Sideloadly, enter the Apple account and start.
+3. On the iPhone, turn on Settings > Privacy & Security > Developer Mode, and trust the account under
+   Settings > General > VPN & Device Management.
+
+With a free account, Apple lets the app work for 7 days. Sideloadly can renew it by itself while the computer is on and the
+iPhone is in the same Wi-Fi. Free accounts also cannot have notifications in their apps. The web app on the Home Screen
+can (see the next section), and can stay installed next to this one.
+
 ### As an app, with notifications
 
 Both need HTTPS with a proper certificate (or localhost). The buttons are at the top of the channel list.
@@ -464,6 +496,30 @@ npm --prefix e2e test
 docker compose -p open-comms-test down -v
 ```
 
+### The apps for phones
+
+GitHub builds them for every pull request that changes them, tries them on a simulated Android phone and iPhone against a
+real server, and publishes them from `main`. To build them yourself:
+
+```
+cd apps/android && ./gradlew assembleDebug    # needs the Android SDK
+cd apps/ios && xcodegen                       # then open OpenComms.xcodeproj, on a Mac
+```
+
+For another server, change `serverUrl` in `apps/android/gradle.properties` and `SERVER_URL` in `apps/ios/project.yml`.
+
+Android only updates an app that is signed with the same key as before. Without a key, every build gets a new one, and the
+old app has to be removed first. This makes a key, on any machine with Docker:
+
+```
+docker run --rm -it -v "$PWD:/key" -w /key eclipse-temurin:21 keytool -genkeypair -keystore open-comms.keystore \
+  -alias open-comms -keyalg RSA -keysize 4096 -validity 20000 -dname CN=OpenComms
+base64 -w0 open-comms.keystore
+```
+
+Put the output of the last line into a repository secret named `ANDROID_KEYSTORE` (Settings > Secrets and variables >
+Actions on GitHub) and the password into `ANDROID_KEYSTORE_PASSWORD`. Keep the file and the password somewhere safe.
+
 ## How it fits together
 
 | Path | What it is |
@@ -520,6 +576,8 @@ docker compose -p open-comms-test down -v
 | `web/src/forward.tsx` | Links to messages, and forwarding them |
 | `web/src/direct.tsx` | Direct messages and group chats |
 | `web/src/device.ts` | Installing the app, and turning on notifications |
+| `web/src/native.ts` | What the page and the apps for phones tell each other |
+| `apps/android/`, `apps/ios/` | The apps for phones, which show the page |
 | `web/public/sw.js` | Shows the notifications, also while the app is closed |
 | `web/src/voice.ts` | The client's side of voice and video |
 | `web/src/voice-view.tsx`, `voice-buttons.tsx`, `voice-person.tsx` | What a call looks like, its buttons, and the options for a person |
@@ -527,7 +585,7 @@ docker compose -p open-comms-test down -v
 | `web/src/soundboard.tsx` | Playing and adding sounds |
 | `web/src/microphone.ts`, `microphone-filter.ts` | Takes noise out of the microphone with [RNNoise](https://github.com/xiph/rnnoise), and notices when someone speaks |
 | `web/src/sound.ts` | Plays the call, on the loudspeaker or the earpiece |
-| `e2e/` | Browser tests |
+| `e2e/` | Browser tests, and in `e2e/apps/` those of the app for Android |
 
 Voice uses two WebRTC connections per person: one to send, which only the browser offers, and one to
 receive, which only the server offers. Because neither can be offered from both ends, there are no
@@ -537,11 +595,11 @@ conflicting offers to untangle. All media uses a single UDP port.
 
 - Everyone in a call receives every camera, at up to 0.7 Mbit/s each. With 4 cameras on in a call of 4, the
   server sends up to 8.4 Mbit/s, with 8 in a call of 8 about 39. Home connections often have less upload.
-- Phone browsers cannot share their screen; they can watch. Which kinds of sound can be shared depends
+- Phones cannot share their screen; they can watch. Which kinds of sound can be shared depends
   on the browser and system.
 - Notifications stop when a login ends, which is after 30 days, until the person signs in again.
-- Earpiece or loudspeaker can be chosen during a call on iPhones with iOS 26 or later, and in Chrome on
-  Android. The screen stays on at the ear, because web apps cannot turn it off.
+- Earpiece or loudspeaker can be chosen during a call on iPhones with iOS 26 or later, and on Android in Chrome and in
+  the app. In browsers, the screen stays on at the ear.
 - Searching goes through the messages one by one. Among 300,000 of them, common words were found at once and
   rare ones took 2 seconds. Millions would need a search index.
 - One time of a repeating event cannot be moved. Skip it, and plan a single event instead.
@@ -549,7 +607,7 @@ conflicting offers to untangle. All media uses a single UDP port.
 - Files are passed on as they are. Photos can contain the place where they were taken.
 - Clips are sent the way the browser recorded them. Most record MP4, which plays everywhere. Firefox records
   WebM, which old iPhones cannot play.
-- Voice can still cut out on phones while the app is in the background.
+- In phone browsers and web apps, voice can cut out in the background. The apps for phones keep it going.
 - There is no TURN server, so voice fails on networks that block UDP.
 - After 10 wrong passwords a name is locked for 15 minutes. Someone could use that to keep another
   person from signing in, though not to sign them out, and a recovery code or reset link still works.
