@@ -25,10 +25,12 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::{
-    App, chat,
+    App, chat, devices,
     error::{Error, Result, is_duplicate},
     guild, mention,
     push::Subscription,
+    recovery,
+    second_factor::{self, SecondFactor},
 };
 
 const COOKIE: &str = "oc_session";
@@ -38,16 +40,24 @@ const MAX_ATTEMPTS: u32 = 10;
 const ATTEMPT_WINDOW: Duration = Duration::from_secs(15 * 60);
 
 #[derive(Serialize, Deserialize)]
-struct UserDoc {
-    _id: ObjectId,
-    name: String,
+pub struct UserDoc {
+    pub _id: ObjectId,
+    pub name: String,
     /// Lowercased name, unique, so "Ada" and "ada" cannot both exist.
-    name_key: String,
+    pub name_key: String,
     password: String,
     created_at: DateTime,
     /// The guilds this person is in. Only guild.rs changes it afterwards.
     #[serde(default)]
     guilds: Vec<ObjectId>,
+    /// Hashes of the recovery codes that have not been used, see recovery.rs.
+    #[serde(default)]
+    pub recovery_codes: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub second_factor: Option<SecondFactor>,
+    /// A secret for `second_factor` that has not been confirmed yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new_second_factor: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -56,6 +66,14 @@ pub struct SessionDoc {
     pub user_id: ObjectId,
     name: String,
     expires_at: DateTime,
+    /// How the browser describes itself. This and the times are missing in older sessions.
+    #[serde(default)]
+    pub browser: Option<String>,
+    #[serde(default)]
+    pub created_at: Option<DateTime>,
+    /// When it was last used, to within `devices::SEEN_EVERY`.
+    #[serde(default)]
+    pub seen_at: Option<DateTime>,
     /// Where notifications for this device go. Part of the session, so that they end with it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub push: Option<Subscription>,
@@ -84,11 +102,18 @@ pub struct User {
     session: String,
 }
 
-/// All login sessions of a user have ended, except one.
+/// Login sessions of a user have ended.
 #[derive(Clone)]
 pub struct Revoked {
     user_id: ObjectId,
-    except: String,
+    which: Which,
+}
+
+#[derive(Clone)]
+enum Which {
+    All,
+    One(String),
+    AllExcept(String),
 }
 
 impl User {
@@ -98,8 +123,31 @@ impl User {
 }
 
 impl Revoked {
+    pub fn one(user_id: ObjectId, session: String) -> Self {
+        let which = Which::One(session);
+        Self { user_id, which }
+    }
+
+    pub fn all(user_id: ObjectId) -> Self {
+        let which = Which::All;
+        Self { user_id, which }
+    }
+
+    /// All but the one that this user is using.
+    pub fn others(user: &User) -> Self {
+        Self {
+            user_id: user.id,
+            which: Which::AllExcept(user.session.clone()),
+        }
+    }
+
     pub fn applies_to(&self, user: &User) -> bool {
-        user.id == self.user_id && user.session != self.except
+        user.id == self.user_id
+            && match &self.which {
+                Which::All => true,
+                Which::One(session) => user.session == *session,
+                Which::AllExcept(session) => user.session != *session,
+            }
     }
 }
 
@@ -109,7 +157,7 @@ pub struct Attempts(Mutex<HashMap<String, (u32, Instant)>>);
 
 impl Attempts {
     /// Counts before the check, so parallel guesses cannot slip through.
-    fn begin(&self, name_key: &str) -> Result<()> {
+    pub fn begin(&self, name_key: &str) -> Result<()> {
         let mut names = self.0.lock().expect("attempts lock");
         if names.len() > 10_000 {
             names.retain(|_, (_, since)| since.elapsed() < ATTEMPT_WINDOW);
@@ -134,18 +182,21 @@ impl Attempts {
     }
 }
 
+/// The own account.
 #[derive(Serialize)]
 pub struct UserJson {
     id: String,
     name: String,
+    runs_server: bool,
 }
 
-impl From<User> for UserJson {
-    fn from(u: User) -> Self {
-        Self {
-            id: u.id.to_hex(),
-            name: u.name,
-        }
+impl UserJson {
+    async fn load(db: &Database, id: ObjectId, name: String) -> Result<Self> {
+        Ok(Self {
+            id: id.to_hex(),
+            name,
+            runs_server: recovery::runs_server(db, id).await?,
+        })
     }
 }
 
@@ -153,6 +204,8 @@ impl From<User> for UserJson {
 pub struct Credentials {
     name: String,
     password: String,
+    /// The second factor, for those who have one.
+    code: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -182,7 +235,7 @@ pub async fn prepare(db: &Database) -> mongodb::error::Result<()> {
     Ok(())
 }
 
-fn users(db: &Database) -> mongodb::Collection<UserDoc> {
+pub fn users(db: &Database) -> mongodb::Collection<UserDoc> {
     db.collection("users")
 }
 
@@ -212,6 +265,9 @@ pub async fn register(
         password: hash_password(&app, input.password).await?,
         created_at: DateTime::now(),
         guilds: vec![guild_id],
+        recovery_codes: Vec::new(),
+        second_factor: None,
+        new_second_factor: None,
     };
     let invite = take_invite(&app.db, &input.invite).await?;
     if let Err(e) = users(&app.db).insert_one(&user).await {
@@ -224,6 +280,7 @@ pub async fn register(
         });
     }
     guild::own_if_first(&app.db, user._id, guild_id).await?;
+    recovery::run_if_first(&app.db, user._id).await?;
     chat::update_audiences(&app, guild_id).await?;
     start_session(&app, &headers, StatusCode::CREATED, user._id, user.name).await
 }
@@ -248,8 +305,15 @@ pub async fn login(
         hash_password(&app, input.password).await?;
         return Err(wrong());
     };
-    if !verify_password(&app, input.password, user.password).await? {
+    if !verify_password(&app, input.password, user.password.clone()).await? {
         return Err(wrong());
+    }
+    if user.second_factor.is_some() {
+        // Still counts as an attempt, until the code is right too.
+        let Some(code) = input.code else {
+            return Ok(second_factor::NEEDED.into_response());
+        };
+        second_factor::check(&app, &user, &code, true).await?;
     }
     app.attempts.succeeded(&name_key);
     start_session(&app, &headers, StatusCode::OK, user._id, user.name).await
@@ -349,32 +413,73 @@ pub async fn change_password(
     Json(input): Json<PasswordChange>,
 ) -> Result<StatusCode> {
     check_new_password(&input.new)?;
-    let stored = users(&app.db)
-        .find_one(doc! { "_id": user.id })
-        .await?
-        .ok_or(Error::NotFound("This account no longer exists"))?;
+    confirm_password(&app, &user, input.current).await?;
+    let hash = hash_password(&app, input.new).await?;
+    set_password(&app, user.id, hash, Some(&user)).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn account(db: &Database, id: ObjectId) -> Result<UserDoc> {
+    let found = users(db).find_one(doc! { "_id": id }).await?;
+    found.ok_or(Error::NotFound("This account no longer exists"))
+}
+
+#[derive(Deserialize)]
+pub struct Confirmation {
+    password: String,
+    /// The second factor, for those who have one.
+    code: Option<String>,
+}
+
+/// Checks that it is really the owner of the account, before something that an open app is
+/// not enough for.
+pub async fn confirm(app: &App, user: &User, input: Confirmation) -> Result<UserDoc> {
+    let account = confirm_password(app, user, input.password).await?;
+    if account.second_factor.is_some() {
+        app.attempts.begin(&account.name_key)?;
+        second_factor::check(app, &account, &input.code.unwrap_or_default(), true).await?;
+        app.attempts.succeeded(&account.name_key);
+    }
+    Ok(account)
+}
+
+async fn confirm_password(app: &App, user: &User, password: String) -> Result<UserDoc> {
+    let stored = account(&app.db, user.id).await?;
     app.attempts.begin(&stored.name_key)?;
-    if input.current.len() > 256 || !verify_password(&app, input.current, stored.password).await? {
+    let hash = stored.password.clone();
+    if password.len() > 256 || !verify_password(app, password, hash).await? {
         return Err(Error::Invalid("The current password is wrong"));
     }
-    app.attempts.succeeded(&stored.name_key);
+    if stored.second_factor.is_none() {
+        app.attempts.succeeded(&stored.name_key);
+    }
+    Ok(stored)
+}
 
-    let hash = hash_password(&app, input.new).await?;
-    users(&app.db)
-        .update_one(
-            doc! { "_id": user.id },
-            doc! { "$set": { "password": hash } },
-        )
-        .await?;
-    sessions(&app.db)
-        .delete_many(doc! { "user_id": user.id, "_id": { "$ne": &user.session } })
-        .await?;
-    // An error only means that nobody is connected.
-    let _ = app.revoked.send(Revoked {
-        user_id: user.id,
-        except: user.session,
+/// Replaces the password and signs out all devices, except the one that `keep` is using.
+pub async fn set_password(
+    app: &App,
+    id: ObjectId,
+    hash: String,
+    keep: Option<&User>,
+) -> Result<UserDoc> {
+    let user = users(&app.db)
+        .find_one_and_update(doc! { "_id": id }, doc! { "$set": { "password": hash } })
+        .await?
+        .ok_or(Error::NotFound("This account no longer exists"))?;
+    recovery::cancel_resets(&app.db, id).await?;
+    let mut ended = doc! { "user_id": id };
+    if let Some(keep) = keep {
+        ended.insert("_id", doc! { "$ne": &keep.session });
+    }
+    sessions(&app.db).delete_many(ended).await?;
+    app.revoke(match keep {
+        Some(keep) => Revoked::others(keep),
+        None => Revoked::all(id),
     });
-    Ok(StatusCode::NO_CONTENT)
+    // Whoever tried to guess the old one does not lock out the owner.
+    app.attempts.succeeded(&user.name_key);
+    Ok(user)
 }
 
 /// For the server's administrator: `open-comms reset-password NAME`.
@@ -383,7 +488,10 @@ pub async fn reset_password(db: &Database, name: &str) -> anyhow::Result<()> {
     let user = users(db)
         .find_one_and_update(
             doc! { "name_key": name.trim().to_lowercase() },
-            doc! { "$set": { "password": hash(&password)? } },
+            doc! {
+                "$set": { "password": hash(&password)? },
+                "$unset": { "second_factor": "" },
+            },
         )
         .await?;
     let Some(user) = user else {
@@ -392,22 +500,30 @@ pub async fn reset_password(db: &Database, name: &str) -> anyhow::Result<()> {
     sessions(db)
         .delete_many(doc! { "user_id": user._id })
         .await?;
+    recovery::cancel_resets(db, user._id).await?;
     println!("New password for {}: {password}", user.name);
+    if user.second_factor.is_some() {
+        println!("Two-factor sign-in is now off for this account.");
+    }
     Ok(())
 }
 
 pub async fn logout(State(app): State<App>, headers: HeaderMap) -> Result<Response> {
     if let Some(token) = session_token(&headers) {
-        sessions(&app.db)
-            .delete_one(doc! { "_id": digest(token) })
+        let ended = sessions(&app.db)
+            .find_one_and_delete(doc! { "_id": digest(token) })
             .await?;
+        if let Some(session) = ended {
+            // For other tabs.
+            app.revoke(Revoked::one(session.user_id, session._id));
+        }
     }
     let clear = format!("{COOKIE}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0");
     Ok((StatusCode::NO_CONTENT, [(header::SET_COOKIE, clear)]).into_response())
 }
 
-pub async fn me(user: User) -> Json<UserJson> {
-    Json(user.into())
+pub async fn me(State(app): State<App>, user: User) -> Result<Json<UserJson>> {
+    Ok(Json(UserJson::load(&app.db, user.id, user.name).await?))
 }
 
 impl FromRequestParts<App> for User {
@@ -421,6 +537,15 @@ impl FromRequestParts<App> for User {
             .find_one(doc! { "_id": &id, "expires_at": { "$gt": DateTime::now() } })
             .await?
             .ok_or_else(signed_out)?;
+        let now = DateTime::now();
+        let is_old = |at: DateTime| at.saturating_add_duration(devices::SEEN_EVERY) < now;
+        if session.seen_at.is_none_or(is_old) {
+            // Browsers change how they describe themselves when they are updated.
+            let now = doc! { "browser": browser(&parts.headers), "seen_at": now };
+            sessions(&app.db)
+                .update_one(doc! { "_id": &id }, doc! { "$set": now })
+                .await?;
+        }
         Ok(User {
             id: session.user_id,
             name: session.name,
@@ -429,7 +554,7 @@ impl FromRequestParts<App> for User {
     }
 }
 
-async fn start_session(
+pub async fn start_session(
     app: &App,
     headers: &HeaderMap,
     status: StatusCode,
@@ -444,6 +569,9 @@ async fn start_session(
             user_id,
             name: name.clone(),
             expires_at: DateTime::now().saturating_add_duration(lifetime),
+            browser: browser(headers),
+            created_at: Some(DateTime::now()),
+            seen_at: Some(DateTime::now()),
             push: None,
         })
         .await?;
@@ -458,11 +586,13 @@ async fn start_session(
         if https { "; Secure" } else { "" },
     );
     let cookie = HeaderValue::from_str(&cookie).expect("cookie is ASCII");
-    let body = Json(UserJson {
-        id: user_id.to_hex(),
-        name,
-    });
+    let body = Json(UserJson::load(&app.db, user_id, name).await?);
     Ok((status, [(header::SET_COOKIE, cookie)], body).into_response())
+}
+
+fn browser(headers: &HeaderMap) -> Option<String> {
+    let text = headers.get(header::USER_AGENT)?.to_str().ok()?;
+    Some(text.chars().take(300).collect())
 }
 
 fn session_token(headers: &HeaderMap) -> Option<&str> {
@@ -476,13 +606,13 @@ fn session_token(headers: &HeaderMap) -> Option<&str> {
         .map(|(_, value)| value)
 }
 
-fn random_hex<const N: usize>() -> anyhow::Result<String> {
+pub fn random_hex<const N: usize>() -> anyhow::Result<String> {
     let mut bytes = [0u8; N];
     getrandom::fill(&mut bytes).map_err(|e| anyhow::anyhow!("random numbers: {e}"))?;
     Ok(hex(&bytes))
 }
 
-fn digest(token: &str) -> String {
+pub fn digest(token: &str) -> String {
     hex(&Sha256::digest(token.as_bytes()))
 }
 
@@ -509,7 +639,7 @@ fn valid_name(name: &str) -> Result<&str> {
     Ok(name)
 }
 
-fn check_new_password(password: &str) -> Result<()> {
+pub fn check_new_password(password: &str) -> Result<()> {
     if password.chars().count() < 8 {
         return Err(Error::Invalid("Use a password of at least 8 characters"));
     }
@@ -526,7 +656,7 @@ fn hash(password: &str) -> anyhow::Result<String> {
         .map_err(|e| anyhow::anyhow!("hash password: {e}"))
 }
 
-async fn hash_password(app: &App, password: String) -> Result<String> {
+pub async fn hash_password(app: &App, password: String) -> Result<String> {
     blocking(app, move || hash(&password)).await
 }
 
@@ -578,6 +708,24 @@ mod tests {
         assert!(attempts.begin("bob").is_ok());
         attempts.succeeded("ada");
         assert!(attempts.begin("ada").is_ok());
+    }
+
+    #[test]
+    fn revoking_ends_the_right_sessions() {
+        let id = ObjectId::new();
+        let user = |id, session: &str| User {
+            id,
+            name: "ada".into(),
+            session: session.into(),
+        };
+        let one = Revoked::one(id, "phone".into());
+        assert!(one.applies_to(&user(id, "phone")));
+        assert!(!one.applies_to(&user(id, "laptop")));
+        let others = Revoked::others(&user(id, "laptop"));
+        assert!(others.applies_to(&user(id, "phone")));
+        assert!(!others.applies_to(&user(id, "laptop")));
+        assert!(!others.applies_to(&user(ObjectId::new(), "phone")));
+        assert!(Revoked::all(id).applies_to(&user(id, "phone")));
     }
 
     #[test]

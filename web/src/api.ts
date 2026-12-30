@@ -5,6 +5,44 @@ export interface User {
   name: string;
 }
 
+/** Where our account is signed in. Times are in milliseconds. */
+export interface Device {
+  id: string;
+  /** Whether it is this one. */
+  current: boolean;
+  /** How the browser describes itself. */
+  browser: string | null;
+  signed_in_at: number | null;
+  seen_at: number | null;
+}
+
+/** Our own account. */
+export interface Me extends User {
+  /** Whether we can help people who forgot their password. */
+  runs_server: boolean;
+}
+
+export interface Security {
+  /** How many are left. */
+  recovery_codes: number;
+  second_factor: boolean;
+}
+
+/** What it takes to do something important with our account. */
+export interface Confirmation {
+  password: string;
+  /** From the authenticator app, for those who have one, or a recovery code. */
+  code?: string;
+}
+
+/** Asks for a code, in place of signing in. */
+export interface CodeNeeded {
+  second_factor: true;
+}
+
+/** Signing in may take one more step. */
+export type SignedIn = Me | CodeNeeded;
+
 export interface Guild {
   id: string;
   name: string;
@@ -362,10 +400,34 @@ export function uploadFile(
 }
 
 export const api = {
-  me: () => call<User>('GET', '/me'),
+  me: () => call<Me>('GET', '/me'),
   register: (name: string, password: string, invite: string) =>
-    call<User>('POST', '/register', { name, password, invite }),
-  login: (name: string, password: string) => call<User>('POST', '/login', { name, password }),
+    call<Me>('POST', '/register', { name, password, invite }),
+  login: (name: string, password: string, code?: string) =>
+    call<SignedIn>('POST', '/login', { name, password, code }),
+  /** Sets a new password with a recovery code. */
+  recover: (name: string, code: string, password: string, secondFactor?: string) =>
+    call<SignedIn>('POST', '/recover', { name, code, password, second_factor: secondFactor }),
+  checkReset: (code: string) => call<{ name: string }>('POST', '/resets/check', { code }),
+  useReset: (code: string, password: string) =>
+    call<SignedIn>('POST', '/resets/use', { code, password }),
+  /** For whoever runs the server, who has to confirm it with their own password. */
+  createReset: (name: string, withoutSecondFactor: boolean, confirmation: Confirmation) =>
+    call<{ code: string }>('POST', '/resets', {
+      name,
+      without_second_factor: withoutSecondFactor,
+      ...confirmation,
+    }),
+  security: () => call<Security>('GET', '/me/security'),
+  createRecoveryCodes: (confirmation: Confirmation) =>
+    call<{ codes: string[] }>('POST', '/me/recovery-codes', confirmation),
+  setUpSecondFactor: (confirmation: Confirmation) =>
+    call<{ secret: string; uri: string }>('POST', '/me/second-factor/setup', confirmation),
+  /** Returns new recovery codes for people who have none. */
+  turnOnSecondFactor: (code: string) =>
+    call<{ codes: string[] }>('PUT', '/me/second-factor', { code }),
+  turnOffSecondFactor: (confirmation: Confirmation) =>
+    call<void>('POST', '/me/second-factor/off', confirmation),
   setPicture: (picture: Blob) => call<void>('PUT', '/me/picture', picture),
   removePicture: () => call<void>('DELETE', '/me/picture'),
   setStatus: (emoji: string, text: string, until: Date | null) =>
@@ -377,6 +439,9 @@ export const api = {
   profiles: () => call<Person[]>('GET', '/profiles'),
   changePassword: (current: string, next: string) =>
     call<void>('POST', '/password', { current, new: next }),
+  devices: () => call<Device[]>('GET', '/devices'),
+  signOutDevice: (id: string) => call<void>('DELETE', `/devices/${id}`),
+  signOutOthers: () => call<void>('DELETE', '/devices'),
   logout: () => call<void>('POST', '/logout'),
 
   pushKey: () => call<{ key: string }>('GET', '/push'),

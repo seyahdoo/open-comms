@@ -1,21 +1,20 @@
-import { useSignal } from '@preact/signals';
 import { Fragment } from 'preact';
-import { useEffect, useRef } from 'preact/hooks';
-import { api } from './api';
+import { useRef } from 'preact/hooks';
+import { Account } from './account';
 import { ChannelIcon, ChannelSettings, PinnedMessages, Topic } from './channel';
 import * as device from './device';
 import { Conversations, NewChat, NoConversation } from './direct';
 import { ForwardDialog } from './forward';
-import { codeIn, GuildHeader, GuildRail, Invite, invitedWith, NoGuild } from './guilds';
+import { GuildHeader, GuildRail, Invite, NoGuild } from './guilds';
 import { Icon } from './icons';
 import { TimeDialog } from './later';
 import { NotificationChoice } from './mention';
-import { Avatar, PictureChoice } from './profile';
 import { SearchButton } from './search';
+import { ResetPassword, resetCode, SignIn } from './sign-in';
 import { connected } from './socket';
 import { GuildChannels } from './sections';
 import * as sound from './sound';
-import { QuietChoice, StatusChoice, StatusSigns } from './status';
+import { StatusSigns } from './status';
 import * as store from './store';
 import { TextChannel } from './text';
 import * as voice from './voice';
@@ -25,108 +24,19 @@ export function App() {
   const user = store.me.value;
   return (
     <>
-      {user === undefined ? null : user ? <Main /> : <SignIn />}
+      {resetCode.value ? (
+        <ResetPassword />
+      ) : user === undefined ? null : user ? (
+        <Main />
+      ) : (
+        <SignIn />
+      )}
       {store.toast.value && (
         <div class="toast" role="alert" onClick={() => (store.toast.value = null)}>
           {store.toast.value}
         </div>
       )}
     </>
-  );
-}
-
-function SignIn() {
-  const invite = useSignal(invitedWith());
-  const creating = useSignal(invite.value !== '');
-  const busy = useSignal(false);
-  const error = useSignal('');
-
-  // Opening an invite link in a tab that already shows the app does not reload it.
-  useEffect(() => {
-    const onHashChange = () => {
-      if (!invitedWith()) return;
-      invite.value = invitedWith();
-      creating.value = true;
-    };
-    window.addEventListener('hashchange', onHashChange);
-    return () => window.removeEventListener('hashchange', onHashChange);
-  }, []);
-
-  async function submit(e: SubmitEvent) {
-    e.preventDefault();
-    const form = new FormData(e.currentTarget as HTMLFormElement);
-    const name = String(form.get('name'));
-    const password = String(form.get('password'));
-    busy.value = true;
-    error.value = '';
-    try {
-      if (creating.value) {
-        const user = await api.register(name, password, codeIn(String(form.get('invite'))));
-        // With an existing account the invite stays, to join the guild after signing in.
-        history.replaceState(null, '', location.pathname);
-        store.signedIn(user);
-      } else {
-        store.signedIn(await api.login(name, password));
-      }
-    } catch (e) {
-      error.value = (e as Error).message;
-    }
-    busy.value = false;
-  }
-
-  return (
-    <main class="sign-in">
-      <form onSubmit={submit}>
-        <img src="/icon.svg" alt="" width="44" height="44" />
-        <h1>{creating.value ? 'Create your account' : 'Sign in to Open Comms'}</h1>
-        {creating.value && (
-          <label>
-            Invite
-            <input
-              name="invite"
-              autocomplete="off"
-              value={invite.value}
-              onInput={(e) => (invite.value = e.currentTarget.value)}
-              required
-            />
-            <small>The link or code you were sent</small>
-          </label>
-        )}
-        <label>
-          Name
-          <input name="name" autocomplete="username" autocapitalize="none" required autofocus />
-        </label>
-        <label>
-          Password
-          <input
-            name="password"
-            type="password"
-            autocomplete={creating.value ? 'new-password' : 'current-password'}
-            minLength={creating.value ? 8 : undefined}
-            required
-          />
-          {creating.value && <small>At least 8 characters</small>}
-        </label>
-        {error.value && (
-          <p class="error" role="alert">
-            {error.value}
-          </p>
-        )}
-        <button class="primary" disabled={busy.value}>
-          {creating.value ? 'Create account' : 'Sign in'}
-        </button>
-        <button
-          type="button"
-          class="link"
-          onClick={() => {
-            creating.value = !creating.value;
-            error.value = '';
-          }}
-        >
-          {creating.value ? 'I already have an account' : 'I have an invite'}
-        </button>
-      </form>
-    </main>
   );
 }
 
@@ -290,77 +200,6 @@ function DeviceButtons() {
           <p>Notifications work only in the app on your Home Screen.</p>
           <button class="primary">OK</button>
         </form>
-      </dialog>
-    </>
-  );
-}
-
-function Account() {
-  const dialog = useRef<HTMLDialogElement>(null);
-  const error = useSignal('');
-  const open = useSignal(false);
-  const { name } = store.me.value!;
-
-  async function submit(e: SubmitEvent) {
-    e.preventDefault();
-    const form = e.currentTarget as HTMLFormElement;
-    const data = new FormData(form);
-    error.value = '';
-    try {
-      await api.changePassword(String(data.get('current')), String(data.get('new')));
-    } catch (e) {
-      error.value = (e as Error).message;
-      return;
-    }
-    form.reset();
-    dialog.current?.close();
-    store.notify('Password changed. Your other devices are signed out.');
-  }
-
-  return (
-    <>
-      <button
-        class="account-button"
-        aria-label={`Account: ${name}`}
-        title="Picture, status and password"
-        onClick={() => {
-          open.value = true;
-          dialog.current?.showModal();
-        }}
-      >
-        <Avatar name={name} />
-        <span class="account-name">
-          <span class="name">{name}</span>
-          <StatusSigns name={name} />
-        </span>
-      </button>
-      <dialog ref={dialog} aria-label="Account" onClose={() => (open.value = false)}>
-        <div class="forms">
-          <PictureChoice />
-          <StatusChoice />
-          {open.value && <QuietChoice />}
-          <form onSubmit={submit}>
-            <h2>Change password</h2>
-            <label>
-              Current password
-              <input name="current" type="password" autocomplete="current-password" required />
-            </label>
-            <label>
-              New password
-              <input name="new" type="password" autocomplete="new-password" minLength={8} required />
-              <small>At least 8 characters</small>
-            </label>
-            {error.value && (
-              <p class="error" role="alert">
-                {error.value}
-              </p>
-            )}
-            <button class="primary">Change password</button>
-          </form>
-          <button class="link" onClick={() => dialog.current?.close()}>
-            Close
-          </button>
-        </div>
       </dialog>
     </>
   );

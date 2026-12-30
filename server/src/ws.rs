@@ -20,7 +20,7 @@ use tracing::debug;
 use crate::{
     App,
     auth::User,
-    chat,
+    chat, devices,
     error::{Error, Result},
     events::{ClientMsg, Event, ServerMsg, encode},
     guild,
@@ -82,6 +82,7 @@ async fn run(app: App, user: User, socket: WebSocket) {
     app.presence.set(user.id, session, false);
     let mut ping = tokio::time::interval(PING_EVERY);
     let mut last_heard = Instant::now();
+    let mut last_seen = Instant::now();
     loop {
         let out = tokio::select! {
             incoming = stream.next() => {
@@ -131,6 +132,14 @@ async fn run(app: App, user: User, socket: WebSocket) {
             _ = ping.tick() => {
                 if last_heard.elapsed() > SILENCE_LIMIT {
                     break;
+                }
+                if last_seen.elapsed() >= devices::SEEN_EVERY {
+                    last_seen = Instant::now();
+                    // Also ends connections whose session has expired, or was ended on the
+                    // command line.
+                    if let Ok(false) = devices::seen(&app.db, user.session()).await {
+                        break;
+                    }
                 }
                 Message::Ping(Default::default())
             }

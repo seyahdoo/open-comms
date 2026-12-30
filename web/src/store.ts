@@ -8,6 +8,7 @@ import {
   type Guild,
   type Later,
   type Level,
+  type Me,
   type Message,
   type OwnChannel,
   type Participant,
@@ -15,14 +16,13 @@ import {
   type Person,
   type Role,
   type ServerMsg,
-  type User,
 } from './api';
 import * as device from './device';
 import { connect, disconnect, send } from './socket';
 import * as voice from './voice';
 
 /** `undefined` until we know whether there is a session. */
-export const me = signal<User | null | undefined>(undefined);
+export const me = signal<Me | null | undefined>(undefined);
 /** Whether the guilds and channels have been loaded. */
 export const loaded = signal(false);
 export const guilds = signal<Guild[]>([]);
@@ -257,7 +257,7 @@ export async function start() {
   }
 }
 
-export function signedIn(user: User) {
+export function signedIn(user: Me) {
   me.value = user;
   connect(onServerMessage, checkSignedIn);
   void attempt(device.restore);

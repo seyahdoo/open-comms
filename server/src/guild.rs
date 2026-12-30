@@ -419,6 +419,11 @@ pub async fn original(db: &Database) -> Result<ObjectId> {
     Ok(guild.ok_or(MISSING)?._id)
 }
 
+pub async fn owner(db: &Database, id: ObjectId) -> mongodb::error::Result<Option<ObjectId>> {
+    let guild = guilds(db).find_one(doc! { "_id": id }).await?;
+    Ok(guild.and_then(|g| g.owner))
+}
+
 /// The guilds that someone is in, in the order in which they joined.
 pub async fn of_user(db: &Database, user: ObjectId) -> mongodb::error::Result<Vec<ObjectId>> {
     let found = accounts::<MembershipDoc>(db)

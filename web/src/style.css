@@ -581,6 +581,98 @@ dialog h2 {
   gap: 20px;
 }
 
+.account-settings {
+  display: grid;
+  gap: 8px;
+}
+
+.account-section > button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 8px 4px;
+  border-radius: 8px;
+  font-weight: 600;
+  text-align: left;
+}
+
+.account-section > button:hover {
+  background: var(--hover);
+}
+
+.account-section > button .icon {
+  margin-left: auto;
+  color: var(--dim);
+}
+
+.account-section > button[aria-expanded='true'] .icon {
+  rotate: 90deg;
+}
+
+.account-section > div {
+  display: grid;
+  justify-items: start;
+  gap: 16px;
+  padding: 8px 4px 16px;
+}
+
+/* While it loads there is little to see, so make room for it. */
+.account-section:has(> [aria-expanded='true']) {
+  min-height: 320px;
+}
+
+.account-section .row {
+  display: flex;
+  gap: 16px;
+}
+
+.account-section label {
+  width: 100%;
+}
+
+.qr {
+  width: 200px;
+  max-width: 100%;
+  justify-self: center;
+  border-radius: 8px;
+  background: #fff;
+}
+
+.secret {
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+
+.codes {
+  display: grid;
+  gap: 4px;
+  width: 100%;
+  padding: 12px;
+  border-radius: 8px;
+  background: var(--side);
+  font-family: ui-monospace, monospace;
+  user-select: all;
+}
+
+.devices {
+  display: grid;
+  gap: 12px;
+  width: 100%;
+}
+
+.devices li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.devices li > div {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+}
+
 .dialog-end {
   display: flex;
   justify-content: space-between;
