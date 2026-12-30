@@ -5,10 +5,11 @@ for what it is meant to do.
 
 - **Guilds:** groups with their own channels and members, like Slack workspaces and Discord servers. Only
   members can see what is in a guild.
-- **Direct messages:** between two people or in a group of up to 10, outside of guilds.
+- **Direct messages:** between two people or in a group of up to 10, outside of guilds, also as calls.
 - **Text:** messages, replies to replies (folded away inside the message), emoji reactions, all live. With
   formatting, files and pictures, and previews of the pages that messages link to.
-- **Voice and video:** relayed by the server, with cameras, and screen, window and audio sharing.
+- **Voice and video:** relayed by the server, with cameras, and screen, window and audio sharing. With a volume
+  for each person, push to talk and a soundboard.
 - **App:** can be installed on phones and computers, with notifications for new messages and, if wanted, for
   people joining a voice channel.
 - **Accounts:** by invite only, with a name and a password. Only the author can edit a message. The owner and
@@ -86,6 +87,28 @@ proxy in front of the app may have a limit of its own.
 The microphone next to the input records a voice or video clip of up to 5 minutes, to listen to before it is
 sent. A clip is a file like any other: a minute of voice takes about 0.5 MB, a minute of video about 8 MB.
 
+### Calls
+
+Click someone's name in a call to choose how loud you hear them, up to twice as loud as normal. The sound that
+they share with their screen has a volume of its own. Both are kept on the device.
+
+The headphones stop everything you hear, and mute you until you turn them back on. "Microphone settings" offers push
+to talk: the microphone is then only on while you hold a key, or the button that shows up during calls. The key works
+only while the app is in front, because web pages do not get to see keys pressed elsewhere.
+
+The phone on top of a direct message or group chat calls the people in it. It rings for 45 seconds on all devices
+where they have the app open, and shows up as a notification on those that have them turned on. It does not ring for
+people who do not want to be disturbed or have set the conversation to "Nothing". If nobody answers, "Missed call" is
+left as a message. Browsers only play the ringtone after a click somewhere in the app.
+
+The soundboard plays short sounds to everyone in the call. A guild can have 50 of up to 10 seconds, added in the guild's
+window by the same people who manage its emoji. Everyone can turn the sounds down for themselves. Calls outside of
+guilds have none.
+
+People who moderate calls find more behind the names of others: muting someone for everyone, moving them to another
+voice channel, and disconnecting them. Being muted lasts until a moderator undoes it, also after joining again or a
+restart. Someone who was disconnected can join again; to keep them out, change who may join calls.
+
 ### Later
 
 The menu of a message can save it for later or remind you of it, and the clock next to the input sends a
@@ -144,7 +167,8 @@ the guild above the channels to see its members or leave it, and to manage it.
 | Delete other people's messages | if allowed | yes | yes |
 | Add, change, archive and delete channels, and sort them into sections | if allowed | yes | yes |
 | Remove people | if allowed, but nobody who may do so too | only members | yes |
-| Add and delete emoji | if allowed | yes | yes |
+| Add and delete emoji and sounds | if allowed | yes | yes |
+| Mute, move and disconnect people in calls | if allowed, but nobody who may do so too | only members | yes |
 | Rename the guild, cancel open invites | if allowed | yes | yes |
 | Choose permissions and groups | | yes | yes |
 | Appoint admins, hand the guild over | | | yes |
@@ -325,6 +349,8 @@ docker compose -p open-comms-test down -v
 | `server/src/direct.rs` | Direct messages and group chats, which are channels without a guild |
 | `server/src/mention.rs` | Finds who a message mentions |
 | `server/src/emoji.rs` | The emoji that guilds have added |
+| `server/src/sound.rs` | The soundboards of guilds |
+| `server/src/call.rs` | Ringing in conversations, and moderating calls |
 | `server/src/preview.rs` | Previews of the pages that messages link to |
 | `server/src/section.rs` | Sections that channels are sorted under |
 | `server/src/files.rs` | Files in messages |
@@ -346,6 +372,9 @@ docker compose -p open-comms-test down -v
 | `web/src/device.ts` | Installing the app, and turning on notifications |
 | `web/public/sw.js` | Shows the notifications, also while the app is closed |
 | `web/src/voice.ts` | The client's side of voice and video |
+| `web/src/voice-view.tsx`, `voice-buttons.tsx`, `voice-person.tsx` | What a call looks like, its buttons, and the options for a person |
+| `web/src/call.tsx` | Calls in conversations, and the ringing |
+| `web/src/soundboard.tsx` | Playing and adding sounds |
 | `web/src/sound.ts` | Plays the call, on the loudspeaker or the earpiece |
 | `e2e/` | Browser tests |
 
