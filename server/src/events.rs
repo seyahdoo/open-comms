@@ -68,6 +68,8 @@ pub enum ServerMsg {
     LaterChanged {
         reminder: Option<String>,
     },
+    /// This user blocked or unblocked someone, perhaps on another device.
+    BlocksChanged,
     /// Someone changed their picture, came or went, or is new to this user.
     PersonChanged {
         person: Person,
@@ -269,7 +271,7 @@ pub enum Event {
     Joined {
         user: ObjectId,
         id: ObjectId,
-        guild: Guild,
+        guild: Box<Guild>,
     },
     Left {
         user: ObjectId,

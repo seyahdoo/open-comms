@@ -1,6 +1,7 @@
 import { Fragment } from 'preact';
 import { useRef } from 'preact/hooks';
 import { Account } from './account';
+import { BlockButton } from './block';
 import { ChannelIcon, ChannelSettings, PinnedMessages, Topic } from './channel';
 import { CallButton, CallPanel, IncomingCalls } from './call';
 import * as device from './device';
@@ -70,6 +71,7 @@ function Main() {
               <CallButton channel={channel} />
               {channel.kind !== 'voice' && <NotificationChoice channel={channel} />}
               {channel.kind !== 'voice' && <PinnedMessages channel={channel} />}
+              <BlockButton channel={channel} />
               <ChannelSettings channel={channel} />
             </Fragment>
           )}

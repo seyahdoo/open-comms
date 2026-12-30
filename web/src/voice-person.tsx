@@ -3,15 +3,13 @@
 import { useSignal } from '@preact/signals';
 import { useEffect, useRef } from 'preact/hooks';
 import { api, type Channel, type Participant } from './api';
-import { canModerate } from './groups';
+import { powersOver } from './moderation';
 import * as store from './store';
 import * as voice from './voice';
 
-const guildOf = (channel: Channel) => store.guilds.value.find((g) => g.id === channel.guild_id);
-
 function moderates(channel: Channel, person: Participant): boolean {
-  const guild = guildOf(channel);
-  return !!guild && canModerate(guild, person.user_id);
+  const guild = store.guildOf(channel);
+  return !!guild && powersOver(guild, person.user_id).calls;
 }
 
 /** Whether there is anything to choose. */
@@ -29,8 +27,9 @@ interface Props {
 export function PersonOptions({ channel, person, joined, onClose }: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
   const error = useSignal('');
-  const guild = guildOf(channel);
-  const { user_id: id, name } = person;
+  const guild = store.guildOf(channel);
+  const id = person.user_id;
+  const name = store.calledAt(channel.id, id, person.name);
   const others = store.channels.value.filter(
     (c) => c.guild_id === channel.guild_id && c.kind === 'voice' && !c.archived && c.id !== channel.id,
   );

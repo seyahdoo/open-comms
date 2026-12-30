@@ -110,7 +110,7 @@ async fn run(app: App, user: User, socket: WebSocket) {
                         continue;
                     }
                     let voice = app.sfu.rooms(user.id, &[id]);
-                    Message::Text(encode(&ServerMsg::GuildJoined { guild, voice }))
+                    Message::Text(encode(&ServerMsg::GuildJoined { guild: *guild, voice }))
                 }
                 Ok(Event::Left { user: who, id }) if who == user.id => {
                     let Ok(now) = guild::of_user(&app.db, user.id).await else { break };
@@ -182,12 +182,15 @@ async fn handle(
             let channel = match chat::voice_channel(app, user.id, &channel_id).await {
                 Ok(channel) => channel,
                 Err(e) => {
-                    let message = match e {
-                        Error::Forbidden(reason) => reason,
-                        _ => "That voice channel does not exist",
-                    };
-                    let message = message.to_owned();
-                    let _ = direct.send(ServerMsg::VoiceError { message });
+                    let _ = direct.send(match e {
+                        // The app does not try this again.
+                        Error::Forbidden(reason) => ServerMsg::VoiceEnded {
+                            message: reason.to_owned(),
+                        },
+                        _ => ServerMsg::VoiceError {
+                            message: "That voice channel does not exist".to_owned(),
+                        },
+                    });
                     return;
                 }
             };

@@ -10,7 +10,7 @@ import { VoiceChannel } from './voice-view';
 
 /** On top of a conversation. Once there is a call, joining it is part of the panel. */
 export function CallButton({ channel }: { channel: Channel }) {
-  if (channel.guild_id !== null || channel.members.length < 2) return null;
+  if (channel.guild_id !== null || channel.members.length < 2 || !store.may(channel, 'voice')) return null;
   if (voice.channelId.value === channel.id || store.rooms.value.get(channel.id)?.length) return null;
   return (
     <button class="icon-button" aria-label="Call" title="Call" onClick={() => store.call(channel)}>

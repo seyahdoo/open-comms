@@ -19,7 +19,7 @@ use crate::{
     auth::User,
     chat::parse_id,
     error::{Error, Result},
-    guild,
+    guild, log,
     preview::rand_id,
     sfu::Command,
 };
@@ -108,6 +108,8 @@ pub async fn add(
         sounds(&app.db).delete_one(doc! { "_id": id }).await?;
         return Err(e);
     }
+    let what = format!("added the sound {}", sound.name);
+    log::note(&app, guild, &user, what).await;
     Ok((StatusCode::CREATED, Json((&sound).into())))
 }
 
@@ -118,9 +120,19 @@ pub async fn remove(
 ) -> Result<StatusCode> {
     let guild = guild::open_for_emoji(&app, &user, &guild).await?;
     let id = parse_id(&sound)?;
-    guild::remove_sound(&app, guild, id).await?;
+    let name = guild::remove_sound(&app, guild, id).await?;
+    log::note(&app, guild, &user, format!("deleted the sound {name}")).await;
     sounds(&app.db).delete_one(doc! { "_id": id }).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// For a guild that is being deleted.
+pub async fn forget(db: &Database, gone: &[Sound]) -> mongodb::error::Result<()> {
+    let ids: Vec<ObjectId> = gone.iter().map(|sound| sound.id).collect();
+    sounds(db)
+        .delete_many(doc! { "_id": { "$in": ids } })
+        .await?;
+    Ok(())
 }
 
 /// Only people in the guild get to know the random id of a sound.

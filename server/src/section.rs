@@ -14,7 +14,7 @@ use crate::{
     auth::User,
     chat,
     error::{Error, Result},
-    guild,
+    guild, log,
 };
 
 const MAX_SECTIONS: usize = 50;
@@ -88,7 +88,15 @@ pub async fn add(
         sections.push(section.clone());
         Ok(section)
     });
-    Ok((StatusCode::CREATED, Json((&added.await?).into())))
+    let added = added.await?;
+    log::note(
+        &app,
+        guild,
+        &user,
+        format!("added the section {}", added.name),
+    )
+    .await;
+    Ok((StatusCode::CREATED, Json((&added).into())))
 }
 
 #[derive(Deserialize)]
@@ -105,18 +113,22 @@ pub async fn update(
     Json(input): Json<SectionChange>,
 ) -> Result<StatusCode> {
     let guild = guild::open_for_channels(&app, &user, &guild).await?;
-    guild::change_sections(&app, guild, |sections| {
+    let what = guild::change_sections(&app, guild, |sections| {
         let at = place_of(sections, &id)?;
+        let before = sections[at].name.clone();
         if let Some(name) = &input.name {
             sections[at].name = valid_name(name, sections, Some(sections[at].id))?;
         }
         if let Some(place) = input.place {
             let section = sections.remove(at);
             sections.insert(place.min(sections.len()), section);
+            return Ok(format!("moved the section {before}"));
         }
-        Ok(())
+        let name = input.name.as_deref().unwrap_or_default().trim();
+        Ok(format!("renamed the section {before} to {name}"))
     })
     .await?;
+    log::note(&app, guild, &user, what).await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -129,10 +141,12 @@ pub async fn remove(
     let guild = guild::open_for_channels(&app, &user, &guild).await?;
     let gone = guild::change_sections(&app, guild, |sections| {
         let at = place_of(sections, &id)?;
-        Ok(sections.remove(at).id)
+        Ok(sections.remove(at))
     })
     .await?;
-    chat::forget_section(&app.db, guild, gone).await?;
+    chat::forget_section(&app.db, guild, gone.id).await?;
+    let what = format!("deleted the section {}", gone.name);
+    log::note(&app, guild, &user, what).await;
     Ok(StatusCode::NO_CONTENT)
 }
 

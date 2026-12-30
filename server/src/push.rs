@@ -34,10 +34,11 @@ use tracing::{debug, warn};
 use crate::{
     App,
     auth::{self, User},
+    block,
     chat::{self, ChannelDoc},
     error::{Error, Result},
     events::Participant,
-    status,
+    guild, status,
 };
 
 /// How long a push service keeps trying to reach a device that is off.
@@ -177,14 +178,27 @@ impl Push {
         };
         to.remove(&user.id);
         to.retain(|id| !present.iter().any(|p| p.user_id == id.to_hex()));
-        if let Err(e) = status::keep_reachable(db, &mut to).await {
-            return warn!("cannot send notifications: {e}");
-        }
-        let mut names: Vec<&str> = present.iter().map(|p| p.name.as_str()).collect();
+        let nicknames = match notifiable(db, user.id, channel, &mut to).await {
+            Ok(nicknames) => nicknames,
+            Err(e) => return warn!("cannot send notifications: {e}"),
+        };
+        let called = |id: &str, name: &str| {
+            let id = ObjectId::parse_str(id).ok();
+            let nickname = id.and_then(|id| nicknames.get(&id));
+            nickname.map_or(name, String::as_str).to_owned()
+        };
+        let mut names: Vec<String> = present
+            .iter()
+            .map(|p| called(&p.user_id, &p.name))
+            .collect();
         names.sort_unstable();
         names.dedup();
         let notification = Notification {
-            title: format!("{} joined {}{place}", user.name, channel.name),
+            title: format!(
+                "{} joined {}{place}",
+                called(&own_id, &user.name),
+                channel.name
+            ),
             body: if names.is_empty() {
                 "Nobody else is there yet".to_owned()
             } else {
@@ -328,6 +342,22 @@ impl Push {
 
     fn public_key(&self) -> String {
         BASE64.encode(self.0.key.public_key())
+    }
+}
+
+/// Leaves only those who want to hear of something that this person did in a channel. Returns
+/// what people are called there.
+pub async fn notifiable(
+    db: &Database,
+    person: ObjectId,
+    channel: &ChannelDoc,
+    to: &mut HashSet<ObjectId>,
+) -> mongodb::error::Result<HashMap<ObjectId, String>> {
+    status::keep_reachable(db, to).await?;
+    block::keep_open_to(db, person, to).await?;
+    match channel.guild_id {
+        Some(guild) => guild::nicknames(db, guild).await,
+        None => Ok(HashMap::new()),
     }
 }
 

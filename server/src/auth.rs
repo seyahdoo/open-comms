@@ -369,6 +369,18 @@ pub async fn cancel_invites(
     Ok(())
 }
 
+/// Cancels the open invites that someone made, to all guilds.
+pub async fn cancel_invites_by(db: &Database, user: ObjectId) -> mongodb::error::Result<()> {
+    invites(db).delete_many(doc! { "created_by": user }).await?;
+    Ok(())
+}
+
+/// For a guild that is being deleted.
+pub async fn forget_invites(db: &Database, guild: ObjectId) -> mongodb::error::Result<()> {
+    invites(db).delete_many(doc! { "guild_id": guild }).await?;
+    Ok(())
+}
+
 /// Makes an invite usable again, when what it was taken for did not work.
 pub async fn return_invite(db: &Database, invite: InviteDoc) -> Result<()> {
     invites(db).insert_one(invite).await?;
@@ -518,8 +530,13 @@ pub async fn logout(State(app): State<App>, headers: HeaderMap) -> Result<Respon
             app.revoke(Revoked::one(session.user_id, session._id));
         }
     }
+    Ok(without_cookie())
+}
+
+/// Makes the browser forget that it was signed in.
+pub fn without_cookie() -> Response {
     let clear = format!("{COOKIE}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0");
-    Ok((StatusCode::NO_CONTENT, [(header::SET_COOKIE, clear)]).into_response())
+    (StatusCode::NO_CONTENT, [(header::SET_COOKIE, clear)]).into_response()
 }
 
 pub async fn me(State(app): State<App>, user: User) -> Result<Json<UserJson>> {

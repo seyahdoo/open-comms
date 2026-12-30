@@ -4,8 +4,9 @@ import { useSignal } from '@preact/signals';
 import type { ComponentChildren } from 'preact';
 import { useEffect, useRef } from 'preact/hooks';
 import { encode } from 'uqr';
-import { api, type Confirmation, type Device, type Security } from './api';
-import { Icon } from './icons';
+import { api, type Device } from './api';
+import { BlockedPeople } from './block';
+import { ConfirmInputs, confirmationIn, Problem, Section, useAction, useSecurity } from './confirm';
 import { Avatar, PictureChoice } from './profile';
 import { CodeInput, RESET } from './sign-in';
 import { QuietChoice, StatusChoice, StatusSigns } from './status';
@@ -63,10 +64,16 @@ export function Account() {
             {section('Recovery codes', () => (
               <RecoveryCodes />
             ))}
+            {section('Blocked people', () => (
+              <BlockedPeople />
+            ))}
             {runsServer &&
               section('Reset someone’s password', () => (
                 <ResetLink />
               ))}
+            {section('Delete account', () => (
+              <DeleteAccount />
+            ))}
           </div>
           <button class="link" onClick={close}>
             Close
@@ -74,56 +81,6 @@ export function Account() {
         </div>
       </dialog>
     </>
-  );
-}
-
-interface SectionProps {
-  title: string;
-  open: boolean;
-  onToggle: (open: boolean) => void;
-  children: () => ComponentChildren;
-}
-
-function Section({ title, open, onToggle, children }: SectionProps) {
-  const root = useRef<HTMLElement>(null);
-  // They are at the end of a long window, where the content would be out of sight.
-  useEffect(() => {
-    if (open) root.current?.scrollIntoView({ block: 'start' });
-  }, [open]);
-  return (
-    <section class="account-section" ref={root}>
-      <button aria-expanded={open} onClick={() => onToggle(!open)}>
-        {title}
-        <Icon name="chevron" />
-      </button>
-      {open && <div>{children()}</div>}
-    </section>
-  );
-}
-
-/** Runs actions one at a time, and keeps the error of the last one. */
-function useAction() {
-  const error = useSignal('');
-  const busy = useSignal(false);
-  async function run(action: () => Promise<void>) {
-    error.value = '';
-    busy.value = true;
-    try {
-      await action();
-    } catch (e) {
-      error.value = (e as Error).message;
-    }
-    busy.value = false;
-  }
-  return { error, busy, run };
-}
-
-function Problem({ text }: { text: string }) {
-  if (!text) return null;
-  return (
-    <p class="error" role="alert">
-      {text}
-    </p>
   );
 }
 
@@ -211,37 +168,6 @@ function Devices() {
     </>
   );
 }
-
-/** How our account is secured, once it is loaded. */
-function useSecurity(run: (action: () => Promise<void>) => Promise<void>) {
-  const security = useSignal<Security | null>(null);
-  useEffect(() => void run(async () => void (security.value = await api.security())), []);
-  return security;
-}
-
-/** Asks for what it takes to do something important. */
-function ConfirmInputs({ security, label }: { security: Security; label: string }) {
-  return (
-    <>
-      <label>
-        {label}
-        <input name="password" type="password" autocomplete="current-password" required />
-      </label>
-      {security.second_factor && (
-        <label>
-          Code
-          <input name="code" autocomplete="one-time-code" autocapitalize="none" spellcheck={false} required />
-          <small>From your authenticator app, or a recovery code</small>
-        </label>
-      )}
-    </>
-  );
-}
-
-const confirmationIn = (data: FormData): Confirmation => ({
-  password: String(data.get('password')),
-  code: data.has('code') ? String(data.get('code')) : undefined,
-});
 
 /** Turning two-factor sign-in on and off. */
 function SecondFactor() {
@@ -460,6 +386,40 @@ function ResetLink() {
       <Problem text={error.value} />
       <button class="primary" disabled={busy.value}>
         Create reset link
+      </button>
+    </form>
+  );
+}
+
+function DeleteAccount() {
+  const { error, busy, run } = useAction();
+  const security = useSecurity(run);
+
+  function submit(e: SubmitEvent) {
+    e.preventDefault();
+    const confirmation = confirmationIn(new FormData(e.currentTarget as HTMLFormElement));
+    if (!confirm('Delete your account for good?')) return;
+    void run(async () => {
+      await api.deleteAccount(confirmation);
+      store.signedOut();
+      store.notify('Your account is deleted');
+    });
+  }
+
+  if (store.me.value!.runs_server) {
+    return <p>You run this server. Someone else has to take that over before you can delete your account.</p>;
+  }
+  if (!security.value) return <Problem text={error.value} />;
+  return (
+    <form onSubmit={submit}>
+      <p>
+        This cannot be undone. You leave all guilds and group chats, and guilds that only you are in are
+        deleted. Your messages stay, but without your name.
+      </p>
+      <ConfirmInputs security={security.value} label="Current password" />
+      <Problem text={error.value} />
+      <button class="primary danger" disabled={busy.value}>
+        Delete my account
       </button>
     </form>
   );

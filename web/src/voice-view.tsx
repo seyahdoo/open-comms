@@ -1,7 +1,8 @@
 import { useEffect, useRef } from 'preact/hooks';
 import { useSignal } from '@preact/signals';
-import type { Channel } from './api';
+import type { Channel, Participant } from './api';
 import { Icon } from './icons';
+import { whyNot } from './moderation';
 import { Avatar } from './profile';
 import * as sound from './sound';
 import * as store from './store';
@@ -14,6 +15,7 @@ export function VoiceChannel({ channel, inside }: { channel: Channel; inside?: b
   /** The session of the person whose options are open. */
   const chosen = useSignal<number | null>(null);
   const people = store.rooms.value.get(channel.id) ?? [];
+  const called = (p: Participant) => store.calledAt(channel.id, p.user_id, p.name);
   const joined = voice.channelId.value === channel.id;
   const screens = joined
     ? people.flatMap((p) => {
@@ -36,7 +38,7 @@ export function VoiceChannel({ channel, inside }: { channel: Channel; inside?: b
             <Screen
               key={s.session}
               track={s.track}
-              label={s.own ? 'Your screen' : `${s.name}'s screen`}
+              label={s.own ? 'Your screen' : `${called(s)}'s screen`}
             />
           ))}
         </div>
@@ -50,7 +52,7 @@ export function VoiceChannel({ channel, inside }: { channel: Channel; inside?: b
             return (
               <li key={p.session} class={joined && p.camera && camera ? 'on-camera' : ''}>
                 {joined && p.camera && camera ? (
-                  <Camera track={camera} name={p.name} own={own} speaking={speaking} />
+                  <Camera track={camera} name={called(p)} own={own} speaking={speaking} />
                 ) : (
                   <Avatar name={p.name} speaking={speaking} />
                 )}
@@ -61,11 +63,15 @@ export function VoiceChannel({ channel, inside }: { channel: Channel; inside?: b
                     title="Volume and more"
                     onClick={() => (chosen.value = p.session)}
                   >
-                    <span class="name">{p.name}</span>
+                    <span class="name" title={p.name}>
+                      {called(p)}
+                    </span>
                     <Icon name="more" />
                   </button>
                 ) : (
-                  <span class="name">{p.name}</span>
+                  <span class="name" title={p.name}>
+                      {called(p)}
+                    </span>
                 )}
                 <span class="flags">
                   {(p.muted || p.silenced) && <Icon name="micOff" />}
@@ -92,7 +98,7 @@ export function VoiceChannel({ channel, inside }: { channel: Channel; inside?: b
       {joined ? (
         <VoiceButtons all />
       ) : !store.may(channel, 'voice') ? (
-        <p class="empty">{channel.archived ? 'This channel is archived.' : 'You are not allowed to join calls here.'}</p>
+        <p class="empty">{whyNot(channel, 'You are not allowed to join calls here.')}</p>
       ) : (
         <button class="primary join" onClick={() => (inside ? store.call(channel) : voice.join(channel.id))}>
           {inside ? 'Join call' : 'Join voice'}

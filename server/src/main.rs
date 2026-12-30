@@ -1,4 +1,6 @@
+mod account;
 mod auth;
+mod block;
 mod call;
 mod chat;
 mod config;
@@ -10,6 +12,7 @@ mod events;
 mod files;
 mod guild;
 mod later;
+mod log;
 mod mention;
 mod preview;
 mod profile;
@@ -114,6 +117,8 @@ async fn main() -> anyhow::Result<()> {
     preview::prepare(&db).await?;
     files::prepare(&db).await?;
     later::prepare(&db).await?;
+    log::prepare(&db).await?;
+    block::prepare(&db).await?;
 
     let push = push::Push::new(&db).await?;
 
@@ -145,6 +150,7 @@ async fn main() -> anyhow::Result<()> {
     tokio::spawn(profile::watch(app.clone()));
     tokio::spawn(later::watch(app.clone()));
     tokio::spawn(status::watch(app.clone()));
+    tokio::spawn(guild::moderation::watch(app.clone()));
 
     let api = Router::new()
         .route("/health", get(|| async { "ok" }))
@@ -172,6 +178,9 @@ async fn main() -> anyhow::Result<()> {
             put(profile::set_picture).delete(profile::remove_picture),
         )
         .route("/me/status", put(status::set).delete(status::clear))
+        .route("/me/delete", post(account::delete))
+        .route("/blocks", get(block::list))
+        .route("/blocks/{user}", put(block::block).delete(block::unblock))
         .route("/me/quiet", get(status::quiet).put(status::set_quiet))
         .route("/profiles", get(profile::list))
         .route("/pictures/{id}", get(profile::picture))
@@ -182,6 +191,21 @@ async fn main() -> anyhow::Result<()> {
         .route("/guilds/{id}/members/me", delete(guild::leave))
         .route("/guilds/{id}/members/{user}", delete(guild::remove_member))
         .route("/guilds/{id}/members/{user}/role", put(guild::set_role))
+        .route(
+            "/guilds/{id}/members/{user}/nickname",
+            put(guild::moderation::set_nickname),
+        )
+        .route(
+            "/guilds/{id}/members/{user}/timeout",
+            put(guild::moderation::time_out).delete(guild::moderation::end_timeout),
+        )
+        .route("/guilds/{id}/bans", get(guild::moderation::list_bans))
+        .route(
+            "/guilds/{id}/bans/{user}",
+            put(guild::moderation::ban).delete(guild::moderation::unban),
+        )
+        .route("/guilds/{id}/log", get(guild::moderation::list_log))
+        .route("/guilds/{id}/delete", post(guild::deletion::delete))
         .route("/guilds/{id}/groups", post(guild::create_group))
         .route(
             "/guilds/{id}/groups/{group}",

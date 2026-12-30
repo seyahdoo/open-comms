@@ -2,6 +2,7 @@ import { useSignal } from '@preact/signals';
 import type { ComponentChildren } from 'preact';
 import { useEffect, useLayoutEffect, useMemo, useRef } from 'preact/hooks';
 import type { Channel, Message } from './api';
+import { BlockedRow } from './block';
 import { ClipButton } from './clip';
 import { ReactionPicker, reactionName, ReactionSign } from './emoji';
 import { AttachButton, DropArea, Files, useUploads } from './files';
@@ -11,6 +12,7 @@ import { Icon } from './icons';
 import { askTime, remind, when } from './later';
 import { useSuggestions } from './mention';
 import { Menu } from './menu';
+import { SlowMode, whyNot } from './moderation';
 import { Previews } from './previews';
 import { Avatar, Typing } from './profile';
 import { StatusSigns } from './status';
@@ -131,10 +133,9 @@ export function TextChannel({ channel }: { channel: Channel }) {
           onSend={(body, files) => store.post(channel.id, body, files)}
         />
       ) : (
-        <p class="read-only">
-          {channel.archived ? 'This channel is archived. You can still read it.' : 'You can read here, but not write.'}
-        </p>
+        <p class="read-only">{whyNot(channel, 'You can read here, but not write.')}</p>
       )}
+      <SlowMode channel={channel} />
       <Typing channel={channel.id} />
     </>
   );
@@ -203,10 +204,15 @@ function MessageRow({ message, children }: { message: Message; children?: Compon
   // Messages are only shown inside their channel.
   const channel = store.selected.value!;
   const canWrite = store.may(channel, 'write');
+  const canReact = store.mayReact(channel);
+  const author = store.authorOf(message);
+  const isBlocked = store.blocked.value.has(message.author_id);
+  /** Whether to show it although we have blocked the author. */
+  const shown = useSignal(false);
   const deleteQuestion =
     message.author_id === mine
       ? 'Delete this message?'
-      : `Delete this message by ${message.author_name} for everyone?`;
+      : `Delete this message by ${author} for everyone?`;
 
   useEffect(() => {
     if (!isTarget) return;
@@ -234,6 +240,14 @@ function MessageRow({ message, children }: { message: Message; children?: Compon
     );
   }
 
+  if (isBlocked && !shown.value) {
+    return (
+      <BlockedRow row={row} onShow={() => (shown.value = true)}>
+        {children}
+      </BlockedRow>
+    );
+  }
+
   return (
     <article
       class={`message ${isTarget ? 'target' : ''} ${store.isForUs(message) ? 'for-us' : ''}`}
@@ -243,7 +257,7 @@ function MessageRow({ message, children }: { message: Message; children?: Compon
       <div class="message-main">
         <div class="message-own">
           <div class="meta">
-            <strong>{message.author_name}</strong>
+            <strong title={message.author_name}>{author}</strong>
             <StatusSigns name={message.author_name} />
             <time dateTime={sent.toISOString()} title={sent.toLocaleString()}>
               {sent.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
@@ -289,7 +303,7 @@ function MessageRow({ message, children }: { message: Message; children?: Compon
                 <Icon name="reply" />
               </button>
             )}
-            {!channel.archived && (
+            {canReact && (
               <button
                 class="icon-button"
                 aria-label="Add reaction"
@@ -337,6 +351,16 @@ function MessageRow({ message, children }: { message: Message; children?: Compon
                 <Icon name="link" />
                 Copy link
               </button>
+              {message.author_id !== mine && (
+                <button
+                  onClick={() =>
+                    store.setBlocked({ id: message.author_id, name: author }, !isBlocked)
+                  }
+                >
+                  <Icon name="ban" />
+                  {isBlocked ? 'Unblock' : 'Block'} {author}
+                </button>
+              )}
               {(message.author_id === mine || store.may(channel, 'delete_messages')) && (
                 <button
                   class="error"
@@ -349,7 +373,7 @@ function MessageRow({ message, children }: { message: Message; children?: Compon
             </Menu>
           </div>
         </div>
-        {picking.value && !channel.archived && <ReactionPicker channel={channel} onPick={react} />}
+        {picking.value && canReact && <ReactionPicker channel={channel} onPick={react} />}
         {message.reactions.length > 0 && (
           <div class="reactions">
             {message.reactions.map((r) => (
@@ -357,7 +381,7 @@ function MessageRow({ message, children }: { message: Message; children?: Compon
                 key={r.emoji}
                 aria-label={`${reactionName(r.emoji)} ${r.user_ids.length}`}
                 aria-pressed={r.user_ids.includes(mine)}
-                disabled={channel.archived}
+                disabled={!canReact}
                 onClick={() => react(r.emoji)}
               >
                 <ReactionSign reaction={r.emoji} /> <span>{r.user_ids.length}</span>
@@ -369,7 +393,7 @@ function MessageRow({ message, children }: { message: Message; children?: Compon
           <Composer
             focus
             channel={channel}
-            label={`Reply to ${message.author_name}`}
+            label={`Reply to ${author}`}
             onCancel={() => (replying.value = false)}
             onSend={async (body, files) => {
               const sent = await store.post(message.channel_id, body, files, message);

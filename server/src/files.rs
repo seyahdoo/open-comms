@@ -390,6 +390,11 @@ pub async fn forget_message(db: &Database, message: ObjectId) -> mongodb::error:
     forget(db, doc! { "message_id": message }).await
 }
 
+/// Files that someone uploaded and did not send.
+pub async fn forget_waiting(db: &Database, owner: ObjectId) -> mongodb::error::Result<()> {
+    forget(db, doc! { "owner_id": owner, "message_id": null }).await
+}
+
 pub async fn forget_channel(db: &Database, channel: ObjectId) -> mongodb::error::Result<()> {
     forget(db, doc! { "channel_id": channel }).await
 }

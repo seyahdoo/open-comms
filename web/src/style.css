@@ -99,6 +99,11 @@ a {
   font-weight: 600;
 }
 
+.primary.danger {
+  background: var(--danger);
+  color: light-dark(#ffffff, #2a0a06);
+}
+
 .link {
   padding: 4px;
   border-radius: 4px;
@@ -461,6 +466,11 @@ dialog h2 {
   padding: 8px 4px;
 }
 
+/* All that can be done about someone should be in view at once. */
+.members:has(.member-actions) {
+  max-height: 60vh;
+}
+
 .members li {
   display: flex;
   flex-wrap: wrap;
@@ -476,8 +486,18 @@ dialog h2 {
   display: flex;
   flex-wrap: wrap;
   gap: 4px 12px;
+  align-items: center;
   width: 100%;
   padding-left: 38px;
+}
+
+/* Between the others, so that it is clear what the reason is for. */
+.member-actions > input {
+  margin-top: 6px;
+}
+
+.members small.error {
+  color: var(--danger);
 }
 
 .group-names {
@@ -548,6 +568,26 @@ dialog h2 {
 .inline-form input {
   flex: 1;
   width: 0;
+}
+
+.slow {
+  margin: 0;
+  padding: 2px 20px 0;
+  color: var(--dim);
+  font-size: 12px;
+}
+
+.log {
+  display: grid;
+  gap: 12px;
+  width: 100%;
+  max-height: 320px;
+  overflow-y: auto;
+}
+
+.log li {
+  display: grid;
+  overflow-wrap: anywhere;
 }
 
 .read-only {

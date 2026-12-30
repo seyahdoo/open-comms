@@ -42,7 +42,7 @@ export function FoundMessage(props: { message: Message; place: boolean; onOpen: 
       <Avatar name={message.author_name} />
       <span class="message-main">
         <span class="meta">
-          <strong>{message.author_name}</strong>
+          <strong title={message.author_name}>{store.authorOf(message)}</strong>
           <small>{new Date(message.created_at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}</small>
         </span>
         {place && <small class="place">{store.placeOf(message.channel_id)}</small>}

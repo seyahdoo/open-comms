@@ -19,7 +19,7 @@ use crate::{
     auth::User,
     chat::parse_id,
     error::{Error, Result},
-    guild,
+    guild, log,
     preview::{outside_code, rand_id},
 };
 
@@ -120,6 +120,8 @@ pub async fn add(
         pictures(&app.db).delete_one(doc! { "_id": id }).await?;
         return Err(e);
     }
+    let what = format!("added the emoji :{}:", emoji.name);
+    log::note(&app, guild, &user, what).await;
     Ok((StatusCode::CREATED, Json((&emoji).into())))
 }
 
@@ -131,9 +133,23 @@ pub async fn remove(
 ) -> Result<StatusCode> {
     let guild = guild::open_for_emoji(&app, &user, &guild).await?;
     let id = parse_id(&emoji)?;
+    let known = guild::emoji(&app.db, &[guild]).await?;
     guild::remove_emoji(&app, guild, id).await?;
+    if let Some(emoji) = known.iter().find(|e| e.id == id) {
+        let what = format!("deleted the emoji :{}:", emoji.name);
+        log::note(&app, guild, &user, what).await;
+    }
     pictures(&app.db).delete_one(doc! { "_id": id }).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// Deletes the pictures of a guild that is gone.
+pub async fn forget(db: &Database, emoji: &[Emoji]) -> mongodb::error::Result<()> {
+    let ids: Vec<ObjectId> = emoji.iter().map(|e| e.id).collect();
+    pictures(db)
+        .delete_many(doc! { "_id": { "$in": ids } })
+        .await?;
+    Ok(())
 }
 
 /// Only people who see an emoji somewhere get to know its random id.

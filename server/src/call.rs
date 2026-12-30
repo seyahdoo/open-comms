@@ -19,10 +19,11 @@ use tracing::warn;
 use crate::{
     App,
     auth::User,
+    block,
     chat::{self, Author, ChannelDoc, NewMessage, parse_id},
     error::{Error, Result},
     events::{Ringing, ServerMsg, To},
-    guild,
+    guild, log,
     push::Notification,
     sfu::Command,
     status,
@@ -106,6 +107,7 @@ async fn try_ring(app: &App, caller: User, channel: &ChannelDoc) -> Result<bool>
     let mut to: HashSet<ObjectId> = channel.members.iter().copied().collect();
     to.remove(&caller.id);
     status::keep_reachable(&app.db, &mut to).await?;
+    block::keep_open_to(&app.db, caller.id, &mut to).await?;
     chat::keep_listening(&app.db, channel._id, &mut to).await?;
     chat::open_for_all(app, channel).await?;
 
@@ -213,12 +215,21 @@ async fn set_silenced(
     on: bool,
 ) -> Result<StatusCode> {
     let (guild_id, member) = guild::open_for_calls(app, user, guild, member).await?;
-    guild::set_silenced(&app.db, guild_id, member, on).await?;
+    let changed = guild::set_silenced(&app.db, guild_id, member, on).await?;
     app.sfu.send(Command::Silence {
         guild_id,
         user: member,
         on,
     });
+    if changed {
+        let name = guild::name_of(&app.db, member).await?;
+        let what = if on {
+            format!("muted {name} in calls")
+        } else {
+            format!("let {name} speak in calls again")
+        };
+        log::note(app, guild_id, user, what).await;
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -229,7 +240,11 @@ pub async fn disconnect(
     Path((guild, member)): Path<(String, String)>,
 ) -> Result<StatusCode> {
     let (guild, member) = guild::open_for_calls(&app, &user, &guild, &member).await?;
-    remove(&app, &user, guild, member, None)
+    remove(&app, &user, guild, member, None)?;
+    let name = guild::name_of(&app.db, member).await?;
+    let what = format!("disconnected {name} from a call");
+    log::note(&app, guild, &user, what).await;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[derive(Deserialize)]
@@ -250,12 +265,18 @@ pub async fn move_to(
         return Err(Error::NotFound("That channel does not exist"));
     }
     match chat::voice_channel(&app, member, &input.channel_id).await {
-        Ok(_) => remove(&app, &user, guild, member, Some(input.channel_id)),
-        Err(Error::NotFound(_) | Error::Forbidden(_)) => Err(Error::Forbidden(
-            "This person is not allowed to join calls there",
-        )),
-        Err(e) => Err(e),
+        Ok(_) => remove(&app, &user, guild, member, Some(input.channel_id))?,
+        Err(Error::NotFound(_) | Error::Forbidden(_)) => {
+            return Err(Error::Forbidden(
+                "This person is not allowed to join calls there",
+            ));
+        }
+        Err(e) => return Err(e),
     }
+    let name = guild::name_of(&app.db, member).await?;
+    let what = format!("moved {name} to the call in {}", channel.name);
+    log::note_channel(&app, &channel, &user, what).await;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 fn remove(
@@ -264,7 +285,7 @@ fn remove(
     guild: ObjectId,
     member: ObjectId,
     into: Option<String>,
-) -> Result<StatusCode> {
+) -> Result<()> {
     let mut calls = app.sfu.calls_of(member, guild, user.id);
     if calls.is_empty() {
         return Err(Error::NotFound("That person is not in a call"));
@@ -277,7 +298,7 @@ fn remove(
             into: into.clone(),
         });
     }
-    Ok(StatusCode::NO_CONTENT)
+    Ok(())
 }
 
 #[cfg(test)]

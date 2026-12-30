@@ -105,21 +105,23 @@ function Entries({ channels }: { channels: Channel[] }) {
             {c.private && c.kind === 'voice' && <Icon name="lock" />}
             <PingCount count={store.pings.value.get(c.id) ?? 0} />
           </button>
-          {c.kind === 'voice' && <Occupants people={store.rooms.value.get(c.id) ?? []} />}
+          {c.kind === 'voice' && <Occupants channel={c.id} people={store.rooms.value.get(c.id) ?? []} />}
         </li>
       ))}
     </ul>
   );
 }
 
-function Occupants({ people }: { people: Participant[] }) {
+function Occupants({ channel, people }: { channel: string; people: Participant[] }) {
   if (!people.length) return null;
   return (
     <ul class="occupants">
       {people.map((p) => (
         <li key={p.session}>
           <Avatar name={p.name} speaking={store.speaking.value.has(p.session)} />
-          <span class="name">{p.name}</span>
+          <span class="name" title={p.name}>
+            {store.calledAt(channel, p.user_id, p.name)}
+          </span>
           {p.camera && <Icon name="camera" />}
           {p.sharing && <Icon name="screen" />}
           {(p.muted || p.silenced) && <Icon name="micOff" />}

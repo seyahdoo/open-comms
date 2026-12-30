@@ -14,6 +14,8 @@ const PERMISSIONS: [Permission, string][] = [
   ['delete_messages', 'Delete other people’s messages'],
   ['manage_channels', 'Add, change and delete channels'],
   ['remove_people', 'Remove members'],
+  ['ban_people', 'Ban members'],
+  ['time_out', 'Time members out'],
   ['manage_emoji', 'Add and delete emoji and sounds'],
   ['manage_calls', 'Mute, move and disconnect people in calls'],
   ['manage_guild', 'Rename the guild, cancel open invites'],
@@ -164,7 +166,7 @@ function GroupDetails({ guild, group, members, run }: Props & { group: Group }) 
               }}
             />
             <Avatar name={m.name} />
-            <span class="name">{m.name}</span>
+            <span class="name">{store.calledIn(guild, m.id, m.name)}</span>
           </label>
         ))}
       </div>
@@ -361,20 +363,4 @@ export function GroupNames({ guild, member }: { guild: Guild; member: string }) 
   const own = guild.groups.filter((g) => g.member_ids.includes(member));
   if (!own.length) return null;
   return <small class="group-names">{own.map((g) => g.name).join(', ')}</small>;
-}
-
-/** Whether we may remove someone else from a guild. The server checks it again. */
-export const canRemove = (guild: Guild, member: string) => outranks(guild, member, 'remove_people');
-
-/** The same for muting, moving and disconnecting them in calls. */
-export const canModerate = (guild: Guild, member: string) => outranks(guild, member, 'manage_calls');
-
-/** Whether we may do something to someone, who must not be allowed to do the same to us. */
-function outranks(guild: Guild, member: string, what: Permission): boolean {
-  const me = store.me.value?.id;
-  if (member === me || !store.allows(guild, me, what)) return false;
-  const role = store.roleIn(guild, me);
-  if (role === 'owner') return true;
-  if (store.roleIn(guild, member) !== 'member') return false;
-  return role === 'admin' || !store.allows(guild, member, what);
 }
