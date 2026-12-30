@@ -7,6 +7,7 @@ import { PeopleDialog } from './direct';
 import { FoundMessages } from './found';
 import { ChannelRules } from './groups';
 import { Icon } from './icons';
+import { duration, SLOW } from './moderation';
 import { Avatar } from './profile';
 import { StatusSigns } from './status';
 import * as store from './store';
@@ -67,6 +68,9 @@ export function PinnedMessages({ channel }: { channel: Channel }) {
   );
 }
 
+/** Together with what it is now, which may have been chosen elsewhere. */
+const slowChoices = (now: number) => [...new Set([...SLOW, now])].sort((a, b) => a - b);
+
 /** For everyone in a group chat or a channel that not everyone sees, and for those who manage a channel. */
 export function ChannelSettings({ channel }: { channel: Channel }) {
   const dialog = useRef<HTMLDialogElement>(null);
@@ -97,6 +101,7 @@ export function ChannelSettings({ channel }: { channel: Channel }) {
       name: String(data.get('name')),
       topic: String(data.get('topic') ?? ''),
       ...(section !== null && { section_id: String(section) }),
+      ...(data.has('slow') && { slow_seconds: Number(data.get('slow')) }),
     };
     void run(() => api.updateChannel(channel.id, change), true);
   }
@@ -141,12 +146,12 @@ export function ChannelSettings({ channel }: { channel: Channel }) {
         <div class="forms guild-settings">
           <h1>{group ? 'Group chat' : label}</h1>
           {manages && (
-            <form onSubmit={save} key={`${channel.name}/${channel.topic}/${channel.section_id}`}>
+            <form onSubmit={save} key={`${channel.name}/${channel.topic}/${channel.section_id}/${channel.slow_seconds}`}>
               <label>
                 Name
                 <input name="name" autocomplete="off" maxLength={40} defaultValue={channel.name} required />
               </label>
-              {channel.kind !== 'voice' && (
+              {(channel.kind === 'text' || channel.kind === 'forum') && (
                 <label>
                   Topic
                   <input name="topic" autocomplete="off" maxLength={250} defaultValue={channel.topic} />
@@ -165,6 +170,19 @@ export function ChannelSettings({ channel }: { channel: Channel }) {
                   </select>
                 </label>
               )}
+              {(channel.kind === 'text' || channel.kind === 'forum') && (
+                <label>
+                  Slow mode
+                  <select name="slow" defaultValue={String(channel.slow_seconds)}>
+                    {slowChoices(channel.slow_seconds).map((seconds) => (
+                      <option key={seconds} value={seconds} selected={seconds === channel.slow_seconds}>
+                        {seconds ? `One message every ${duration(seconds)}` : 'Off'}
+                      </option>
+                    ))}
+                  </select>
+                  <small>Does not hold for those who manage channels or delete messages here</small>
+                </label>
+              )}
               <button class="primary">Save</button>
             </form>
           )}
@@ -176,7 +194,9 @@ export function ChannelSettings({ channel }: { channel: Channel }) {
                 {channel.members.map((m) => (
                   <li key={m.id}>
                     <Avatar name={m.name} presence />
-                    <span class="name">{m.name}</span>
+                    <span class="name" title={m.name}>
+                      {store.calledAt(channel.id, m.id, m.name)}
+                    </span>
                     <StatusSigns name={m.name} text />
                   </li>
                 ))}

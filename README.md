@@ -5,11 +5,12 @@ for what it is meant to do.
 
 - **Guilds:** groups with their own channels and members, like Slack workspaces and Discord servers. Only
   members can see what is in a guild.
-- **Direct messages:** between two people or in a group of up to 10, outside of guilds.
+- **Direct messages:** between two people or in a group of up to 10, outside of guilds, also as calls.
 - **Text:** messages, replies to replies (folded away inside the message), emoji reactions, all live. With
   formatting, files and pictures, polls, stickers, and previews of the pages that messages link to.
 - **Forums and events:** channels in which every topic is a post of its own, and a calendar for each guild.
-- **Voice and video:** relayed by the server, with cameras, and screen, window and audio sharing.
+- **Voice and video:** relayed by the server, with cameras, and screen, window and audio sharing. With a volume
+  for each person, push to talk and a soundboard.
 - **App:** can be installed on phones and computers, with notifications for new messages and, if wanted, for
   people joining a voice channel.
 - **Accounts:** by invite only, with a name and a password. Only the author can edit a message. The owner and
@@ -127,6 +128,29 @@ turned on. They are told as well when the event gets a new time or is cancelled.
 or cancel it, and so can those who may change the guild's settings. An event in a voice channel is only
 shown to people who see that channel. Events disappear from the list when they are over.
 
+### Calls
+
+Click someone's name in a call to choose how loud you hear them, up to twice as loud as normal. The sound that
+they share with their screen has a volume of its own. Both are kept on the device.
+
+The headphones stop everything you hear, and mute you until you turn them back on. "Microphone settings" offers push
+to talk: the microphone is then only on while you hold a key, or the button that shows up during calls. The key works
+only while the app is in front, because web pages do not get to see keys pressed elsewhere.
+
+The phone on top of a direct message or group chat calls the people in it. It rings for 45 seconds on all devices
+where they have the app open, and shows up as a notification on those that have them turned on. It does not ring for
+people who do not want to be disturbed, have blocked the caller or have set the conversation to "Nothing". If nobody answers, "Missed call" is
+left as a message. Browsers only play the ringtone after a click somewhere in the app.
+
+The soundboard plays short sounds to everyone in the call. A guild can have 50 of up to 10 seconds, added in the guild's
+window by the same people who manage its emoji. Everyone can turn the sounds down for themselves. Calls outside of
+guilds have none.
+
+People who moderate calls find more behind the names of others: muting someone for everyone, moving them to another
+voice channel, and disconnecting them. Being muted lasts until a moderator undoes it, also after joining again or a
+restart. Someone who was disconnected can join again; to keep them out, time them out or change
+who may join calls.
+
 ### Later
 
 The menu of a message can save it for later or remind you of it, and the clock next to the input sends a
@@ -187,11 +211,14 @@ the guild above the channels to see its members or leave it, and to manage it.
 | Invite people | if allowed | yes | yes |
 | Delete other people's messages | if allowed | yes | yes |
 | Add, change, archive and delete channels, and sort them into sections | if allowed | yes | yes |
-| Remove people | if allowed, but nobody who may do so too | only members | yes |
-| Add and delete emoji and stickers | if allowed | yes | yes |
+| Remove people, ban them, time them out | if allowed, but no other moderator | only members | yes |
+| Change other people's nicknames | | yes | yes |
+| Read the log | | yes | yes |
+| Add and delete emoji, stickers and sounds | if allowed | yes | yes |
+| Mute, move and disconnect people in calls | if allowed, but no other moderator | only members | yes |
 | Rename the guild, cancel open invites, change and cancel other people's events | if allowed | yes | yes |
 | Choose permissions and groups | | yes | yes |
-| Appoint admins, hand the guild over | | | yes |
+| Appoint admins, hand the guild over, delete it | | | yes |
 
 What members may do is chosen under "Permissions" in the guild's window. "Everyone" holds what all members may
 do. Groups, such as "Moderators", allow the people in them more. Someone in several groups may do what any
@@ -214,7 +241,10 @@ bottom, where everyone who saw it can still read and search it, but not write, r
 manages channels can bring it back. Its name is free for a new channel in the meantime.
 
 Whoever creates a guild owns it. Removing someone also cancels the invites they made. Deleting a channel
-deletes its messages for good.
+deletes its messages for good, and deleting a guild deletes everything in it, for everyone.
+
+In the guild's window, everyone can choose a nickname, which replaces their name in that guild only. It cannot be the
+name or nickname of someone else there.
 
 The same settings choose who sees the channel: everyone in the guild, or only some groups. Others cannot find
 out that it exists. The people in the groups can read what was written before. The owner and admins see it
@@ -233,6 +263,40 @@ server can choose someone else in the guild:
 ```
 docker compose exec app open-comms make-owner NAME
 ```
+
+### Keeping order
+
+A moderator is whoever may remove people, ban them, time them out, or mute, move and disconnect them in calls.
+Moderators cannot do any of that to each other. Whoever may do one of the first three finds that in the guild's window, behind "Manage" next to a
+member. All three can come with a reason, which the person does not get to see.
+
+- **Remove:** they can come back with a new invite.
+- **Ban:** no invite lets them back in until the ban is lifted, under "Banned people". It is the account that is
+  banned, so who can get an invite for a new account could still return.
+- **Time out:** for between 5 minutes and 4 weeks they can read, but not write, react, pin or join calls in this guild. Leaving
+  and coming back does not end it. Everyone in the guild can see it. Admins cannot be timed out.
+
+Slow mode, in the settings of a text channel, lets people write there only once in a time between 5 seconds and 6
+hours. It does not hold for those who manage channels or may delete messages there. A scheduled message waits until it is
+its turn.
+
+The "Log" in the guild's window tells what was done in the last 90 days, by whom and why: people who were removed, banned, timed
+out or renamed, messages of others that were deleted, and changes to channels, permissions, groups, emoji, sounds and the guild
+itself, and people who were muted, moved or disconnected in calls. Only the owner and admins see it. What happened in a channel that an admin could not see is left out for them.
+
+### Blocking someone
+
+The menu of a message and the button on top of a direct conversation block a person. The two can then no longer write to or call each other
+alone, or put each other in a group chat. In guilds and group chats their messages are folded away, and nothing they do
+notifies you or shows as unread. They are not told, but can notice that they cannot write to you. In calls with others you still hear each
+other. "Blocked people" in the account window lists them.
+
+### Deleting an account
+
+At the bottom of the account window. It removes the name, password, picture, devices and memberships for good, and
+guilds that only this person was in. Messages stay, as written by "Deleted user"; who wants them gone has to delete
+them first. Guilds with other people in them have to be handed over or deleted before. Whoever runs the server can only
+delete their account after making someone else the one who does, see [Forgotten password](#forgotten-password).
 
 ### Direct messages
 
@@ -364,14 +428,21 @@ docker compose -p open-comms-test down -v
 | `server/src/devices.rs` | The devices that an account is signed in on |
 | `server/src/recovery.rs` | Reset links and recovery codes, for people who forgot their password |
 | `server/src/second_factor.rs` | Codes from authenticator apps |
+| `server/src/account.rs` | Deleting an account |
+| `server/src/block.rs` | Who has blocked whom |
 | `server/src/guild.rs` | Guilds and who is in them |
+| `server/src/guild/moderation.rs` | Bans, timeouts and nicknames |
+| `server/src/guild/deletion.rs` | Deleting a guild with all that is in it |
+| `server/src/log.rs` | The log of what the owner, admins and moderators did |
 | `server/src/chat.rs` | Channels, messages, replies, reactions |
 | `server/src/direct.rs` | Direct messages and group chats, which are channels without a guild |
 | `server/src/mention.rs` | Finds who a message mentions |
 | `server/src/emoji.rs` | The emoji and stickers that guilds have added |
+| `server/src/sound.rs` | The soundboards of guilds |
 | `server/src/poll.rs` | Polls in messages |
 | `server/src/gif.rs` | Checks GIFs, which the app gets from KLIPY itself |
 | `server/src/calendar.rs` | Events of guilds, and their reminders |
+| `server/src/call.rs` | Ringing in conversations, and moderating calls |
 | `server/src/preview.rs` | Previews of the pages that messages link to |
 | `server/src/section.rs` | Sections that channels are sorted under |
 | `server/src/files.rs` | Files in messages |
@@ -386,6 +457,9 @@ docker compose -p open-comms-test down -v
 | `web/src/sign-in.tsx` | Signing in, making an account and choosing a new password |
 | `web/src/account.tsx` | The window for the own account |
 | `web/src/guilds.tsx` | The list of guilds, their settings and invites |
+| `web/src/moderation.tsx` | Bans, timeouts, slow mode, nicknames and the log |
+| `web/src/block.tsx` | Blocking people |
+| `web/src/confirm.tsx` | Asks for the password before something important |
 | `web/src/groups.tsx` | What everyone and the groups in a guild may do |
 | `web/src/channel.tsx` | The settings, members and pinned messages of a channel |
 | `web/src/text.tsx` | A text channel: messages, replies and the input |
@@ -397,6 +471,9 @@ docker compose -p open-comms-test down -v
 | `web/src/device.ts` | Installing the app, and turning on notifications |
 | `web/public/sw.js` | Shows the notifications, also while the app is closed |
 | `web/src/voice.ts` | The client's side of voice and video |
+| `web/src/voice-view.tsx`, `voice-buttons.tsx`, `voice-person.tsx` | What a call looks like, its buttons, and the options for a person |
+| `web/src/call.tsx` | Calls in conversations, and the ringing |
+| `web/src/soundboard.tsx` | Playing and adding sounds |
 | `web/src/sound.ts` | Plays the call, on the loudspeaker or the earpiece |
 | `e2e/` | Browser tests |
 
@@ -425,5 +502,5 @@ conflicting offers to untangle. All media uses a single UDP port.
 - There is no TURN server, so voice fails on networks that block UDP.
 - After 10 wrong passwords a name is locked for 15 minutes. Someone could use that to keep another
   person from signing in, though not to sign them out, and a recovery code or reset link still works.
-- Guilds cannot be deleted. When the last member leaves a guild, its messages stay in the database, but
-  nobody can open it any more.
+- When the last member leaves a guild instead of deleting it, its messages stay in the database, but nobody can
+  open it any more.

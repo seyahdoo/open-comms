@@ -18,11 +18,12 @@ use tracing::warn;
 use crate::{
     App,
     auth::User,
+    block,
     chat::{self, ChannelDoc, ChannelKind, parse_id},
     error::{Error, Result},
     events::{ServerMsg, To},
     guild::{self, Permission},
-    later,
+    later, log,
     push::shorten,
 };
 
@@ -277,6 +278,7 @@ async fn can_see(app: &App, user: ObjectId, event: &EventDoc) -> Result<bool> {
 /// Finds an event that the user may change: their own, or any if they manage the guild.
 async fn open_to_change(app: &App, user: &User, id: &str) -> Result<EventDoc> {
     let event = open(app, user, id).await?;
+    guild::check_active(&app.db, event.guild_id, user.id).await?;
     let what = Permission::ManageGuild;
     if event.created_by != user.id
         && !guild::allows(&app.db, event.guild_id, &[], &[user.id], what).await?
@@ -308,6 +310,7 @@ pub async fn update(
         }
         tell_all(&app, &user, &after, "has a new time").await?;
     }
+    note(&app, &user, &before, "changed").await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -324,6 +327,7 @@ pub async fn cancel(
         show(&app, event.guild_id);
         if event.over_at > DateTime::now() {
             tell_all(&app, &user, &event, "was cancelled").await?;
+            note(&app, &user, &event, "cancelled").await?;
         }
     }
     Ok(StatusCode::NO_CONTENT)
@@ -347,6 +351,7 @@ pub async fn go(
         ));
     }
     let event = open(&app, &user, &id).await?;
+    guild::check_active(&app.db, event.guild_id, user.id).await?;
     let new = doc! { "user_id": user.id, "remind": null, "remind_at": null };
     events(&app.db)
         .update_one(
@@ -399,16 +404,30 @@ async fn set_reminder(
     Ok(())
 }
 
-/// Tells everyone who is coming, except for whoever did it.
+/// Tells everyone who is coming, except for whoever did it and those who have blocked them.
 async fn tell_all(app: &App, by: &User, event: &EventDoc, what: &str) -> Result<()> {
-    for person in event.going.iter().filter(|g| g.user_id != by.id) {
-        tell(
-            app,
-            event,
-            person.user_id,
-            &format!("{} {what}", event.title),
-        )
-        .await?;
+    let mut to: HashSet<ObjectId> = event.going.iter().map(|g| g.user_id).collect();
+    to.remove(&by.id);
+    block::keep_open_to(&app.db, by.id, &mut to).await?;
+    let title = format!("{} {what}", event.title);
+    for person in to {
+        tell(app, event, person, &title).await?;
+    }
+    Ok(())
+}
+
+/// Writes to the log of the guild what someone did to an event that another person planned.
+async fn note(app: &App, by: &User, event: &EventDoc, what: &str) -> Result<()> {
+    if event.created_by == by.id {
+        return Ok(());
+    }
+    let what = format!("{what} the event {}", event.title);
+    match event.channel_id {
+        Some(channel) => {
+            let channel = chat::open_channel(app, by, channel).await?;
+            log::note_channel(app, &channel, by, what).await;
+        }
+        None => log::note(app, event.guild_id, by, what).await,
     }
     Ok(())
 }
@@ -500,6 +519,30 @@ pub async fn forget_channel(app: &App, channel: &ChannelDoc) -> mongodb::error::
     if let Some(guild) = channel.guild_id {
         show(app, guild);
     }
+    Ok(())
+}
+
+/// For someone who leaves a guild: they are not coming any more.
+pub async fn forget_person(
+    app: &App,
+    guild: ObjectId,
+    person: ObjectId,
+) -> mongodb::error::Result<()> {
+    let changed = events(&app.db)
+        .update_many(
+            doc! { "guild_id": guild, "going.user_id": person },
+            doc! { "$pull": { "going": { "user_id": person } } },
+        )
+        .await?;
+    if changed.modified_count > 0 {
+        show(app, guild);
+    }
+    Ok(())
+}
+
+/// For a guild that is being deleted.
+pub async fn forget_guild(db: &Database, guild: ObjectId) -> mongodb::error::Result<()> {
+    events(db).delete_many(doc! { "guild_id": guild }).await?;
     Ok(())
 }
 

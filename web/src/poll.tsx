@@ -131,6 +131,7 @@ export function PollView({ message, poll, canVote }: { message: Message; poll: P
   /** Changes when the poll ends, to show it then. */
   const now = useSignal(Date.now());
   const own = store.me.value?.id ?? '';
+  const called = (id: string) => store.calledAt(message.channel_id, id, store.nameOf(id));
   const ended = poll.closes_at !== null && poll.closes_at <= now.value;
   const chosen = poll.options.flatMap((o, n) => (o.user_ids.includes(own) ? [n] : []));
   const voters = new Set(poll.options.flatMap((o) => o.user_ids)).size;
@@ -173,7 +174,7 @@ export function PollView({ message, poll, canVote }: { message: Message; poll: P
               <span class="count">{voters > 0 && `${count} · ${share}%`}</span>
             </button>
             {names.value && count > 0 && (
-              <small class="voters">{option.user_ids.map(store.nameOf).join(', ')}</small>
+              <small class="voters">{option.user_ids.map(called).join(', ')}</small>
             )}
           </div>
         );

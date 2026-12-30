@@ -1,14 +1,21 @@
 import { useEffect, useRef } from 'preact/hooks';
-import type { Channel } from './api';
-import { VoiceButtons } from './app';
+import { useSignal } from '@preact/signals';
+import type { Channel, Participant } from './api';
 import { Icon } from './icons';
+import { whyNot } from './moderation';
 import { Avatar } from './profile';
 import * as sound from './sound';
 import * as store from './store';
 import * as voice from './voice';
+import { VoiceButtons } from './voice-buttons';
+import { PersonOptions, usesOptions } from './voice-person';
 
-export function VoiceChannel({ channel }: { channel: Channel }) {
+/** A voice channel, or with `inside` the call of a conversation, which is above the messages. */
+export function VoiceChannel({ channel, inside }: { channel: Channel; inside?: boolean }) {
+  /** The session of the person whose options are open. */
+  const chosen = useSignal<number | null>(null);
   const people = store.rooms.value.get(channel.id) ?? [];
+  const called = (p: Participant) => store.calledAt(channel.id, p.user_id, p.name);
   const joined = voice.channelId.value === channel.id;
   const screens = joined
     ? people.flatMap((p) => {
@@ -19,7 +26,7 @@ export function VoiceChannel({ channel }: { channel: Channel }) {
     : [];
 
   return (
-    <div class="voice">
+    <div class={`voice ${inside ? 'inside' : ''}`}>
       {sound.soundBlocked.value && (
         <button class="primary" onClick={sound.enableSound}>
           Turn on sound
@@ -31,7 +38,7 @@ export function VoiceChannel({ channel }: { channel: Channel }) {
             <Screen
               key={s.session}
               track={s.track}
-              label={s.own ? 'Your screen' : `${s.name}'s screen`}
+              label={s.own ? 'Your screen' : `${called(s)}'s screen`}
             />
           ))}
         </div>
@@ -45,30 +52,56 @@ export function VoiceChannel({ channel }: { channel: Channel }) {
             return (
               <li key={p.session} class={joined && p.camera && camera ? 'on-camera' : ''}>
                 {joined && p.camera && camera ? (
-                  <Camera track={camera} name={p.name} own={own} speaking={speaking} />
+                  <Camera track={camera} name={called(p)} own={own} speaking={speaking} />
                 ) : (
                   <Avatar name={p.name} speaking={speaking} />
                 )}
-                <span class="name">{p.name}</span>
+                {!own && usesOptions(channel, p, joined) ? (
+                  <button
+                    class="person-options"
+                    aria-label={`Options for ${p.name}`}
+                    title="Volume and more"
+                    onClick={() => (chosen.value = p.session)}
+                  >
+                    <span class="name" title={p.name}>
+                      {called(p)}
+                    </span>
+                    <Icon name="more" />
+                  </button>
+                ) : (
+                  <span class="name" title={p.name}>
+                      {called(p)}
+                    </span>
+                )}
                 <span class="flags">
-                  {p.muted && <Icon name="micOff" />}
+                  {(p.muted || p.silenced) && <Icon name="micOff" />}
+                  {p.deafened && <Icon name="headphonesOff" />}
                   {p.camera && <Icon name="camera" />}
                   {p.sharing && <Icon name="screen" />}
                 </span>
+                {store.played.value.has(p.session) && <span class="played">🔊 {store.played.value.get(p.session)}</span>}
               </li>
             );
           })}
         </ul>
       ) : (
-        <p class="empty">Nobody is in {channel.name} right now.</p>
+        <p class="empty">Nobody is in {store.titleOf(channel)} right now.</p>
+      )}
+      {people.some((p) => p.session === chosen.value) && (
+        <PersonOptions
+          channel={channel}
+          person={people.find((p) => p.session === chosen.value)!}
+          joined={joined}
+          onClose={() => (chosen.value = null)}
+        />
       )}
       {joined ? (
-        <VoiceButtons />
+        <VoiceButtons all />
       ) : !store.may(channel, 'voice') ? (
-        <p class="empty">{channel.archived ? 'This channel is archived.' : 'You are not allowed to join calls here.'}</p>
+        <p class="empty">{whyNot(channel, 'You are not allowed to join calls here.')}</p>
       ) : (
-        <button class="primary join" onClick={() => voice.join(channel.id)}>
-          Join voice
+        <button class="primary join" onClick={() => (inside ? store.call(channel) : voice.join(channel.id))}>
+          {inside ? 'Join call' : 'Join voice'}
         </button>
       )}
     </div>

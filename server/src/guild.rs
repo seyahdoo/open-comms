@@ -7,11 +7,14 @@
 //! can do is the sum of what everyone may and what the groups they are in may, see
 //! `Permission`. Only the owner and admins change groups, so nobody can give themselves more.
 
+pub mod deletion;
+pub mod moderation;
+
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use axum::{
     Json,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::StatusCode,
 };
 use bson::{Bson, DateTime, Document, doc, oid::ObjectId};
@@ -22,17 +25,21 @@ use serde::{Deserialize, Serialize};
 use crate::{
     App,
     auth::{self, User},
-    chat,
+    calendar, chat,
     emoji::{self, Emoji, EmojiJson},
     error::{Error, Result},
     events::{Event, ServerMsg, To},
+    guild::moderation::{Ban, Nickname, NicknameJson, Reason, Timeout, TimeoutJson},
+    log,
     mention::{EVERYONE, Mention},
     profile,
     section::{Section, SectionJson},
-    sfu::Command,
+    sfu::{Command, Silenced},
+    sound::{Sound, SoundJson},
 };
 
 const MAX_GROUPS: i32 = 25;
+const MAX_SOUNDS: usize = 50;
 
 /// Something that people can be allowed to do in a guild.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -51,12 +58,18 @@ pub enum Permission {
     DeleteMessages,
     /// Add, change and delete channels.
     ManageChannels,
-    /// Remove those who may not do so themselves.
+    /// Remove those who are not moderators themselves.
     RemovePeople,
+    /// The same, and keep them from coming back.
+    BanPeople,
+    /// Take everything but reading from someone for a while.
+    TimeOut,
     /// Rename the guild and cancel open invites.
     ManageGuild,
-    /// Add and delete emoji and stickers.
+    /// Add and delete emoji, stickers and sounds.
     ManageEmoji,
+    /// Mute, move and disconnect people in calls, except those who may do so themselves.
+    ManageCalls,
     /// See a channel. Only channels can limit this.
     View,
 }
@@ -79,10 +92,33 @@ impl Permission {
             Self::DeleteMessages => "You can only delete your own messages",
             Self::ManageChannels => "You are not allowed to manage the channels of this guild",
             Self::RemovePeople => "You are not allowed to remove people from this guild",
+            Self::BanPeople => "You are not allowed to ban people from this guild",
+            Self::TimeOut => "You are not allowed to time people out in this guild",
             Self::View => "You are not allowed to see this channel",
-            Self::ManageEmoji => "You are not allowed to change the emoji of this guild",
+            Self::ManageEmoji => "You are not allowed to change the emoji and sounds of this guild",
+            Self::ManageCalls => "You are not allowed to moderate calls in this guild",
             Self::ManageGuild => "You are not allowed to change this guild",
         })
+    }
+
+    /// For the log.
+    fn label(self) -> &'static str {
+        match self {
+            Self::Write => "write messages",
+            Self::Voice => "join calls",
+            Self::Pin => "pin messages",
+            Self::MentionEveryone => "mention everyone",
+            Self::Invite => "invite people",
+            Self::DeleteMessages => "delete messages",
+            Self::ManageChannels => "manage channels",
+            Self::RemovePeople => "remove members",
+            Self::BanPeople => "ban members",
+            Self::TimeOut => "time members out",
+            Self::View => "see channels",
+            Self::ManageEmoji => "manage emoji and sounds",
+            Self::ManageCalls => "mute, move and disconnect people in calls",
+            Self::ManageGuild => "change the guild",
+        }
     }
 }
 
@@ -164,9 +200,23 @@ struct GuildDoc {
     emoji: Vec<Emoji>,
     #[serde(default)]
     stickers: Vec<Emoji>,
+    #[serde(default)]
+    sounds: Vec<Sound>,
+    /// Whom a moderator muted in calls. They stay on it when they leave, so that coming back
+    /// does not undo it.
+    #[serde(default)]
+    silenced: Vec<ObjectId>,
     /// From top to bottom.
     #[serde(default)]
     sections: Vec<Section>,
+    /// Never sent to all members, see `moderation::list_bans`.
+    #[serde(default)]
+    bans: Vec<Ban>,
+    /// May have some that are over, or of people who left.
+    #[serde(default)]
+    timeouts: Vec<Timeout>,
+    #[serde(default)]
+    nicknames: Vec<Nickname>,
     created_at: DateTime,
     /// The guild that holds everything from before there were guilds. Invites made on the
     /// command line lead to it.
@@ -194,6 +244,11 @@ impl GuildDoc {
         }
     }
 
+    fn group_name(&self, id: ObjectId) -> &str {
+        let group = self.groups.iter().find(|g| g._id == id);
+        group.map_or("", |g| &g.name)
+    }
+
     fn require(&self, member: ObjectId, role: Role) -> Result<()> {
         if self.role_of(member) >= role {
             return Ok(());
@@ -215,12 +270,24 @@ impl GuildDoc {
     }
 
     fn allows(&self, member: ObjectId, what: Permission) -> bool {
-        self.role_of(member) >= Role::Admin
-            || self.everyone().contains(&what)
-            || self
-                .groups
+        if self.role_of(member) >= Role::Admin {
+            return true;
+        }
+        !self.is_timed_out(member)
+            && (self.everyone().contains(&what)
+                || self
+                    .groups
+                    .iter()
+                    .any(|g| g.members.contains(&member) && g.permissions.contains(&what)))
+    }
+
+    /// Does not hold for the owner and admins, also when they became that in the meantime.
+    fn is_timed_out(&self, member: ObjectId) -> bool {
+        self.role_of(member) == Role::Member
+            && self
+                .timeouts
                 .iter()
-                .any(|g| g.members.contains(&member) && g.permissions.contains(&what))
+                .any(|t| t.user == member && !t.is_over())
     }
 
     /// The same in a channel with these rules.
@@ -228,7 +295,7 @@ impl GuildDoc {
         let Some(rule) = rules.iter().find(|r| r.permission == what) else {
             return self.allows(member, what);
         };
-        self.fits(rule, member)
+        !self.is_timed_out(member) && self.fits(rule, member)
     }
 
     fn fits(&self, rule: &Rule, member: ObjectId) -> bool {
@@ -242,10 +309,22 @@ impl GuildDoc {
     }
 
     fn check(&self, member: ObjectId, what: Permission) -> Result<()> {
-        if self.allows(member, what) {
+        self.check_in(&[], member, what)
+    }
+
+    fn check_in(&self, rules: &[Rule], member: ObjectId, what: Permission) -> Result<()> {
+        if self.allows_in(rules, member, what) {
             return Ok(());
         }
+        self.check_active(member)?;
         Err(what.refusal())
+    }
+
+    fn check_active(&self, member: ObjectId) -> Result<()> {
+        if self.is_timed_out(member) {
+            return Err(Error::Forbidden("You are timed out in this guild"));
+        }
+        Ok(())
     }
 }
 
@@ -273,7 +352,10 @@ pub struct Guild {
     groups: Vec<Group>,
     emoji: Vec<EmojiJson>,
     stickers: Vec<EmojiJson>,
+    sounds: Vec<SoundJson>,
     sections: Vec<SectionJson>,
+    timeouts: Vec<TimeoutJson>,
+    nicknames: Vec<NicknameJson>,
 }
 
 #[derive(Clone, Serialize)]
@@ -330,7 +412,15 @@ impl From<GuildDoc> for Guild {
             groups: g.groups.into_iter().map(Group::from).collect(),
             emoji: g.emoji.iter().map(EmojiJson::from).collect(),
             stickers: g.stickers.iter().map(EmojiJson::from).collect(),
+            sounds: g.sounds.iter().map(SoundJson::from).collect(),
             sections: g.sections.iter().map(SectionJson::from).collect(),
+            timeouts: g
+                .timeouts
+                .iter()
+                .filter(|t| !t.is_over())
+                .map(TimeoutJson::from)
+                .collect(),
+            nicknames: g.nicknames.iter().map(NicknameJson::from).collect(),
         }
     }
 }
@@ -350,6 +440,7 @@ fn accounts<T: Send + Sync>(db: &Database) -> Collection<T> {
 /// Makes sure that the original guild exists, and returns its id. Accounts from before there
 /// were guilds join it. Leaving it later leaves an empty list behind, so nobody is put back.
 pub async fn prepare(db: &Database) -> mongodb::error::Result<ObjectId> {
+    deletion::finish(db).await?;
     let original = match guilds(db).find_one(doc! { "original": true }).await? {
         Some(guild) => guild._id,
         None => {
@@ -412,7 +503,12 @@ fn new_guild(name: &str, created_by: Option<ObjectId>) -> GuildDoc {
         groups: Vec::new(),
         emoji: Vec::new(),
         stickers: Vec::new(),
+        sounds: Vec::new(),
+        silenced: Vec::new(),
         sections: Vec::new(),
+        bans: Vec::new(),
+        timeouts: Vec::new(),
+        nicknames: Vec::new(),
         created_at: DateTime::now(),
         original: false,
     }
@@ -498,6 +594,7 @@ pub async fn change_sections<T>(
 /// The id of a guild, provided the user may plan events there, which is for those who may write.
 pub async fn open_for_events(app: &App, user: &User, id: &str) -> Result<ObjectId> {
     let guild = open_as(app, user, id, Role::Member).await?;
+    guild.check_active(user.id)?;
     if !guild.allows(user.id, Permission::Write) {
         return Err(Error::Forbidden("You are not allowed to plan events here"));
     }
@@ -547,6 +644,73 @@ pub async fn remove_emoji(
     Ok(())
 }
 
+pub async fn add_sound(app: &App, id: ObjectId, sound: &Sound) -> Result<()> {
+    if find(&app.db, id).await?.sounds.len() >= MAX_SOUNDS {
+        return Err(Error::Invalid("A guild can have up to 50 sounds"));
+    }
+    // The filter also counts sounds that others are adding at this moment.
+    let mut filter = doc! { "_id": id, "sounds.name_key": { "$ne": &sound.name_key } };
+    filter.insert(
+        format!("sounds.{}", MAX_SOUNDS - 1),
+        doc! { "$exists": false },
+    );
+    let update = doc! { "$push": { "sounds": to_bson(sound)? } };
+    let taken = Error::Conflict("There is already a sound with that name");
+    change(app, filter, update).await?.ok_or(taken)?;
+    Ok(())
+}
+
+/// Returns the name it had.
+pub async fn remove_sound(app: &App, id: ObjectId, sound: ObjectId) -> Result<String> {
+    let missing = Error::NotFound("That sound does not exist");
+    let known = find(&app.db, id).await?.sounds;
+    let Some(name) = known.into_iter().find(|s| s.id == sound).map(|s| s.name) else {
+        return Err(missing);
+    };
+    let filter = doc! { "_id": id, "sounds.id": sound };
+    let update = doc! { "$pull": { "sounds": { "id": sound } } };
+    change(app, filter, update).await?.ok_or(missing)?;
+    Ok(name)
+}
+
+pub async fn has_sound(db: &Database, id: ObjectId, sound: ObjectId) -> Result<bool> {
+    let filter = doc! { "_id": id, "sounds.id": sound };
+    Ok(guilds(db).count_documents(filter).await? > 0)
+}
+
+/// Finds someone whose calls in a guild the user may moderate. Returns the ids of both.
+pub async fn open_for_calls(
+    app: &App,
+    user: &User,
+    id: &str,
+    member: &str,
+) -> Result<(ObjectId, ObjectId)> {
+    let guild = open_to(app, user, id, Permission::ManageCalls).await?;
+    let member = other_member(app, user, &guild, member).await?;
+    guild.check_over(user.id, member)?;
+    Ok((guild._id, member))
+}
+
+/// Returns whether that changed anything.
+pub async fn set_silenced(db: &Database, id: ObjectId, member: ObjectId, on: bool) -> Result<bool> {
+    let change = if on { "$addToSet" } else { "$pull" };
+    let done = guilds(db)
+        .update_one(doc! { "_id": id }, doc! { change: { "silenced": member } })
+        .await?;
+    Ok(done.modified_count > 0)
+}
+
+/// Everyone whom a moderator muted, in all guilds.
+pub async fn silenced(db: &Database) -> mongodb::error::Result<Silenced> {
+    let found: Vec<GuildDoc> = guilds(db)
+        .find(doc! { "silenced.0": { "$exists": true } })
+        .await?
+        .try_collect()
+        .await?;
+    let pairs = |g: GuildDoc| g.silenced.into_iter().map(move |person| (g._id, person));
+    Ok(found.into_iter().flat_map(pairs).collect())
+}
+
 /// The emoji or stickers of these guilds, in the order of the guilds.
 pub async fn emoji(db: &Database, ids: &[ObjectId], list: emoji::List) -> Result<Vec<Emoji>> {
     let mut found: Vec<GuildDoc> = guilds(db)
@@ -573,6 +737,32 @@ pub async fn allows(
 ) -> Result<bool> {
     let guild = find(db, id).await?;
     Ok(people.iter().any(|p| guild.allows_in(rules, *p, what)))
+}
+
+/// The same as an error that says why not.
+pub async fn check_in(
+    db: &Database,
+    id: ObjectId,
+    rules: &[Rule],
+    person: ObjectId,
+    what: Permission,
+) -> Result<()> {
+    find(db, id).await?.check_in(rules, person, what)
+}
+
+/// Checks that someone is not timed out, for what needs no permission otherwise.
+pub async fn check_active(db: &Database, id: ObjectId, person: ObjectId) -> Result<()> {
+    find(db, id).await?.check_active(person)
+}
+
+/// What people are called in a guild, for those who are not called by their name.
+pub async fn nicknames(
+    db: &Database,
+    id: ObjectId,
+) -> mongodb::error::Result<HashMap<ObjectId, String>> {
+    let guild = guilds(db).find_one(doc! { "_id": id }).await?;
+    let nicknames = guild.map(|g| g.nicknames).unwrap_or_default();
+    Ok(nicknames.into_iter().map(|n| (n.user, n.name)).collect())
 }
 
 /// The groups in a guild, with who is in them.
@@ -678,6 +868,12 @@ pub async fn names(
 ) -> mongodb::error::Result<HashMap<String, String>> {
     let found = people(db, doc! { "_id": { "$in": Vec::from_iter(ids) } }).await?;
     Ok(found.into_iter().map(|m| (m.id, m.name)).collect())
+}
+
+/// What to call someone in the log.
+pub async fn name_of(db: &Database, id: ObjectId) -> mongodb::error::Result<String> {
+    let mut names = names(db, HashSet::from([id])).await?;
+    Ok(names.remove(&id.to_hex()).unwrap_or_default())
 }
 
 async fn people(db: &Database, filter: Document) -> mongodb::error::Result<Vec<Member>> {
@@ -796,7 +992,39 @@ pub async fn update(
         return Err(Error::Invalid("There is nothing to change"));
     }
     change_permissions(&app, doc! { "_id": guild._id }, doc! { "$set": set }).await?;
+    if let Some(name) = input.name.as_deref().map(str::trim)
+        && name != guild.name
+    {
+        let what = format!("renamed the guild from {} to {name}", guild.name);
+        log::note(&app, guild._id, &user, what).await;
+    }
+    if let Some(everyone) = &input.everyone {
+        note_permissions(&app, &guild, &user, "everyone", &guild.everyone(), everyone).await;
+    }
     Ok(StatusCode::NO_CONTENT)
+}
+
+async fn note_permissions(
+    app: &App,
+    guild: &GuildDoc,
+    user: &User,
+    who: &str,
+    before: &Permissions,
+    after: &Permissions,
+) {
+    let labels = |all: Vec<&Permission>| {
+        let labels: Vec<&str> = all.into_iter().map(|p| p.label()).collect();
+        labels.join(", ")
+    };
+    let added = labels(after.difference(before).collect());
+    let taken = labels(before.difference(after).collect());
+    if !added.is_empty() {
+        log::note(app, guild._id, user, format!("allowed {who} to {added}")).await;
+    }
+    if !taken.is_empty() {
+        let what = format!("no longer allows {who} to {taken}");
+        log::note(app, guild._id, user, what).await;
+    }
 }
 
 fn check_guild_wide(permissions: &Permissions) -> Result<()> {
@@ -867,6 +1095,8 @@ pub async fn create_group(
     change(&app, filter, update)
         .await?
         .ok_or(GROUP_NAME_TAKEN)?;
+    let what = format!("added the group {}", group.name);
+    log::note(&app, guild._id, &user, what).await;
     let id = group._id.to_hex();
     Ok((StatusCode::CREATED, Json(GroupId { id })))
 }
@@ -916,6 +1146,18 @@ pub async fn update_group(
     change_permissions(&app, filter, doc! { "$set": set })
         .await?
         .ok_or(NO_GROUP)?;
+    if let Some(before) = guild.groups.iter().find(|g| g._id == group) {
+        let who = &before.name;
+        if let Some(name) = input.name.as_deref().map(str::trim)
+            && name != who
+        {
+            let what = format!("renamed the group {who} to {name}");
+            log::note(&app, guild._id, &user, what).await;
+        }
+        if let Some(permissions) = &input.permissions {
+            note_permissions(&app, &guild, &user, who, &before.permissions, permissions).await;
+        }
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -928,6 +1170,8 @@ pub async fn delete_group(
     chat::forget_group(&app.db, guild._id, group).await?;
     let update = doc! { "$pull": { "groups": { "_id": group } } };
     change_permissions(&app, doc! { "_id": guild._id }, update).await?;
+    let what = format!("deleted the group {}", guild.group_name(group));
+    log::note(&app, guild._id, &user, what).await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -943,6 +1187,9 @@ pub async fn add_to_group(
     change_permissions(&app, filter, update)
         .await?
         .ok_or(NO_GROUP)?;
+    let who = name_of(&app.db, member).await?;
+    let what = format!("added {who} to the group {}", guild.group_name(group));
+    log::note(&app, guild._id, &user, what).await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -958,6 +1205,9 @@ pub async fn remove_from_group(
     change_permissions(&app, filter, update)
         .await?
         .ok_or(NO_GROUP)?;
+    let who = name_of(&app.db, member).await?;
+    let what = format!("took {who} out of the group {}", guild.group_name(group));
+    log::note(&app, guild._id, &user, what).await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -1015,6 +1265,13 @@ pub async fn set_role(
     change_permissions(&app, doc! { "_id": guild._id, "owner": user.id }, update)
         .await?
         .ok_or(OWNER_ONLY)?;
+    let who = name_of(&app.db, member).await?;
+    let what = match input.role {
+        Role::Owner => format!("made {who} the owner"),
+        Role::Admin => format!("made {who} an admin"),
+        Role::Member => format!("made {who} an ordinary member"),
+    };
+    log::note(&app, guild._id, &user, what).await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -1022,21 +1279,17 @@ pub async fn remove_member(
     State(app): State<App>,
     user: User,
     Path((id, member)): Path<(String, String)>,
+    Query(input): Query<Reason>,
 ) -> Result<StatusCode> {
     let guild = open_to(&app, &user, &id, Permission::RemovePeople).await?;
     let member = other_member(&app, &user, &guild, &member).await?;
-    let own = guild.role_of(user.id);
-    if own != Role::Owner && guild.role_of(member) >= Role::Admin {
-        return Err(Error::Forbidden("Only the owner can remove an admin"));
-    }
-    if own == Role::Member && guild.allows(member, Permission::RemovePeople) {
-        return Err(Error::Forbidden(
-            "Only the owner and admins can remove someone who may remove people too",
-        ));
-    }
+    guild.check_over(user.id, member)?;
+    let reason = input.checked()?;
     drop_member(&app, &guild, member).await?;
     // Otherwise they could come back with an invite they made before.
     auth::cancel_invites(&app.db, guild._id, guild.original, Some(member)).await?;
+    let what = format!("removed {}", name_of(&app.db, member).await?);
+    log::note_with(&app, guild._id, &user, what, reason).await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -1070,6 +1323,7 @@ async fn drop_member(app: &App, guild: &GuildDoc, member: ObjectId) -> Result<()
         .update_one(doc! { "_id": member }, doc! { "$pull": { "guilds": id } })
         .await?;
     app.bus.publish(Event::Left { user: member, id });
+    calendar::forget_person(app, id, member).await?;
     // They are an ordinary member if they ever come back.
     let mut gone = Document::new();
     if guild.admins.contains(&member) {
@@ -1078,6 +1332,9 @@ async fn drop_member(app: &App, guild: &GuildDoc, member: ObjectId) -> Result<()
     // Guilds from before there were groups have no list of them, which `$[]` needs.
     if guild.groups.iter().any(|g| g.members.contains(&member)) {
         gone.insert("groups.$[].members", member);
+    }
+    if guild.nicknames.iter().any(|n| n.user == member) {
+        gone.insert("nicknames", doc! { "user": member });
     }
     if !gone.is_empty() {
         change(app, doc! { "_id": id }, doc! { "$pull": gone }).await?;
@@ -1125,6 +1382,7 @@ pub async fn cancel_invites(
 ) -> Result<StatusCode> {
     let guild = open_to(&app, &user, &id, Permission::ManageGuild).await?;
     auth::cancel_invites(&app.db, guild._id, guild.original, None).await?;
+    log::note(&app, guild._id, &user, "cancelled the open invites").await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -1143,6 +1401,9 @@ pub async fn join(
     // Someone who is in already does not use up the invite.
     if is_member(&app.db, user.id, id).await? {
         return Ok(Json(find(&app.db, id).await?.into()));
+    }
+    if find(&app.db, id).await?.is_banned(user.id) {
+        return Err(Error::Forbidden("You are banned from this guild"));
     }
     let invite = auth::take_invite(&app.db, &input.invite).await?;
     match add_member(&app, user.id, id).await {
@@ -1164,7 +1425,7 @@ async fn add_member(app: &App, user: ObjectId, id: ObjectId) -> Result<Guild> {
     app.bus.publish(Event::Joined {
         user,
         id,
-        guild: guild.clone(),
+        guild: Box::new(guild.clone()),
     });
     profile::show(app, user).await?;
     Ok(guild)

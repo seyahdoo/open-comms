@@ -928,10 +928,10 @@ test('the owner and admins manage a guild, others cannot', async ({ browser }) =
   await expect(message(bob.page, `rude ${id}`)).toBeVisible();
   await ada.context.request.post(`/api/channels/${text}/messages`, { data: { body: `kind ${id}` } });
   await openMenu(cem.page, `kind ${id}`);
-  await expect(cem.page.locator('.menu-list').getByRole('button')).toHaveText(['Pin', 'Save for later', 'Remind me', 'Mark as unread', 'Forward', 'Copy link']);
+  await expect(cem.page.locator('.menu-list').getByRole('button')).toHaveText(['Pin', 'Save for later', 'Remind me', 'Mark as unread', 'Forward', 'Copy link', `Block ${ada.name}`]);
   await cem.page.keyboard.press('Escape');
   await openMenu(bob.page, `rude ${id}`);
-  await expect(bob.page.locator('.menu-list').getByRole('button')).toHaveText(['Pin', 'Save for later', 'Remind me', 'Mark as unread', 'Forward', 'Copy link', 'Delete']);
+  await expect(bob.page.locator('.menu-list').getByRole('button')).toHaveText(['Pin', 'Save for later', 'Remind me', 'Mark as unread', 'Forward', 'Copy link', `Block ${cem.name}`, 'Delete']);
   await bob.page.keyboard.press('Escape');
   const { messages } = await (await cem.context.request.get(`/api/channels/${text}/messages`)).json();
   const [rude, kind] = messages.slice(-2).map((m: { id: string }) => `/api/messages/${m.id}`);
@@ -998,6 +998,432 @@ test('the owner and admins manage a guild, others cannot', async ({ browser }) =
   expect(owner_id).toBe(ids[bob.name]);
   expect(admin_ids).not.toContain(ids[ada.name]);
   expect([...ada.errors, ...bob.errors, ...cem.errors]).toEqual([]);
+});
+
+/** Makes a guild that all of these people are in, the first one as its owner, and opens it. */
+async function guildOf(name: string, owner: Person, ...others: Person[]): Promise<string> {
+  const guild = await createGuild(owner, name);
+  for (const user of others) {
+    const invite = await inviteTo(owner.context, guild);
+    await user.context.request.post('/api/guilds/join', { data: { invite } });
+    await user.page.getByRole('button', { name, exact: true }).click();
+    await expect(user.page.getByRole('button', { name: `Guild: ${name}` })).toBeVisible();
+  }
+  return guild;
+}
+
+/** Opens the window of the open guild. */
+async function openGuild(page: Page, name: string) {
+  await page.getByRole('button', { name: `Guild: ${name}` }).click();
+  const dialog = page.getByRole('dialog', { name: 'Guild' });
+  await expect(dialog.locator('.members > li').first()).toBeVisible();
+  return dialog;
+}
+
+/** The text channel that every new guild has. */
+async function textIn(user: Person, guild: string): Promise<string> {
+  const all = await (await user.context.request.get('/api/channels')).json();
+  return all.find((c: any) => c.guild_id === guild && c.kind === 'text').id;
+}
+
+test('people can be timed out and banned, and the log says by whom', async ({ browser }) => {
+  const [ada, bob, cem, dan] = (await Promise.all(
+    ['ada', 'bob', 'cem', 'dan'].map((n) => newUser(browser, n)),
+  )) as [Person, Person, Person, Person];
+  for (const { page } of [ada, bob, cem]) page.on('dialog', (d) => d.accept());
+  const id = unique();
+  const name = `Order ${id}`;
+  const guild = await guildOf(name, ada, bob, cem, dan);
+  const base = `/api/guilds/${guild}`;
+  const text = await textIn(ada, guild);
+  const [adaId, bobId, cemId, danId] = await Promise.all([ada, bob, cem, dan].map(idOf));
+  const timeOut = (who: Person, whom: string, minutes = 5) =>
+    who.context.request.put(`${base}/members/${whom}/timeout`, { data: { minutes } });
+  const ban = (who: Person, whom: string) =>
+    who.context.request.put(`${base}/bans/${whom}`, { data: {} });
+  const { request } = cem.context;
+  const first = await (
+    await request.post(`/api/channels/${text}/messages`, { data: { body: `noise ${id}` } })
+  ).json();
+
+  // Ordinary members can do none of this, moderators only to ordinary members.
+  for (const attempt of [timeOut(bob, cemId!), ban(bob, cemId!), bob.context.request.get(`${base}/bans`)]) {
+    expect((await attempt).status()).toBe(403);
+  }
+  const made = await ada.context.request.post(`${base}/groups`, {
+    data: { name: 'Mods', permissions: ['time_out', 'ban_people'] },
+  });
+  const mods = (await made.json()).id;
+  for (const person of [bobId, danId]) {
+    await ada.context.request.put(`${base}/groups/${mods}/members/${person}`);
+  }
+  for (const attempt of [timeOut(bob, adaId!), ban(bob, adaId!), timeOut(bob, danId!), ban(bob, danId!)]) {
+    expect((await attempt).status()).toBe(403);
+  }
+  expect((await timeOut(bob, bobId!)).status()).toBe(400);
+  expect((await timeOut(bob, cemId!, 0)).status()).toBe(400);
+  expect((await timeOut(bob, cemId!, 60 * 24 * 29)).status()).toBe(400);
+  expect((await bob.context.request.get(`${base}/log`)).status()).toBe(403);
+
+  // A timeout leaves only reading, and ends the call.
+  await joinVoice(cem.page);
+  const members = await openGuild(bob.page, name);
+  await expect(members.getByRole('button', { name: `Manage ${dan.name}` })).toHaveCount(0);
+  await members.getByRole('button', { name: `Manage ${cem.name}` }).click();
+  await expect(members.getByRole('button', { name: 'Remove from guild' })).toHaveCount(0);
+  await members.getByLabel('Reason').fill(`too loud ${id}`);
+  if (process.env.SHOTS) await bob.page.screenshot({ path: `${process.env.SHOTS}/manage-member.png` });
+  await members.getByLabel(`Time ${cem.name} out`).selectOption('1 hour');
+  await expect(members.locator('.members > li').filter({ hasText: cem.name })).toContainText('Timed out until');
+  await expect(cem.page.getByRole('alert')).toHaveText('You left the call because you are timed out');
+  await expect(cem.page.locator('.voice-status')).toHaveCount(0);
+  await expect(cem.page.getByText('You are timed out in this guild until')).toBeVisible();
+  await cem.page.getByRole('button', { name: 'general', exact: true }).click();
+  await expect(cem.page.getByText(`noise ${id}`)).toBeVisible();
+  await expect(cem.page.getByRole('textbox', { name: /^Message #/ })).toHaveCount(0);
+  await expect(cem.page.getByText('You are timed out in this guild until')).toBeVisible();
+  if (process.env.SHOTS) await cem.page.screenshot({ path: `${process.env.SHOTS}/timed-out.png` });
+  const post = () => request.post(`/api/channels/${text}/messages`, { data: { body: `still here ${id}` } });
+  for (const attempt of [
+    post(),
+    request.patch(`/api/messages/${first.id}`, { data: { body: 'x' } }),
+    request.put(`/api/messages/${first.id}/reactions/${encodeURIComponent('👍')}`),
+    request.put(`/api/messages/${first.id}/pin`),
+    request.put(`${base}/members/me/nickname`, { data: { name: 'x' } }),
+  ]) {
+    const answer = await attempt;
+    expect(answer.status()).toBe(403);
+    expect((await answer.json()).error).toBe('You are timed out in this guild');
+  }
+  // Only here, and not by leaving and coming back.
+  const elsewhere = await textIn(cem, await firstGuild(cem.context));
+  expect(
+    (await request.post(`/api/channels/${elsewhere}/messages`, { data: { body: 'fine' } })).status(),
+  ).toBe(201);
+  await request.delete(`${base}/members/me`);
+  const back = await inviteTo(ada.context, guild);
+  await request.post('/api/guilds/join', { data: { invite: back } });
+  expect((await post()).status()).toBe(403);
+  await cem.page.getByRole('button', { name, exact: true }).click();
+  await members.getByRole('button', { name: 'End timeout' }).click();
+  await expect(cem.page.getByRole('textbox', { name: /^Message #/ })).toBeVisible();
+  expect((await post()).status()).toBe(201);
+
+  // Someone who is banned is out, and an invite does not help.
+  await members.getByLabel('Reason').fill(`spam ${id}`);
+  await members.getByRole('button', { name: 'Ban', exact: true }).click();
+  await expect(cem.page.getByRole('alert')).toHaveText(`You are no longer in ${name}`);
+  await expect(members.locator('.members > li')).toHaveCount(3);
+  const code = await inviteTo(ada.context, guild);
+  const join = () => request.post('/api/guilds/join', { data: { invite: code } });
+  const refused = await join();
+  expect(refused.status()).toBe(403);
+  expect((await refused.json()).error).toBe('You are banned from this guild');
+  expect(JSON.stringify(await (await dan.context.request.get('/api/guilds')).json())).not.toContain('spam');
+  await members.getByRole('button', { name: 'Banned people' }).click();
+  await expect(members.locator('.devices li')).toContainText(`spam ${id}`);
+  if (process.env.SHOTS) await bob.page.screenshot({ path: `${process.env.SHOTS}/bans.png` });
+  await members.getByRole('button', { name: `Lift the ban of ${cem.name}` }).click();
+  await expect(members.getByText('Nobody is banned.')).toBeVisible();
+  // The invite was not used up.
+  expect((await join()).status()).toBe(200);
+
+  await expect(members.getByRole('button', { name: 'Log', exact: true })).toHaveCount(0);
+  const owners = await openGuild(ada.page, name);
+  await owners.getByRole('button', { name: 'Log', exact: true }).click();
+  const log = owners.locator('.log li');
+  await expect(log.first()).toContainText(`${bob.name} lifted the ban of ${cem.name}`);
+  await expect(log.nth(1)).toContainText(`${bob.name} banned ${cem.name}`);
+  await expect(log.nth(1)).toContainText(`spam ${id}`);
+  await expect(log.nth(3)).toContainText(`${bob.name} timed ${cem.name} out for 1 hour`);
+  await expect(log.last()).toContainText(`${ada.name} added the group Mods`);
+  if (process.env.SHOTS) await ada.page.screenshot({ path: `${process.env.SHOTS}/log.png` });
+  expect([...ada.errors, ...bob.errors, ...cem.errors, ...dan.errors]).toEqual([]);
+});
+
+test('the log hides channels from admins who do not see them', async ({ browser }) => {
+  const [ada, bob, cem] = (await Promise.all(['ada', 'bob', 'cem'].map((n) => newUser(browser, n)))) as [Person, Person, Person];
+  const id = unique();
+  const guild = await guildOf(`Quiet ${id}`, ada, bob, cem);
+  const base = `/api/guilds/${guild}`;
+  const [bobId, cemId, adaId] = await Promise.all([bob, cem, ada].map(idOf));
+  const { request } = ada.context;
+  await request.put(`${base}/members/${bobId}/role`, { data: { role: 'admin' } });
+  const group = (await (await request.post(`${base}/groups`, { data: { name: 'Few' } })).json()).id;
+  for (const person of [adaId, cemId]) await request.put(`${base}/groups/${group}/members/${person}`);
+  const made = await request.post('/api/channels', { data: { guild_id: guild, name: 'temp', kind: 'text' } });
+  const channel = `/api/channels/${(await made.json()).id}`;
+  const view = [{ permission: 'view', everyone: false, group_ids: [group], admins: false }];
+  expect((await request.put(`${channel}/rules`, { data: view })).status()).toBe(204);
+  await request.patch(channel, { data: { name: `party-${id}`, slow_seconds: 30 } });
+  const post = await cem.context.request.post(`${channel}/messages`, { data: { body: 'hi' } });
+  await request.delete(`/api/messages/${(await post.json()).id}`);
+  await request.delete(channel);
+  const log = async (who: Person) =>
+    (await (await who.context.request.get(`${base}/log`)).json()).entries.map((e: any) => e.what);
+  expect((await log(ada)).slice(0, 5)).toEqual([
+    `deleted the channel party-${id}`,
+    `deleted a message by ${cem.name} in party-${id}`,
+    `set slow mode in party-${id} to 30 seconds`,
+    `renamed the channel temp to party-${id}`,
+    'changed the permissions of temp',
+  ]);
+  expect((await log(bob))[0]).toBe('added the channel temp');
+  expect((await log(bob)).join()).not.toContain('party');
+});
+
+test('slow mode makes people wait between messages', async ({ browser }) => {
+  const [ada, bob] = await Promise.all([newUser(browser, 'ada'), newUser(browser, 'bob')]);
+  const id = unique();
+  const guild = await guildOf(`Slow ${id}`, ada, bob);
+  const text = await textIn(ada, guild);
+  await ada.page.getByRole('button', { name: 'Channel settings' }).click();
+  const settings = ada.page.getByRole('dialog', { name: 'Channel settings' });
+  await settings.getByLabel('Slow mode').selectOption('One message every 10 seconds');
+  if (process.env.SHOTS) await ada.page.screenshot({ path: `${process.env.SHOTS}/slow-settings.png` });
+  await settings.getByRole('button', { name: 'Save' }).click();
+  await expect(settings).toBeHidden();
+  await expect(bob.page.getByText('Slow mode: one message every 10 seconds.')).toBeVisible();
+  await expect(ada.page.getByText('Slow mode: one')).toHaveCount(0);
+
+  await say(bob.page, `one ${id}`);
+  await expect(message(bob.page, `one ${id}`)).toBeVisible();
+  await expect(bob.page.getByText(/You can write again in \d+ s/)).toBeVisible();
+  if (process.env.SHOTS) await bob.page.screenshot({ path: `${process.env.SHOTS}/slow.png` });
+  // What could not be sent is still there.
+  await say(bob.page, `two ${id}`);
+  await expect(bob.page.getByRole('alert')).toContainText('Slow mode is on here');
+  await expect(bob.page.getByRole('textbox', { name: /^Message #/ })).toHaveValue(`two ${id}`);
+  await bob.page.reload();
+  await expect(bob.page.getByText(/You can write again in \d+ s/)).toBeVisible();
+  // A scheduled message waits for its turn.
+  const later = { data: { body: `later ${id}`, send_at: Date.now() } };
+  expect((await bob.context.request.post(`/api/channels/${text}/scheduled`, later)).status()).toBe(204);
+  // Editing does not count, and neither does it hold for the owner.
+  await act(bob.page, `one ${id}`, 'Edit');
+  await bob.page.getByRole('textbox', { name: 'Edit message' }).fill(`first ${id}`);
+  await bob.page.getByRole('textbox', { name: 'Edit message' }).press('Enter');
+  await expect(message(ada.page, `first ${id}`)).toBeVisible();
+  for (const n of [1, 2]) await say(ada.page, `owner ${n} ${id}`);
+  await expect(message(bob.page, `owner 2 ${id}`)).toBeVisible();
+  await expect(message(ada.page, `later ${id}`)).toBeVisible();
+
+  // Two at the same moment do not both get through, and a mistake costs nothing.
+  const post = (data: object) => bob.context.request.post(`/api/channels/${text}/messages`, { data });
+  await expect(bob.page.getByText(/You can write again/)).toHaveCount(0);
+  expect((await post({ body: 'x', files: ['65a000000000000000000001'] })).status()).toBe(404);
+  const both = await Promise.all([post({ body: `a ${id}` }), post({ body: `b ${id}` })]);
+  expect(both.map((r) => r.status()).sort()).toEqual([201, 429]);
+  expect((await bob.context.request.patch(`/api/channels/${text}`, { data: { slow_seconds: 0 } })).status()).toBe(403);
+  await ada.context.request.patch(`/api/channels/${text}`, { data: { slow_seconds: 0 } });
+  expect((await post({ body: `c ${id}` })).status()).toBe(201);
+  expect(ada.errors).toEqual([]);
+});
+
+test('blocking someone keeps them away', async ({ browser }) => {
+  const [ada, bob, cem] = (await Promise.all(['ada', 'bob', 'cem'].map((n) => newUser(browser, n)))) as [Person, Person, Person];
+  ada.page.on('dialog', (d) => d.accept());
+  const id = unique();
+  const guild = await guildOf(`Calm ${id}`, ada, bob, cem);
+  const text = await textIn(ada, guild);
+  const [adaId, bobId] = await Promise.all([ada, bob].map(idOf));
+  const chat = await (await bob.context.request.post('/api/chats', { data: { people: [adaId] } })).json();
+  const write = (who: Person, channel: string, body: string) =>
+    who.context.request.post(`/api/channels/${channel}/messages`, { data: { body } });
+  const before = await (await write(bob, chat.id, `psst ${id}`)).json();
+  await write(bob, text, `annoying ${id}`);
+
+  // Blocking ends a call between the two.
+  await openChat(ada.page, bob.name);
+  await ada.page.getByRole('button', { name: 'Call', exact: true }).click();
+  await bob.page.getByRole('button', { name: 'Answer' }).click();
+  await expect(ada.page.locator('.people li')).toHaveCount(2);
+  await ada.page.getByRole('button', { name: `Calm ${id}`, exact: true }).click();
+  await act(ada.page, `annoying ${id}`, `Block ${bob.name}`);
+  await expect(ada.page.getByText(`annoying ${id}`)).toHaveCount(0);
+  await expect(ada.page.getByRole('button', { name: 'Direct messages' })).toHaveText('');
+  await expect(ada.page.getByText('Message by someone you blocked')).toBeVisible();
+  if (process.env.SHOTS) await ada.page.screenshot({ path: `${process.env.SHOTS}/blocked.png` });
+  await ada.page.getByRole('button', { name: 'Show', exact: true }).click();
+  await expect(ada.page.getByText(`annoying ${id}`)).toBeVisible();
+
+  // Neither can write to the other alone, or drag them into a group chat.
+  for (const [who, whom] of [[ada, bobId], [bob, adaId]] as const) {
+    expect((await write(who, chat.id, 'x')).status()).toBe(403);
+    const people = [whom, await idOf(cem)];
+    expect((await who.context.request.post('/api/chats', { data: { people } })).status()).toBe(403);
+  }
+  const edit = { data: { body: 'x' } };
+  expect((await bob.context.request.patch(`/api/messages/${before.id}`, edit)).status()).toBe(403);
+  const react = `/api/messages/${before.id}/reactions/${encodeURIComponent('👍')}`;
+  expect((await bob.context.request.put(react)).status()).toBe(403);
+
+  // They cannot call each other either. In a group they can, but it does not ring for ada.
+  await expect(ada.page.locator('.voice-status')).toHaveCount(0);
+  await cem.context.request.post('/api/chats', { data: { people: [adaId, bobId] } });
+  await bob.page.getByRole('button', { name: 'Direct messages' }).click();
+  const chats = bob.page.locator('.channel').filter({ hasText: ada.name });
+  await chats.filter({ hasNotText: cem.name }).click();
+  await bob.page.getByRole('button', { name: 'Leave voice' }).first().click();
+  await bob.page.getByRole('button', { name: 'Call', exact: true }).click();
+  await expect(bob.page.getByRole('alert')).toHaveText('You cannot write to this person');
+  await chats.filter({ hasText: cem.name }).click();
+  await bob.page.getByRole('button', { name: 'Call', exact: true }).click();
+  await expect(cem.page.getByRole('alertdialog')).toContainText(bob.name);
+  await expect(ada.page.getByRole('alertdialog')).toHaveCount(0);
+  await cem.page.getByRole('button', { name: 'Answer' }).click();
+  for (const { page } of [bob, cem]) await page.getByRole('button', { name: 'Leave voice' }).first().click();
+
+  // What bob writes elsewhere is no news, also after a reload. What others write is.
+  const mine = async () =>
+    (await (await ada.context.request.get('/api/channels')).json()).find((c: any) => c.id === text);
+  await ada.page.getByRole('button', { name: 'Open Comms', exact: true }).click();
+  await write(bob, text, `@${ada.name} hey ${id}`);
+  await ada.page.waitForTimeout(1000);
+  const calm = ada.page.getByRole('button', { name: `Calm ${id}`, exact: true });
+  await expect(calm).not.toHaveClass(/unread/);
+  expect(await mine()).toMatchObject({ unread: false, pings: 0 });
+  await ada.page.reload();
+  await expect(calm).toBeVisible();
+  await expect(calm).not.toHaveClass(/unread/);
+  await write(cem, text, `@${ada.name} hello ${id}`);
+  await expect(calm).toHaveClass(/unread/);
+  expect(await mine()).toMatchObject({ unread: true, pings: 1 });
+
+  // The list in the account window undoes it.
+  await ada.page.getByRole('button', { name: 'Direct messages' }).click();
+  await ada.page.locator('.channel').filter({ hasText: bob.name, hasNotText: cem.name }).click();
+  await expect(ada.page.getByText(`You have blocked ${bob.name}.`)).toBeVisible();
+  await expect(ada.page.getByRole('button', { name: `Unblock ${bob.name}` })).toBeVisible();
+  const account = await openAccount(ada.page, ada.name, 'Blocked people');
+  if (process.env.SHOTS) await ada.page.screenshot({ path: `${process.env.SHOTS}/blocked-people.png` });
+  await account.getByRole('button', { name: `Unblock ${bob.name}` }).click();
+  await expect(account.getByText('You have not blocked anyone.')).toBeVisible();
+  await account.getByRole('button', { name: 'Close' }).click();
+  await expect(ada.page.getByRole('textbox', { name: `Message ${bob.name}` })).toBeVisible();
+  await expect(ada.page.getByText(`psst ${id}`)).toBeVisible();
+  expect((await write(bob, chat.id, `again ${id}`)).status()).toBe(201);
+  // Someone unknown cannot be blocked, which would tell that they exist.
+  expect((await ada.context.request.put('/api/blocks/65a000000000000000000001')).status()).toBe(404);
+  expect([...ada.errors, ...bob.errors, ...cem.errors]).toEqual([]);
+});
+
+test('people can have another name in each guild', async ({ browser }) => {
+  const [ada, bob, cem] = (await Promise.all(['ada', 'bob', 'cem'].map((n) => newUser(browser, n)))) as [Person, Person, Person];
+  const id = unique();
+  const name = `Stage ${id}`;
+  const guild = await guildOf(name, ada, bob, cem);
+  await say(bob.page, `break a leg ${id}`);
+  const bobs = await openGuild(bob.page, name);
+  await bobs.getByRole('button', { name: 'Your nickname here' }).click();
+  const field = bobs.getByLabel(`Nickname of ${bob.name}`);
+  // Nobody can pass for someone else.
+  for (const taken of [ada.name.toUpperCase(), 'everyone']) {
+    await field.fill(taken);
+    await bobs.getByRole('button', { name: 'Save nickname' }).click();
+    await expect(bobs.getByRole('alert')).toHaveText('Someone else here has that name');
+  }
+  await field.fill(`Sir Bob ${id}`);
+  await bobs.getByRole('button', { name: 'Save nickname' }).click();
+  await expect(message(ada.page, `break a leg ${id}`).locator('strong')).toHaveText(`Sir Bob ${id}`);
+  await bobs.getByRole('button', { name: 'Close' }).click();
+
+  // Suggestions find it, and mentions show it.
+  const box = ada.page.getByRole('textbox', { name: /^Message #/ });
+  await box.pressSequentially('hi @sir');
+  await expect(ada.page.getByRole('option')).toContainText(`Sir Bob ${id}`);
+  await box.press('Enter');
+  await box.press('Enter');
+  await expect(bob.page.locator('.mention.own')).toHaveText(`@Sir Bob ${id}`);
+  await joinVoice(bob.page);
+  await expect(ada.page.locator('.occupants')).toContainText(`Sir Bob ${id}`);
+  await expect(ada.page.locator('.occupants')).not.toContainText(bob.name);
+  if (process.env.SHOTS) await ada.page.screenshot({ path: `${process.env.SHOTS}/nickname.png` });
+
+  // Only here.
+  await ada.page.getByRole('button', { name: 'Open Comms', exact: true }).click();
+  await bob.page.getByRole('button', { name: 'Open Comms', exact: true }).click();
+  await say(bob.page, `plain ${id}`);
+  await expect(message(ada.page, `plain ${id}`).locator('strong')).toHaveText(bob.name);
+
+  // The owner and admins can change those of others, members cannot.
+  const url = async (of: Person) => `/api/guilds/${guild}/members/${await idOf(of)}/nickname`;
+  const to = (nickname: string) => ({ data: { name: nickname } });
+  expect((await cem.context.request.put(await url(bob), to('x'))).status()).toBe(403);
+  expect((await cem.context.request.put(await url(cem), to(`sir bob ${id}`))).status()).toBe(409);
+  expect((await cem.context.request.put(await url(cem), to('a\u202eb'))).status()).toBe(400);
+  expect((await ada.context.request.put(await url(bob), to(''))).status()).toBe(204);
+  await bob.page.getByRole('button', { name, exact: true }).click();
+  await bob.page.getByRole('button', { name: 'general', exact: true }).click();
+  await expect(message(bob.page, `break a leg ${id}`).locator('strong')).toHaveText(bob.name);
+  expect([...ada.errors, ...cem.errors]).toEqual([]);
+});
+
+test('guilds and accounts can be deleted for good', async ({ browser }) => {
+  const [ada, bob] = await Promise.all([newUser(browser, 'ada'), newUser(browser, 'bob')]);
+  for (const { page } of [ada, bob]) page.on('dialog', (d) => d.accept());
+  const id = unique();
+  const name = `Short ${id}`;
+  const guild = await guildOf(name, ada, bob);
+  const text = await textIn(ada, guild);
+  const open = await inviteTo(ada.context, guild);
+  await say(ada.page, `last words ${id}`);
+  await joinVoice(bob.page);
+  const url = `/api/guilds/${guild}/delete`;
+  const confirmation = { data: { password: PASSWORD } };
+  expect((await bob.context.request.post(url, confirmation)).status()).toBe(403);
+
+  const settings = await openGuild(ada.page, name);
+  await settings.getByRole('button', { name: 'Delete guild' }).click();
+  await settings.getByLabel('Current password').fill('not my password');
+  const confirm = settings.locator('form').getByRole('button', { name: 'Delete guild' });
+  await confirm.click();
+  await expect(settings.getByRole('alert')).toHaveText('The current password is wrong');
+  if (process.env.SHOTS) await ada.page.screenshot({ path: `${process.env.SHOTS}/delete-guild.png` });
+  await settings.getByLabel('Current password').fill(PASSWORD);
+  await confirm.click();
+  for (const { page } of [ada, bob]) {
+    await expect(page.getByRole('button', { name, exact: true })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Guild: Open Comms' })).toBeVisible();
+    await expect(page.locator('.voice-status')).toHaveCount(0);
+  }
+  expect((await ada.context.request.get(`/api/channels/${text}/messages`)).status()).toBe(404);
+  const join = { data: { invite: open } };
+  expect((await bob.context.request.post('/api/guilds/join', join)).status()).toBe(403);
+
+  // The account: messages stay, without the name.
+  await say(bob.page, `from bob ${id}`);
+  const chat = await (await bob.context.request.post('/api/chats', { data: { people: [await idOf(ada)] } })).json();
+  await bob.context.request.post(`/api/channels/${chat.id}/messages`, { data: { body: `bye ${id}` } });
+  const own = await bob.context.request.post('/api/guilds', { data: { name: `Alone ${id}` } });
+  const alone = (await own.json()).id;
+  const invite = await inviteTo(bob.context, alone);
+  await ada.context.request.post('/api/guilds/join', { data: { invite } });
+  const account = await openAccount(bob.page, bob.name, 'Delete account');
+  await account.getByLabel('Current password').fill(PASSWORD);
+  if (process.env.SHOTS) await bob.page.screenshot({ path: `${process.env.SHOTS}/delete-account.png` });
+  await account.getByRole('button', { name: 'Delete my account' }).click();
+  await expect(account.getByRole('alert')).toContainText('You own a guild with other people in it');
+  await ada.context.request.delete(`/api/guilds/${alone}/members/me`);
+  await account.getByLabel('Current password').fill(PASSWORD);
+  await account.getByRole('button', { name: 'Delete my account' }).click();
+  await expect(bob.page.getByRole('button', { name: 'Sign in' })).toBeVisible();
+  const login = { data: { name: bob.name, password: PASSWORD } };
+  expect((await bob.context.request.post('/api/login', login)).status()).toBe(401);
+  expect((await bob.context.request.get('/api/me')).status()).toBe(401);
+
+  await ada.page.reload();
+  await expect(message(ada.page, `from bob ${id}`).locator('strong')).toHaveText('Deleted user');
+  await ada.page.getByRole('button', { name: 'Direct messages' }).click();
+  await ada.page.getByRole('button', { name: 'Deleted user' }).first().click();
+  await expect(message(ada.page, `bye ${id}`)).toContainText('Deleted user');
+  const late = { data: { body: 'x' } };
+  expect((await ada.context.request.post(`/api/channels/${chat.id}/messages`, late)).status()).toBe(403);
+  // The name is free again.
+  const again = await browser.newContext();
+  contexts.push(again);
+  const account2 = { name: bob.name, password: PASSWORD, invite: await newInvite(browser) };
+  expect((await again.request.post('/api/register', { data: account2 })).status()).toBe(201);
 });
 
 const idOf = async (user: { context: BrowserContext }): Promise<string> =>
@@ -2648,6 +3074,62 @@ test('a forum has posts with a title, and the talk is below each of them', async
   expect([...ada.errors, ...bob.errors]).toEqual([]);
 });
 
+test('timeouts, blocking, slow mode and nicknames also hold for polls, events and forums', async ({ browser }) => {
+  const { people, guild } = await newCrew(browser, 'ada', 'bob', 'cem');
+  const [ada, bob, cem] = people as [Person, Person, Person];
+  const as = (who: Person) => who.context.request;
+  const found = await (await as(ada).get('/api/channels')).json();
+  const general = found.find((c: any) => c.guild_id === guild && c.kind === 'text').id;
+  const forum = await (await as(ada).post('/api/channels', { data: { guild_id: guild, name: 'ideas', kind: 'forum' } })).json();
+  const ids = new Map((await (await as(ada).get(`/api/guilds/${guild}/members`)).json()).map((m: any) => [m.name, m.id]));
+  const poll = { options: ['Yes', 'No'], multiple: false, closes_at: null };
+  const question = await (await as(ada).post(`/api/channels/${general}/messages`, { data: { body: 'Agreed?', poll } })).json();
+  const vote = async (who: Person) => (await as(who).put(`/api/messages/${question.id}/vote`, { data: { choices: [0] } })).status();
+  const event = { title: 'Party', starts_at: Date.now() + 3_600_000 };
+  const planned = await (await as(bob).post(`/api/guilds/${guild}/events`, { data: event })).json();
+  const go = async (who: Person) => (await as(who).put(`/api/events/${planned.id}/going`, { data: { remind: null } })).status();
+  expect([await vote(bob), await go(cem), await go(ada)]).toEqual([204, 204, 204]);
+
+  // Names as they are used in the guild.
+  expect((await as(ada).put(`/api/guilds/${guild}/members/${ids.get(bob.name)}/nickname`, { data: { name: 'Bobby' } })).ok()).toBe(true);
+  const shown = message(ada.page, 'Agreed?');
+  await shown.getByRole('button', { name: 'Show names' }).click();
+  await expect(shown).toContainText('Bobby');
+
+  // Slow mode holds for posts and the replies to them.
+  expect((await as(ada).patch(`/api/channels/${forum.id}`, { data: { slow_seconds: 60 } })).ok()).toBe(true);
+  const write = async (who: Person, data: object) => (await as(who).post(`/api/channels/${forum.id}/messages`, { data: { body: 'x', ...data } })).status();
+  expect(await write(bob, {})).toBe(400);
+  expect(await write(bob, { title: 'Bob has an idea' })).toBe(201);
+  expect(await write(bob, { title: 'Another' })).toBe(429);
+
+  // Posts by someone who is blocked are folded, and what they do to an event is not announced.
+  expect((await as(cem).put(`/api/blocks/${ids.get(bob.name)}`)).ok()).toBe(true);
+  await cem.page.getByRole('button', { name: 'ideas' }).click();
+  await expect(cem.page.getByRole('list', { name: 'Posts' })).toContainText('Post by someone you blocked');
+  await expect(cem.page.getByRole('list', { name: 'Posts' })).not.toContainText('idea');
+  const later = { ...event, starts_at: event.starts_at + 60_000 };
+  expect((await as(bob).put(`/api/events/${planned.id}`, { data: later })).status()).toBe(204);
+  await expect(ada.page.getByRole('alert')).toHaveText('Party has a new time');
+  await expect(cem.page.getByRole('alert')).toHaveCount(0);
+
+  // Whoever is timed out can only read.
+  const timeout = `/api/guilds/${guild}/members/${ids.get(bob.name)}/timeout`;
+  expect((await as(ada).put(timeout, { data: { minutes: 60, reason: '' } })).ok()).toBe(true);
+  expect(await vote(bob)).toBe(403);
+  expect(await go(bob)).toBe(403);
+  expect((await as(bob).post(`/api/guilds/${guild}/events`, { data: event })).status()).toBe(403);
+  expect((await as(bob).put(`/api/events/${planned.id}`, { data: event })).status()).toBe(403);
+
+  // What is done to the events of others is in the log. People who leave are not coming.
+  expect((await as(ada).put(`/api/events/${planned.id}`, { data: { ...later, title: 'Big party' } })).status()).toBe(204);
+  const log = await (await as(ada).get(`/api/guilds/${guild}/log`)).json();
+  expect(log.entries[0].what).toBe('changed the event Party');
+  expect((await as(ada).delete(`/api/guilds/${guild}/members/${ids.get(cem.name)}`)).ok()).toBe(true);
+  expect((await (await as(ada).get('/api/events')).json())[0].going).toEqual([ids.get(ada.name)]);
+  expect([...ada.errors, ...bob.errors, ...cem.errors]).toEqual([]);
+});
+
 test('people can set a status, and times when they do not want to be disturbed', async ({ browser }) => {
   const { people } = await newCrew(browser, 'ada', 'bob');
   const [ada, bob] = people as [Person, Person];
@@ -3014,6 +3496,383 @@ test('three people hear each other, and mute works', async ({ browser }) => {
   await ada.context.close(); // Closing the browser counts as leaving.
   await expect(bob.page.locator('.people li')).toHaveCount(1);
   expect([...bob.errors, ...cem.errors]).toEqual([]);
+});
+
+const speakerOf = (page: Page, person: string) => page.locator('.people li', { hasText: person });
+
+async function options(page: Page, person: string) {
+  await speakerOf(page, person).getByRole('button', { name: `Options for ${person}` }).click();
+  return page.getByRole('dialog', { name: person });
+}
+
+/** The loudest sample that the audio elements play within a bit more than a second. */
+const loudness = (page: Page) =>
+  page.evaluate(async () => {
+    const context = new AudioContext();
+    const probes = [...document.querySelectorAll('audio')]
+      .filter((el) => !el.paused && !el.muted && el.srcObject)
+      .map((el) => {
+        const analyser = context.createAnalyser();
+        analyser.fftSize = 8192;
+        context.createMediaStreamSource(el.srcObject as MediaStream).connect(analyser);
+        return { el, analyser };
+      });
+    let peak = 0;
+    // The test microphone beeps once per second.
+    for (let i = 0; i < 30; i++) {
+      await new Promise((done) => setTimeout(done, 50));
+      for (const { el, analyser } of probes) {
+        const samples = new Float32Array(analyser.fftSize);
+        analyser.getFloatTimeDomainData(samples);
+        peak = Math.max(peak, ...samples.map((v) => Math.abs(v) * el.volume));
+      }
+    }
+    await context.close();
+    return peak;
+  });
+
+const slide = (dialog: Locator, label: string, value: number) =>
+  dialog.getByLabel(label, { exact: true }).fill(String(value));
+
+test('everyone chooses how loud they hear the others', async ({ browser }) => {
+  const [ada, bob] = await Promise.all([newUser(browser, 'ada'), newUser(browser, 'bob')]);
+  await joinVoice(ada.page);
+  await joinVoice(bob.page);
+  await expectNewSound(ada.page, 1);
+  const normal = await loudness(ada.page);
+  expect(normal).toBeGreaterThan(0.02);
+
+  const dialog = await options(ada.page, bob.name);
+  // Nobody manages calls here, so there is nothing else to choose.
+  await expect(dialog.getByRole('button')).toHaveText(['Close']);
+  await slide(dialog, 'Volume', 25);
+  if (process.env.SHOTS) await ada.page.screenshot({ path: `${process.env.SHOTS}/volume.png` });
+  await expect.poll(() => loudness(ada.page)).toBeLessThan(normal * 0.5);
+  await slide(dialog, 'Volume', 200);
+  await expect.poll(() => loudness(ada.page)).toBeGreaterThan(normal * 1.4);
+  await slide(dialog, 'Volume', 0);
+  expect(await loudness(ada.page)).toBe(0);
+  await slide(dialog, 'Volume', 50);
+
+  // It is kept for the next call. The sound that someone shares has a volume of its own.
+  await ada.page.reload();
+  await joinVoice(ada.page);
+  await expect.poll(() => loudness(ada.page)).toBeGreaterThan(0);
+  expect(await loudness(ada.page)).toBeLessThan(normal * 0.8);
+  await bob.page.getByRole('main').getByRole('button', { name: 'Share screen' }).click();
+  await expect.poll(() => loudness(ada.page)).toBeGreaterThan(0.7);
+  await options(ada.page, bob.name);
+  await expect(dialog.getByLabel('Volume', { exact: true })).toHaveValue('50');
+  await slide(dialog, 'Volume of the shared screen', 0);
+  await expect.poll(() => loudness(ada.page)).toBeLessThan(normal * 0.8);
+  expect([...ada.errors, ...bob.errors]).toEqual([]);
+});
+
+test('deafening silences everyone, and mutes until it is undone', async ({ browser }) => {
+  const [ada, bob] = await Promise.all([newUser(browser, 'ada'), newUser(browser, 'bob')]);
+  await joinVoice(ada.page);
+  await joinVoice(bob.page);
+  const own = ada.page.getByRole('main');
+  await expect.poll(() => loudness(ada.page)).toBeGreaterThan(0.02);
+  await own.getByRole('button', { name: 'Deafen', exact: true }).click();
+  expect(await loudness(ada.page)).toBe(0);
+  await expect(own.getByRole('button', { name: 'Unmute' })).toBeVisible();
+  await expect(speakerOf(bob.page, ada.name).locator('.flags .icon')).toHaveCount(2);
+  await bob.page.waitForTimeout(500);
+  await expectNewSound(bob.page, 0);
+  if (process.env.SHOTS) await bob.page.screenshot({ path: `${process.env.SHOTS}/deafened.png` });
+  await own.getByRole('button', { name: 'Undeafen' }).click();
+  await expect(own.getByRole('button', { name: 'Mute', exact: true })).toBeVisible();
+  await expect.poll(() => loudness(ada.page)).toBeGreaterThan(0.02);
+  await expectNewSound(bob.page, 1);
+
+  // Speaking ends it too. Someone who was muted before stays muted.
+  await own.getByRole('button', { name: 'Deafen', exact: true }).click();
+  await own.getByRole('button', { name: 'Unmute' }).click();
+  await expect(own.getByRole('button', { name: 'Deafen', exact: true })).toBeVisible();
+  await own.getByRole('button', { name: 'Mute', exact: true }).click();
+  await own.getByRole('button', { name: 'Deafen', exact: true }).click();
+  await own.getByRole('button', { name: 'Undeafen' }).click();
+  await expect(own.getByRole('button', { name: 'Unmute' })).toBeVisible();
+  expect([...ada.errors, ...bob.errors]).toEqual([]);
+});
+
+test('push to talk sends only while a key or button is held', async ({ browser }) => {
+  const [ada, bob] = await Promise.all([newUser(browser, 'ada'), newUser(browser, 'bob')]);
+  await joinVoice(ada.page);
+  await joinVoice(bob.page);
+  const own = ada.page.getByRole('main');
+  await own.getByRole('button', { name: 'Microphone settings' }).click();
+  const dialog = ada.page.getByRole('dialog', { name: 'Microphone settings' });
+  await dialog.getByLabel('Push to talk').check();
+  await dialog.getByRole('button', { name: 'Change' }).click();
+  await ada.page.keyboard.press('t');
+  await expect(dialog.getByText('Key: T')).toBeVisible();
+  if (process.env.SHOTS) await ada.page.screenshot({ path: `${process.env.SHOTS}/microphone.png` });
+  await dialog.getByRole('button', { name: 'Done' }).click();
+  await ada.page.waitForTimeout(500);
+  await expectNewSound(bob.page, 0);
+  // Not pressing it is not the same as being muted.
+  await expect(speakerOf(bob.page, ada.name).locator('.flags .icon')).toHaveCount(0);
+
+  await ada.page.keyboard.down('t');
+  await expect(own.getByRole('button', { name: 'Talking' })).toBeVisible();
+  await expectNewSound(bob.page, 1);
+  await ada.page.keyboard.up('t');
+  await expect(own.getByRole('button', { name: 'Hold to talk' })).toBeVisible();
+  await ada.page.waitForTimeout(500);
+  await expectNewSound(bob.page, 0);
+
+  await own.getByRole('button', { name: 'Hold to talk' }).hover();
+  await ada.page.mouse.down();
+  await expectNewSound(bob.page, 1);
+  if (process.env.SHOTS) await ada.page.screenshot({ path: `${process.env.SHOTS}/talk.png` });
+  await ada.page.mouse.up();
+  await expect(own.getByRole('button', { name: 'Hold to talk' })).toBeVisible();
+
+  // Writing the letter in a message does not turn on the microphone.
+  await ada.page.getByRole('button', { name: 'general' }).click();
+  await ada.page.getByRole('textbox', { name: /^Message #/ }).focus();
+  await ada.page.keyboard.down('t');
+  await expect(ada.page.getByRole('textbox', { name: /^Message #/ })).toHaveValue('t');
+  await expect(ada.page.locator('.voice-bar').getByRole('button', { name: 'Hold to talk' })).toBeVisible();
+  await ada.page.keyboard.up('t');
+  expect([...ada.errors, ...bob.errors]).toEqual([]);
+});
+
+test('moderators can mute, move and disconnect people in calls', async ({ browser }) => {
+  const { people, guild } = await newCrew(browser, 'ada', 'bob', 'cem');
+  const [ada, bob, cem] = people as [Person, Person, Person];
+  const { request } = ada.context;
+  const make = async (name: string) =>
+    (await request.post('/api/channels', { data: { guild_id: guild, name, kind: 'voice' } })).json();
+  const quiet = await make('Quiet room');
+  const closed = await make('Closed');
+  const view = { permission: 'view', everyone: false, group_ids: [], admins: true };
+  expect((await request.put(`/api/channels/${closed.id}/rules`, { data: [view] })).status()).toBe(204);
+  for (const u of people) await joinVoice(u.page);
+  await expectNewSound(cem.page, 2);
+
+  // Muted for everyone, which joining again does not undo.
+  let dialog = await options(ada.page, bob.name);
+  if (process.env.SHOTS) await ada.page.screenshot({ path: `${process.env.SHOTS}/moderate.png` });
+  await dialog.getByRole('button', { name: 'Mute for everyone' }).click();
+  await expect(dialog.getByRole('button', { name: 'Let them speak again' })).toBeVisible();
+  const own = bob.page.getByRole('main');
+  await expect(own.getByRole('button', { name: 'Muted by a moderator' })).toBeDisabled();
+  await cem.page.waitForTimeout(500);
+  await expectNewSound(cem.page, 1);
+  await own.getByRole('button', { name: 'Leave voice' }).click();
+  await joinVoice(bob.page);
+  await expect(own.getByRole('button', { name: 'Muted by a moderator' })).toBeDisabled();
+  await expectNewSound(cem.page, 1);
+  await expect(dialog).toBeHidden(); // It was about someone who had left.
+  dialog = await options(ada.page, bob.name);
+  await dialog.getByRole('button', { name: 'Let them speak again' }).click();
+  await expect(own.getByRole('button', { name: 'Mute', exact: true })).toBeEnabled();
+  await expectNewSound(cem.page, 2);
+
+  // Moved, with what they had turned on. Only to where they can be.
+  await own.getByRole('button', { name: 'Turn camera on' }).click();
+  await expect(ada.page.locator('video')).toHaveCount(1);
+  await dialog.getByLabel('Channel to move to').selectOption('Closed');
+  await dialog.getByRole('button', { name: 'Move' }).click();
+  await expect(dialog.getByRole('alert')).toHaveText('This person is not allowed to join calls there');
+  await dialog.getByLabel('Channel to move to').selectOption('Quiet room');
+  await dialog.getByRole('button', { name: 'Move' }).click();
+  await expect(bob.page.getByRole('heading', { name: 'Quiet room' })).toBeVisible();
+  await expect(bob.page.getByRole('alert')).toHaveText('A moderator moved you to Quiet room');
+  await expect(bob.page.locator('.voice-status strong')).toHaveText('Connected');
+  await expect(ada.page.locator('.people li')).toHaveCount(2);
+  await joinVoice(cem.page, 'Quiet room');
+  await expectNewSound(cem.page, 1);
+  await expect(cem.page.getByLabel(`${bob.name}'s camera`)).toBeVisible();
+
+  // Also from outside of the call.
+  await ada.page.getByRole('button', { name: 'Quiet room', exact: true }).click();
+  dialog = await options(ada.page, bob.name);
+  await expect(dialog.getByLabel('Volume')).toHaveCount(0);
+  await dialog.getByRole('button', { name: 'Disconnect' }).click();
+  await expect(bob.page.locator('.voice-status')).toHaveCount(0);
+  await expect(bob.page.getByRole('alert')).toHaveText('A moderator disconnected you from the call');
+  await expect(cem.page.locator('.people li')).toHaveCount(1);
+
+  // Others may only if they are allowed to, and never to the owner.
+  const [adaId, bobId, cemId] = await Promise.all([idOf(ada), idOf(bob), idOf(cem)]);
+  const calls = `/api/guilds/${guild}/calls`;
+  const byBob = bob.context.request;
+  for (const attempt of [
+    () => byBob.delete(`${calls}/${cemId}`),
+    () => byBob.put(`${calls}/${cemId}/mute`),
+    () => byBob.put(`${calls}/${cemId}/channel`, { data: { channel_id: quiet.id } }),
+  ]) {
+    expect((await attempt()).status()).toBe(403);
+  }
+  const everyone = ['voice', 'manage_calls'];
+  const helpers = await (await request.post(`/api/guilds/${guild}/groups`, { data: { name: 'Helpers', permissions: everyone } })).json();
+  await request.put(`/api/guilds/${guild}/groups/${helpers.id}/members/${bobId}`);
+  expect((await byBob.put(`${calls}/${adaId}/mute`)).status()).toBe(403);
+  expect((await byBob.put(`${calls}/${cemId}/channel`, { data: { channel_id: closed.id } })).status()).toBe(404);
+  expect((await byBob.delete(`${calls}/${cemId}`)).status()).toBe(204);
+  await expect(cem.page.locator('.voice-status')).toHaveCount(0);
+  expect((await byBob.delete(`${calls}/${cemId}`)).status()).toBe(404);
+  const log = await (await request.get(`/api/guilds/${guild}/log`)).json();
+  const done = log.entries.map((e: any) => e.what).filter((what: string) => what.includes(bob.name));
+  expect(done.slice(1)).toEqual([
+    `disconnected ${bob.name} from a call`,
+    `moved ${bob.name} to the call in Quiet room`,
+    `let ${bob.name} speak in calls again`,
+    `muted ${bob.name} in calls`,
+  ]);
+  // The refused move is in the console of whoever tried it.
+  expect([...ada.errors, ...bob.errors, ...cem.errors].filter((e) => !e.includes('403'))).toEqual([]);
+});
+
+test('calling someone rings until they answer or decline', async ({ browser }) => {
+  test.setTimeout(120_000);
+  const [ada, bob] = await Promise.all([newUser(browser, 'ada'), newUser(browser, 'bob')]);
+  await openChat(ada.page, bob.name);
+  await ada.page.getByRole('button', { name: 'Call', exact: true }).click();
+  await expect(ada.page.getByRole('status').filter({ hasText: `Calling ${bob.name}…` })).toBeVisible();
+  const incoming = bob.page.getByRole('alertdialog', { name: `${ada.name} is calling` });
+  await expect(incoming).toBeVisible();
+  if (process.env.SHOTS) await bob.page.screenshot({ path: `${process.env.SHOTS}/incoming.png` });
+  // Opening the app during a call shows it too.
+  await bob.page.reload();
+  await expect(incoming).toBeVisible();
+  await incoming.getByRole('button', { name: 'Answer' }).click();
+  await expect(incoming).toBeHidden();
+  await expect(bob.page.getByRole('heading', { name: ada.name })).toBeVisible();
+  for (const u of [ada, bob]) {
+    await expect(u.page.locator('.people li')).toHaveCount(2);
+    await expectNewSound(u.page, 1);
+  }
+  await expect(ada.page.getByText(/^Calling/)).toHaveCount(0);
+
+  // Writing goes on next to it, and pictures fit.
+  await say(bob.page, 'during the call');
+  await expect(message(ada.page, 'during the call')).toBeVisible();
+  await ada.page.getByRole('main').getByRole('button', { name: 'Turn camera on' }).click();
+  await expect(bob.page.getByLabel(`${ada.name}'s camera`)).toBeVisible();
+  if (process.env.SHOTS) {
+    await bob.page.waitForTimeout(500);
+    await bob.page.screenshot({ path: `${process.env.SHOTS}/direct-call.png` });
+    await bob.page.setViewportSize({ width: 390, height: 780 });
+    await bob.page.waitForTimeout(500);
+    await bob.page.screenshot({ path: `${process.env.SHOTS}/direct-call-phone.png` });
+    await bob.page.setViewportSize({ width: 1280, height: 720 });
+  }
+  for (const u of [bob, ada]) {
+    await u.page.getByRole('main').getByRole('button', { name: 'Leave voice' }).click();
+  }
+  await expect(ada.page.locator('.people li')).toHaveCount(0);
+  await ada.page.waitForTimeout(5000); // Until the server is sure that it is over.
+  await expect(ada.page.getByText('Missed call')).toHaveCount(0);
+
+  await ada.page.getByRole('button', { name: 'Call', exact: true }).click();
+  await incoming.getByRole('button', { name: 'Decline' }).click();
+  await expect(ada.page.getByRole('alert')).toHaveText(`${bob.name} declined the call`);
+  await ada.page.getByRole('main').getByRole('button', { name: 'Leave voice' }).click();
+  await ada.page.waitForTimeout(5000);
+  await expect(ada.page.getByText('Missed call')).toHaveCount(0);
+
+  // Giving up stops the ringing and leaves a message.
+  await ada.page.getByRole('button', { name: 'Call', exact: true }).click();
+  await expect(incoming).toBeVisible();
+  await ada.page.getByRole('main').getByRole('button', { name: 'Leave voice' }).click();
+  await expect(incoming).toBeHidden();
+  await expect(message(bob.page, '📞 Missed call')).toContainText(ada.name);
+
+  // Whoever does not want to be disturbed only gets the message.
+  await bob.context.request.put('/api/me/quiet', { data: { until: Date.now() + 600_000, hours: null } });
+  await ada.page.getByRole('button', { name: 'Call', exact: true }).click();
+  await ada.page.waitForTimeout(1500);
+  await expect(incoming).toHaveCount(0);
+  await ada.page.getByRole('main').getByRole('button', { name: 'Leave voice' }).click();
+  await expect(bob.page.getByText('📞 Missed call')).toHaveCount(2);
+  expect([...ada.errors, ...bob.errors]).toEqual([]);
+});
+
+test('a guild has sounds that everyone in a call hears', async ({ browser }) => {
+  const { people, guild, name } = await newCrew(browser, 'ada', 'bob', 'cem');
+  const [ada, bob, cem] = people as [Person, Person, Person];
+  /** A tone, in stereo, as a file. */
+  const tone = async (seconds: number) => {
+    const rate = 8000;
+    const data = Buffer.alloc(44 + rate * seconds * 4);
+    data.write('RIFF', 0);
+    data.writeUInt32LE(data.length - 8, 4);
+    data.write('WAVEfmt ', 8);
+    data.writeUInt32LE(16, 16);
+    data.writeUInt16LE(1, 20);
+    data.writeUInt16LE(2, 22);
+    data.writeUInt32LE(rate, 24);
+    data.writeUInt32LE(rate * 4, 28);
+    data.writeUInt16LE(4, 32);
+    data.writeUInt16LE(16, 34);
+    data.write('data', 36);
+    data.writeUInt32LE(data.length - 44, 40);
+    for (let i = 0; i < rate * seconds * 2; i++) {
+      data.writeInt16LE(Math.round(Math.sin((i >> 1) / 3) * 30_000), 44 + i * 2);
+    }
+    return { name: 'Air horn.wav', mimeType: 'audio/wav', buffer: data };
+  };
+  const window = ada.page.getByRole('dialog', { name: 'Guild' });
+  await ada.page.getByRole('button', { name: `Guild: ${name}` }).click();
+  const file = window.getByLabel('File for a new sound');
+  await file.setInputFiles(await tone(11));
+  await window.getByRole('button', { name: 'Add sound' }).click();
+  await expect(window.getByRole('alert')).toHaveText('Sounds can be up to 10 seconds long');
+  await file.setInputFiles(await tone(9));
+  await expect(window.getByLabel('Name of the new sound')).toHaveValue('Air horn');
+  await window.getByRole('button', { name: 'Add sound' }).click();
+  await expect(window.locator('.sound-list li')).toHaveText(['Air horn']);
+  if (process.env.SHOTS) {
+    await window.locator('.sound-list').scrollIntoViewIfNeeded();
+    await ada.page.screenshot({ path: `${process.env.SHOTS}/sounds-guild.png` });
+  }
+  await window.getByRole('button', { name: 'Close' }).click();
+
+  for (const u of [ada, bob]) await joinVoice(u.page);
+  // Without microphones, only the sound is left to hear.
+  for (const u of [ada, bob]) await u.page.getByRole('main').getByRole('button', { name: 'Mute', exact: true }).click();
+  await bob.page.waitForTimeout(1000);
+  expect(await loudness(bob.page)).toBeLessThan(0.01);
+  await ada.page.getByRole('main').getByRole('button', { name: 'Soundboard' }).click();
+  const board = ada.page.getByRole('dialog', { name: 'Soundboard' });
+  if (process.env.SHOTS) await ada.page.screenshot({ path: `${process.env.SHOTS}/soundboard.png` });
+  await board.getByRole('button', { name: 'Air horn' }).click();
+  await expect(speakerOf(bob.page, ada.name).locator('.played')).toHaveText('🔊 Air horn');
+  if (process.env.SHOTS) await bob.page.screenshot({ path: `${process.env.SHOTS}/played.png` });
+  // Browsers can take a moment to start playing.
+  await Promise.all(
+    [ada, bob].map((u) => expect.poll(() => loudness(u.page)).toBeGreaterThan(0.5)),
+  );
+  await expect(speakerOf(bob.page, ada.name).locator('.played')).toHaveCount(0);
+
+  // Only for us, quieter or not at all. This starts once the first one is over.
+  await expect.poll(() => loudness(bob.page)).toBeLessThan(0.01);
+  await bob.page.getByRole('main').getByRole('button', { name: 'Soundboard' }).click();
+  await slide(bob.page.getByRole('dialog', { name: 'Soundboard' }), 'Volume of all sounds', 0);
+  await board.getByRole('button', { name: 'Air horn' }).click();
+  await expect(speakerOf(bob.page, ada.name).locator('.played')).toBeVisible();
+  expect(await loudness(bob.page)).toBeLessThan(0.01);
+
+  // Only those who may can change them.
+  const base = `/api/guilds/${guild}/sounds`;
+  const data = (await tone(1)).buffer;
+  const add = async (who: Person, title: string, body = data) =>
+    (await who.context.request.post(`${base}?name=${title}`, { data: body })).status();
+  expect(await add(cem, 'mine')).toBe(403);
+  expect(await add(ada, 'AIR%20horn')).toBe(409);
+  expect(await add(ada, 'text', Buffer.from('<svg/>'))).toBe(400);
+  expect(await add(ada, 'long', Buffer.concat([data, Buffer.alloc(700_000)]))).toBe(413);
+  const [{ sounds: [horn] }] = (await (await ada.context.request.get('/api/guilds')).json()).filter((g: any) => g.id === guild);
+  expect((await cem.context.request.delete(`${base}/${horn.id}`)).status()).toBe(403);
+  expect((await ada.context.request.delete(`${base}/${horn.id}`)).status()).toBe(204);
+  expect((await ada.context.request.get(`/api/sounds/${horn.id}`)).status()).toBe(404);
+  await expect(board.getByText('There are no sounds yet.')).toBeVisible();
+  expect([...ada.errors, ...bob.errors, ...cem.errors]).toEqual([]);
 });
 
 test('a shared screen reaches others, with sound, also when they join later', async ({ browser }) => {

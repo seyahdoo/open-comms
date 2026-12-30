@@ -17,6 +17,7 @@ use serde::Deserialize;
 use crate::{
     App,
     auth::User,
+    block,
     chat::{self, Channel, ChannelDoc, ChannelKind, channels, open_channel, parse_id},
     error::{Error, Result, is_duplicate},
     events::{ServerMsg, To},
@@ -70,6 +71,9 @@ pub async fn open(
         return Err(TOO_MANY);
     }
     let direct = members.len() == 1;
+    if !direct {
+        block::check(&app.db, user.id, &members).await?;
+    }
     members.insert(0, user.id);
     let id = ObjectId::new();
     let new = ChannelDoc {
@@ -92,6 +96,7 @@ pub async fn open(
         rules: Vec::new(),
         members,
         opened_by: vec![user.id],
+        slow_seconds: 0,
         section_id: None,
         archived: false,
         last_message: None,
@@ -130,13 +135,14 @@ fn direct_key(members: &[ObjectId]) -> String {
     ids.join("-")
 }
 
-/// Two people can write to each other for as long as they are in a guild together.
-pub async fn check_can_write(app: &App, channel: &ChannelDoc) -> Result<()> {
+/// Two people can write to each other for as long as they are in a guild together, and neither
+/// has blocked the other.
+pub async fn check_can_write(app: &App, channel: &ChannelDoc, person: ObjectId) -> Result<()> {
     if let [one, other] = channel.members[..] {
         let guilds = guild::of_user(&app.db, one).await?;
         let others = guild::of_user(&app.db, other).await?;
         if guilds.iter().any(|id| others.contains(id)) {
-            return Ok(());
+            return block::check_in(&app.db, channel, person).await;
         }
     }
     Err(Error::Forbidden(
@@ -159,6 +165,7 @@ pub async fn add_people(
     }
     let mut new = input.check(&guild::acquaintances(&app.db, user.id).await?)?;
     new.retain(|id| !channel.members.contains(id));
+    block::check(&app.db, user.id, &new).await?;
     if channel.members.len() + new.len() > MAX_PEOPLE {
         return Err(TOO_MANY);
     }

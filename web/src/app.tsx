@@ -1,7 +1,9 @@
 import { Fragment } from 'preact';
 import { useRef } from 'preact/hooks';
 import { Account } from './account';
+import { BlockButton } from './block';
 import { ChannelIcon, ChannelSettings, PinnedMessages, Topic } from './channel';
+import { CallButton, CallPanel, IncomingCalls } from './call';
 import * as device from './device';
 import { Conversations, NewChat, NoConversation } from './direct';
 import { ForumChannel } from './forum';
@@ -14,11 +16,11 @@ import { SearchButton } from './search';
 import { ResetPassword, resetCode, SignIn } from './sign-in';
 import { connected } from './socket';
 import { GuildChannels } from './sections';
-import * as sound from './sound';
 import { StatusSigns } from './status';
 import * as store from './store';
 import { TextChannel } from './text';
 import * as voice from './voice';
+import { VoiceButtons } from './voice-buttons';
 import { VoiceChannel } from './voice-view';
 
 export function App() {
@@ -48,6 +50,7 @@ function Main() {
   return (
     <div class={`layout ${menuOpen.value ? 'menu-open' : ''}`}>
       <Sidebar />
+      <IncomingCalls />
       <div class="scrim" onClick={() => (menuOpen.value = false)} />
       <main class="content">
         <header>
@@ -66,8 +69,10 @@ function Main() {
           {store.loaded.value && <SearchButton />}
           {channel && (
             <Fragment key={channel.id}>
+              <CallButton channel={channel} />
               {channel.kind !== 'voice' && <NotificationChoice channel={channel} />}
               {channel.kind !== 'voice' && <PinnedMessages channel={channel} />}
+              <BlockButton channel={channel} />
               <ChannelSettings channel={channel} />
             </Fragment>
           )}
@@ -78,6 +83,7 @@ function Main() {
           <NoGuild />
         )}
         {channel?.kind === 'voice' && <VoiceChannel key={channel.id} channel={channel} />}
+        {channel && channel.guild_id === null && <CallPanel key={`call ${channel.id}`} channel={channel} />}
         {channel?.kind === 'forum' && <ForumChannel key={channel.id} channel={channel} />}
         {channel && channel.kind !== 'voice' && channel.kind !== 'forum' && (
           <TextChannel key={channel.id} channel={channel} />
@@ -225,94 +231,11 @@ function VoiceBar() {
       <button class="voice-status" onClick={() => store.select(id)}>
         <strong class={status}>{labels[status]}</strong>
         <span class="name">
-          {channel?.name}
+          {channel && store.titleOf(channel)}
           {elsewhere && ` · ${elsewhere.name}`}
         </span>
       </button>
       <VoiceButtons />
     </div>
-  );
-}
-
-export function VoiceButtons() {
-  const sharing = voice.ownScreen.value !== null;
-  const camera = voice.ownCamera.value !== null;
-  const muted = voice.muted.value || voice.listenOnly.value;
-  return (
-    <div class="voice-buttons">
-      <button
-        class={`icon-button ${muted ? 'off' : ''}`}
-        aria-label={voice.listenOnly.value ? 'No microphone' : muted ? 'Unmute' : 'Mute'}
-        title={voice.listenOnly.value ? 'No microphone' : muted ? 'Unmute' : 'Mute'}
-        disabled={voice.listenOnly.value}
-        onClick={() => voice.setMuted(!voice.muted.value)}
-      >
-        <Icon name={muted ? 'micOff' : 'mic'} />
-      </button>
-      <button
-        class={`icon-button ${camera ? 'on' : ''}`}
-        aria-label={camera ? 'Turn camera off' : 'Turn camera on'}
-        title={camera ? 'Turn camera off' : 'Turn camera on'}
-        disabled={!navigator.mediaDevices || voice.cameraBusy.value}
-        onClick={camera ? voice.stopCamera : voice.startCamera}
-      >
-        <Icon name={camera ? 'camera' : 'cameraOff'} />
-      </button>
-      {/* Phones cannot. Leaving it out makes room for the others. */}
-      {voice.canShare && (
-        <button
-          class={`icon-button ${sharing ? 'on' : ''}`}
-          aria-label={sharing ? 'Stop sharing' : 'Share screen'}
-          title={sharing ? 'Stop sharing' : 'Share screen'}
-          onClick={sharing ? voice.stopShare : voice.startShare}
-        >
-          <Icon name="screen" />
-        </button>
-      )}
-      <SoundOutput />
-      <button class="icon-button danger" aria-label="Leave voice" title="Leave voice" onClick={voice.leave}>
-        <Icon name="leave" />
-      </button>
-    </div>
-  );
-}
-
-/** Loudspeaker or earpiece. Only phones offer the choice. */
-function SoundOutput() {
-  const dialog = useRef<HTMLDialogElement>(null);
-  const chosen = sound.output.value;
-  if (voice.listenOnly.value) return null;
-  if (sound.outputs.value.length === 0 && chosen === sound.AUTOMATIC) return null;
-  const choices = [{ id: sound.AUTOMATIC, label: 'Automatic' }, ...sound.outputs.value];
-  return (
-    <>
-      <button
-        class={`icon-button ${chosen === sound.AUTOMATIC ? '' : 'on'}`}
-        aria-label="Sound output"
-        title="Sound output"
-        onClick={() => dialog.current?.showModal()}
-      >
-        <Icon name="speaker" />
-      </button>
-      <dialog ref={dialog} aria-label="Sound output">
-        <form method="dialog">
-          <h1>Sound output</h1>
-          <div class="outputs">
-            {choices.map((o) => (
-              // The buttons close the dialog, like every button in this kind of form.
-              <button
-                key={o.id}
-                class={o.id === chosen ? 'primary' : ''}
-                aria-pressed={o.id === chosen}
-                onClick={() => voice.setOutput(o.id)}
-              >
-                {o.label}
-              </button>
-            ))}
-          </div>
-          <button class="link">Cancel</button>
-        </form>
-      </dialog>
-    </>
   );
 }

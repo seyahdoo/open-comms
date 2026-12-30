@@ -59,6 +59,8 @@ type Names = ReadonlyMap<string, boolean>;
 interface Known {
   /** Who is mentioned, in lowercase, and whether that includes us. */
   names: Names;
+  /** What to show instead of a name, in lowercase. */
+  nicknames?: ReadonlyMap<string, string>;
   /** The ids of guild emoji by their names. */
   emoji: ReadonlyMap<string, string>;
 }
@@ -148,6 +150,13 @@ function parse(body: string, quoted = false): Block[] {
 
 /** A message as people see it. */
 export function Formatted({ message }: { message: Message }) {
+  // Everyone else is shown the way that the author wrote them.
+  const nicknames = new Map(
+    message.mentions.flatMap((m) => {
+      const called = store.calledAt(message.channel_id, m.id, m.name);
+      return called === m.name ? [] : [[m.name.toLowerCase(), called] as const];
+    }),
+  );
   const own = store.me.value?.id;
   const names = new Map([
     ...message.groups.map((g) => {
@@ -159,7 +168,7 @@ export function Formatted({ message }: { message: Message }) {
     ...message.mentions.map((m) => [m.name.toLowerCase(), m.id === own] as const),
   ]);
   if (message.everyone) names.set('everyone', true);
-  return <FormattedText body={message.body} known={{ names, emoji: emojiByName(message.emoji) }} />;
+  return <FormattedText body={message.body} known={{ names, nicknames, emoji: emojiByName(message.emoji) }} />;
 }
 
 export function FormattedText({ body, known }: { body: string; known: Known }) {
@@ -167,7 +176,7 @@ export function FormattedText({ body, known }: { body: string; known: Known }) {
 }
 
 function showBlocks(blocks: Block[], known: Known): ComponentChildren {
-  const inline = (text: string) => showInline(parseInline(text, known), known.names);
+  const inline = (text: string) => showInline(parseInline(text, known), known);
   return blocks.map((block, i) => {
     switch (block.kind) {
       case 'text':
@@ -190,7 +199,7 @@ function showBlocks(blocks: Block[], known: Known): ComponentChildren {
   });
 }
 
-function showInline(parts: Inline[], names: Names): ComponentChildren {
+function showInline(parts: Inline[], known: Known): ComponentChildren {
   return parts.map((part, i) => {
     if (typeof part === 'string') return part;
     switch (part.kind) {
@@ -199,10 +208,10 @@ function showInline(parts: Inline[], names: Names): ComponentChildren {
       case 'emoji':
         return <EmojiPicture key={i} emoji={{ id: part.id, name: part.text }} />;
       case 'mention': {
-        const own = names.get(part.text.toLowerCase());
+        const name = part.text.toLowerCase();
         return (
-          <span key={i} class={`mention ${own ? 'own' : ''}`}>
-            @{part.text}
+          <span key={i} class={`mention ${known.names.get(name) ? 'own' : ''}`} title={part.text}>
+            @{known.nicknames?.get(name) ?? part.text}
           </span>
         );
       }
@@ -231,10 +240,10 @@ function showInline(parts: Inline[], names: Names): ComponentChildren {
         );
       }
       case 'spoiler':
-        return <Spoiler key={i}>{showInline(part.children, names)}</Spoiler>;
+        return <Spoiler key={i}>{showInline(part.children, known)}</Spoiler>;
       default: {
         const Tag = part.kind;
-        return <Tag key={i}>{showInline(part.children, names)}</Tag>;
+        return <Tag key={i}>{showInline(part.children, known)}</Tag>;
       }
     }
   });

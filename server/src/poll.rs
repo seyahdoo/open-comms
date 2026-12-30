@@ -132,8 +132,7 @@ pub async fn vote(
     Json(input): Json<Choices>,
 ) -> Result<StatusCode> {
     let id = parse_id(&id)?;
-    let channel = chat::channel_of(&app, &user, id).await?;
-    chat::check_not_archived(&channel)?;
+    let channel = chat::channel_to_react(&app, &user, id).await?;
     let poll = poll_of(&app, id).await?;
     let mut choices = input.choices;
     choices.sort_unstable();

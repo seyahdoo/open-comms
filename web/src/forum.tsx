@@ -5,6 +5,7 @@ import { useLayoutEffect, useRef } from 'preact/hooks';
 import type { Channel, Message, NewMessage } from './api';
 import { plain } from './format';
 import { Icon } from './icons';
+import { SlowMode } from './moderation';
 import { Avatar, Typing } from './profile';
 import * as store from './store';
 import { Composer, MessageRow, ReadOnly, Replies, useReplyTree } from './text';
@@ -14,6 +15,7 @@ export function ForumChannel({ channel }: { channel: Channel }) {
   return (
     <>
       {post ? <Post key={post.id} channel={channel} post={post} /> : <Posts channel={channel} />}
+      <SlowMode channel={channel} />
       <Typing channel={channel.id} />
     </>
   );
@@ -94,16 +96,18 @@ function Posts({ channel }: { channel: Channel }) {
 
 function PostButton({ post, isNew }: { post: Message; isNew: boolean }) {
   const active = store.timeOf(post.active ?? post.id);
-  const about = plain(post.body);
+  const blocked = store.blocked.value.has(post.author_id);
+  const about = blocked ? '' : plain(post.body);
+  const title = blocked ? 'Post by someone you blocked' : post.title;
   return (
     <button class={`post ${isNew ? 'new' : ''}`} onClick={() => store.openPost(post.id)}>
-      <Avatar name={post.author_name} />
+      {blocked ? <span class="avatar gone" aria-hidden="true" /> : <Avatar name={post.author_name} />}
       <span class="message-main">
-        <strong class="name">{post.title ?? 'Deleted post'}</strong>
+        <strong class="name">{title ?? 'Deleted post'}</strong>
         {about && <span class="about">{about}</span>}
         <small>
           {post.pinned && <Icon name="pin" />}
-          {!post.deleted && `${post.author_name} · `}
+          {!post.deleted && !blocked && `${store.authorOf(post)} · `}
           {post.reply_count} {post.reply_count === 1 ? 'reply' : 'replies'} ·{' '}
           {active.toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}
           {isNew && <b> · New</b>}

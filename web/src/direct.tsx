@@ -45,6 +45,11 @@ export function Conversations() {
               {c.kind === 'group' ? <Icon name="people" /> : <Avatar name={title} presence />}
               <span class="name">{title}</span>
               {c.kind === 'direct' && <StatusSigns name={title} />}
+              {!!store.rooms.value.get(c.id)?.length && (
+                <span role="img" aria-label="In a call" title="In a call">
+                  <Icon name="phone" />
+                </span>
+              )}
               <PingCount count={store.pings.value.get(c.id) ?? 0} />
             </button>
           </li>

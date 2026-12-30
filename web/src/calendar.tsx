@@ -95,7 +95,8 @@ interface ViewProps {
 function EventView({ guild, event, onEdit, onLeave }: ViewProps) {
   const own = store.me.value?.id ?? '';
   const going = event.going.includes(own);
-  const changes = event.created_by === own || store.allows(guild, own, 'manage_guild');
+  const timedOut = !!store.timedOut(guild, own);
+  const changes = !timedOut && (event.created_by === own || store.allows(guild, own, 'manage_guild'));
   const channel = store.channels.value.find((c) => c.id === event.channel_id);
   const start = new Date(event.starts_at);
   const running = event.starts_at <= Date.now();
@@ -130,12 +131,13 @@ function EventView({ guild, event, onEdit, onLeave }: ViewProps) {
       {event.place && <span>{event.place}</span>}
       {event.about && <p>{event.about}</p>}
       <small>
-        {event.going.length ? `Coming: ${event.going.map(store.nameOf).join(', ')}` : 'Nobody has said yet that they are coming'}
+        {event.going.length ? `Coming: ${event.going.map((id) => store.calledIn(guild, id, store.nameOf(id))).join(', ')}` : 'Nobody has said yet that they are coming'}
       </small>
       <div class="row">
         <button
           class={going ? 'coming' : 'primary'}
           aria-pressed={going}
+          disabled={timedOut && !going}
           onClick={() =>
             store.attempt(() => (going ? api.stayAway(event.id) : api.goToEvent(event.id, USUAL_REMINDER)))
           }

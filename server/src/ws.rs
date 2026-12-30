@@ -20,11 +20,12 @@ use tracing::debug;
 use crate::{
     App,
     auth::User,
-    chat, devices,
+    call, chat, devices,
     error::{Error, Result},
     events::{ClientMsg, Event, ServerMsg, encode},
     guild,
     sfu::Command,
+    sound,
 };
 
 const PING_EVERY: Duration = Duration::from_secs(20);
@@ -73,6 +74,7 @@ async fn run(app: App, user: User, socket: WebSocket) {
     let hello = ServerMsg::Hello {
         session,
         voice: app.sfu.rooms(user.id, &guilds),
+        ringing: app.rings.of(user.id),
         max_upload: app.max_upload,
         gif_key: app.gif_key.as_deref().map(str::to_owned),
     };
@@ -109,7 +111,7 @@ async fn run(app: App, user: User, socket: WebSocket) {
                         continue;
                     }
                     let voice = app.sfu.rooms(user.id, &[id]);
-                    Message::Text(encode(&ServerMsg::GuildJoined { guild, voice }))
+                    Message::Text(encode(&ServerMsg::GuildJoined { guild: *guild, voice }))
                 }
                 Ok(Event::Left { user: who, id }) if who == user.id => {
                     let Ok(now) = guild::of_user(&app.db, user.id).await else { break };
@@ -178,15 +180,18 @@ async fn handle(
             muted,
             rejoin,
         } => {
-            let channel = match chat::voice_channel(app, user, &channel_id).await {
+            let channel = match chat::voice_channel(app, user.id, &channel_id).await {
                 Ok(channel) => channel,
                 Err(e) => {
-                    let message = match e {
-                        Error::Forbidden(reason) => reason,
-                        _ => "That voice channel does not exist",
-                    };
-                    let message = message.to_owned();
-                    let _ = direct.send(ServerMsg::VoiceError { message });
+                    let _ = direct.send(match e {
+                        // The app does not try this again.
+                        Error::Forbidden(reason) => ServerMsg::VoiceEnded {
+                            message: reason.to_owned(),
+                        },
+                        _ => ServerMsg::VoiceError {
+                            message: "That voice channel does not exist".to_owned(),
+                        },
+                    });
                     return;
                 }
             };
@@ -197,6 +202,12 @@ async fn handle(
                 let (app, user) = (app.clone(), user.clone());
                 // In the background, so that slow push services do not hold up the call.
                 tokio::spawn(async move {
+                    if channel.guild_id.is_none() {
+                        if present.is_empty() {
+                            call::ring(app, user, channel).await;
+                        }
+                        return;
+                    }
                     app.push
                         .voice_joined(&app.db, &user, &channel, &present)
                         .await;
@@ -223,13 +234,24 @@ async fn handle(
             muted,
             sharing,
             camera,
+            deafened,
         } => Command::Update {
             session,
             muted,
             sharing,
             camera,
+            deafened,
         },
         ClientMsg::VoiceLeave => Command::Leave { session },
+        ClientMsg::PlaySound { sound_id } => {
+            // The same goes for sounds that have just been deleted.
+            let _ = sound::play(app, session, sound_id).await;
+            return;
+        }
+        ClientMsg::DeclineCall { channel_id } => {
+            call::decline(app, user, channel_id);
+            return;
+        }
         ClientMsg::Visible { visible } => {
             app.push.set_visible(user.session(), session, visible);
             app.presence.set(user.id, session, visible);

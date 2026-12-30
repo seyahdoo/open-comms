@@ -1,5 +1,8 @@
+mod account;
 mod auth;
+mod block;
 mod calendar;
+mod call;
 mod chat;
 mod config;
 mod devices;
@@ -11,6 +14,7 @@ mod files;
 mod gif;
 mod guild;
 mod later;
+mod log;
 mod mention;
 mod poll;
 mod preview;
@@ -21,6 +25,7 @@ mod search;
 mod second_factor;
 mod section;
 mod sfu;
+mod sound;
 mod status;
 mod ws;
 
@@ -47,6 +52,7 @@ pub struct App {
     pub db: Database,
     pub bus: Bus,
     pub sfu: SfuHandle,
+    pub rings: call::Rings,
     pub push: push::Push,
     pub alarm: later::Alarm,
     pub presence: profile::Presences,
@@ -129,16 +135,26 @@ async fn main() -> anyhow::Result<()> {
     files::prepare(&db).await?;
     later::prepare(&db).await?;
     calendar::prepare(&db).await?;
+    log::prepare(&db).await?;
+    block::prepare(&db).await?;
 
     let push = push::Push::new(&db).await?;
 
     let bus = Bus::new();
-    let sfu = sfu::start(config.media_port, config.media_addrs.clone(), bus.clone()).await?;
+    let silenced = guild::silenced(&db).await?;
+    let sfu = sfu::start(
+        config.media_port,
+        config.media_addrs.clone(),
+        bus.clone(),
+        silenced,
+    )
+    .await?;
 
     let app = App {
         db,
         bus,
         sfu,
+        rings: call::Rings::default(),
         push,
         alarm: later::Alarm::default(),
         presence: profile::Presences::default(),
@@ -154,6 +170,7 @@ async fn main() -> anyhow::Result<()> {
     tokio::spawn(later::watch(app.clone()));
     tokio::spawn(calendar::watch(app.clone()));
     tokio::spawn(status::watch(app.clone()));
+    tokio::spawn(guild::moderation::watch(app.clone()));
 
     let api = Router::new()
         .route("/health", get(|| async { "ok" }))
@@ -181,6 +198,9 @@ async fn main() -> anyhow::Result<()> {
             put(profile::set_picture).delete(profile::remove_picture),
         )
         .route("/me/status", put(status::set).delete(status::clear))
+        .route("/me/delete", post(account::delete))
+        .route("/blocks", get(block::list))
+        .route("/blocks/{user}", put(block::block).delete(block::unblock))
         .route("/me/quiet", get(status::quiet).put(status::set_quiet))
         .route("/profiles", get(profile::list))
         .route("/pictures/{id}", get(profile::picture))
@@ -191,6 +211,21 @@ async fn main() -> anyhow::Result<()> {
         .route("/guilds/{id}/members/me", delete(guild::leave))
         .route("/guilds/{id}/members/{user}", delete(guild::remove_member))
         .route("/guilds/{id}/members/{user}/role", put(guild::set_role))
+        .route(
+            "/guilds/{id}/members/{user}/nickname",
+            put(guild::moderation::set_nickname),
+        )
+        .route(
+            "/guilds/{id}/members/{user}/timeout",
+            put(guild::moderation::time_out).delete(guild::moderation::end_timeout),
+        )
+        .route("/guilds/{id}/bans", get(guild::moderation::list_bans))
+        .route(
+            "/guilds/{id}/bans/{user}",
+            put(guild::moderation::ban).delete(guild::moderation::unban),
+        )
+        .route("/guilds/{id}/log", get(guild::moderation::list_log))
+        .route("/guilds/{id}/delete", post(guild::deletion::delete))
         .route("/guilds/{id}/groups", post(guild::create_group))
         .route(
             "/guilds/{id}/groups/{group}",
@@ -215,6 +250,18 @@ async fn main() -> anyhow::Result<()> {
             delete(emoji::remove_sticker),
         )
         .route("/emoji/{id}", get(emoji::picture))
+        .route(
+            "/guilds/{id}/sounds",
+            post(sound::add).layer(DefaultBodyLimit::max(sound::MAX_SIZE + 1)),
+        )
+        .route("/guilds/{id}/sounds/{sound}", delete(sound::remove))
+        .route("/sounds/{id}", get(sound::download))
+        .route("/guilds/{id}/calls/{user}", delete(call::disconnect))
+        .route("/guilds/{id}/calls/{user}/channel", put(call::move_to))
+        .route(
+            "/guilds/{id}/calls/{user}/mute",
+            put(call::silence).delete(call::unsilence),
+        )
         .route("/guilds/{id}/sections", post(section::add))
         .route(
             "/guilds/{id}/sections/{section}",
