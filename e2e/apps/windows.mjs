@@ -125,7 +125,7 @@ const inActionCenter = () =>
   powershell(`
     [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null
     [Windows.UI.Notifications.ToastNotificationManager]::History.GetHistory('com.seyahdoo.opencomms') |
-      ForEach-Object { $_.Content.InnerText }`);
+      ForEach-Object { $_.Content.GetXml() }`);
 /** The test microphone beeps once a second. Everything below is as good as silent. */
 const QUIET = 0.0001;
 /** How loud the app is for the friend. */
@@ -238,7 +238,7 @@ try {
   await step('rings, and declines', async () => {
     await friend.call();
     await until('the call', async () => /friend is calling/.test((await shown()).at(-1)));
-    if (APP) await until('the call in Windows', () => /friend is calling.*Decline/.test(inActionCenter()));
+    if (APP) await until('the call in Windows', () => /friend is calling[^]*Decline/.test(inActionCenter()));
     if (windows) {
       const file = join(process.cwd(), 'results/windows-ringing.png');
       powershell(`
@@ -268,6 +268,7 @@ try {
 } catch (e) {
   await shot('problem').catch(() => {});
   console.log(await shown().catch(() => 'The app has ended'));
+  if (APP) console.log(inActionCenter());
   throw e;
 } finally {
   await friend.browser.close();
