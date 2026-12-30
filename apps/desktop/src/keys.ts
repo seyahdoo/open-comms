@@ -5,6 +5,8 @@
 
 import * as mac from './keys-mac.js';
 import * as windows from './keys-windows.js';
+import * as x11 from './keys-x11.js';
+import { WAYLAND } from './system.js';
 
 export interface Keyboard {
   /** The number that the system has for a key. `code` is as in `KeyboardEvent.code`. */
@@ -17,7 +19,7 @@ export interface Keyboard {
 function openKeyboard(): Keyboard | undefined {
   if (process.platform === 'win32') return windows.openKeyboard();
   if (process.platform === 'darwin') return mac.openKeyboard();
-  return undefined;
+  return WAYLAND ? undefined : x11.openKeyboard();
 }
 
 const keyboard = openKeyboard();

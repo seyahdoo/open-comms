@@ -11,7 +11,7 @@ const ROWS: [first: number, codes: string][] = [
   [0x2b, 'Backslash KeyZ KeyX KeyC KeyV KeyB KeyN KeyM Comma Period Slash'],
   [0x56, 'IntlBackslash'],
 ];
-const SCAN_CODES = new Map(ROWS.flatMap(([first, codes]) => codes.split(' ').map((c, i) => [c, first + i])));
+export const SCAN_CODES = new Map(ROWS.flatMap(([first, codes]) => codes.split(' ').map((c, i) => [c, first + i])));
 
 /** The numbers that Windows has for all others. */
 const VIRTUAL_KEYS = new Map<string, number>([

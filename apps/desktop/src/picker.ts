@@ -5,12 +5,13 @@ import { join } from 'node:path';
 import { mayRecordScreen } from './permissions.js';
 import { isServer } from './server.js';
 import { remember, state } from './state.js';
-import { MAC } from './system.js';
+import { LINUX, MAC, WAYLAND } from './system.js';
 
 /** What picker-page.cts shows. */
 export interface Choices {
   sources: { id: string; name: string; picture: string }[];
-  sound: boolean;
+  /** Undefined where the sound cannot be shared. */
+  sound?: boolean;
 }
 
 interface Choice {
@@ -30,10 +31,11 @@ export function preparePicker(session: Session, window: () => BrowserWindow | un
         types: ['screen', 'window'],
         thumbnailSize: { width: 320, height: 180 },
       });
-      const choice = await choose(parent, sources);
+      // The desktop has already let people choose, and tells us about nothing else.
+      const choice = WAYLAND ? { id: sources[0]?.id, sound: false } : await choose(parent, sources);
       const video = sources.find((s) => s.id === choice?.id);
       if (!choice || !video) return answer(null as never);
-      remember({ shareSound: choice.sound });
+      if (!LINUX) remember({ shareSound: choice.sound });
       // Without the sound of the app itself, because of `restrictOwnAudio` in voice.ts.
       answer({ video, ...(choice.sound && request.audioRequested && { audio: 'loopback' as const }) });
     } catch (e) {
@@ -61,7 +63,8 @@ function choose(parent: BrowserWindow, sources: DesktopCapturerSource[]): Promis
   const { ipc } = picker.webContents;
   const choices: Choices = {
     sources: sources.map((s) => ({ id: s.id, name: s.name, picture: s.thumbnail.toDataURL() })),
-    sound: state.shareSound ?? true,
+    // On Linux it would include the call, so that the others would hear themselves.
+    sound: LINUX ? undefined : (state.shareSound ?? true),
   };
   ipc.handle('choices', () => choices);
   return new Promise((resolve) => {

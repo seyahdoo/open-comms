@@ -45,6 +45,20 @@ mac:
 dmg:
   writeUpdateInfo: false
 afterSign: build/sign-mac.cjs
+linux:
+  target: [{ target: AppImage, arch: [x64] }]
+  icon: ../../web/public/icon-512.png
+  category: Network
+  executableName: open-comms
+  extraResources:
+    - from: ../../web/public
+      to: .
+      filter: [icon-512.png]
+appImage:
+  artifactName: open-comms.${ext}
+toolsets:
+  # The one that needs no other programs to be installed.
+  appimage: 1.0.3
 # Where installed apps look for newer versions.
 publish:
   provider: generic

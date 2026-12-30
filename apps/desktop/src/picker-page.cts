@@ -7,7 +7,8 @@ addEventListener('DOMContentLoaded', async () => {
   const { sources, sound }: Choices = await ipcRenderer.invoke('choices');
   const form = document.querySelector('form')!;
   const withSound = document.querySelector<HTMLInputElement>('#sound')!;
-  withSound.checked = sound;
+  withSound.checked = sound ?? false;
+  withSound.parentElement!.hidden = sound === undefined;
 
   for (const { id, name, picture } of sources) {
     const label = document.createElement('label');
