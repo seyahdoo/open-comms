@@ -23,6 +23,7 @@ use crate::{
     App,
     auth::{self, User},
     chat,
+    emoji::{Emoji, EmojiJson},
     error::{Error, Result},
     events::{Event, ServerMsg, To},
     mention::{EVERYONE, Mention},
@@ -31,6 +32,7 @@ use crate::{
 };
 
 const MAX_GROUPS: i32 = 25;
+const MAX_EMOJI: usize = 100;
 
 /// Something that people can be allowed to do in a guild.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -53,6 +55,8 @@ pub enum Permission {
     RemovePeople,
     /// Rename the guild and cancel open invites.
     ManageGuild,
+    /// Add and delete emoji.
+    ManageEmoji,
     /// See a channel. Only channels can limit this.
     View,
 }
@@ -76,6 +80,7 @@ impl Permission {
             Self::ManageChannels => "You are not allowed to manage the channels of this guild",
             Self::RemovePeople => "You are not allowed to remove people from this guild",
             Self::View => "You are not allowed to see this channel",
+            Self::ManageEmoji => "You are not allowed to change the emoji of this guild",
             Self::ManageGuild => "You are not allowed to change this guild",
         })
     }
@@ -155,6 +160,8 @@ struct GuildDoc {
     everyone: Option<Permissions>,
     #[serde(default)]
     groups: Vec<GroupDoc>,
+    #[serde(default)]
+    emoji: Vec<Emoji>,
     created_at: DateTime,
     /// The guild that holds everything from before there were guilds. Invites made on the
     /// command line lead to it.
@@ -259,6 +266,7 @@ pub struct Guild {
     /// What every member may do.
     everyone: Permissions,
     groups: Vec<Group>,
+    emoji: Vec<EmojiJson>,
 }
 
 #[derive(Clone, Serialize)]
@@ -313,6 +321,7 @@ impl From<GuildDoc> for Guild {
             owner_id: g.owner.map(|id| id.to_hex()),
             admin_ids: g.admins.iter().map(|id| id.to_hex()).collect(),
             groups: g.groups.into_iter().map(Group::from).collect(),
+            emoji: g.emoji.iter().map(EmojiJson::from).collect(),
         }
     }
 }
@@ -392,6 +401,7 @@ fn new_guild(name: &str, created_by: Option<ObjectId>) -> GuildDoc {
         members_invite: false,
         everyone: Some(Permission::usual()),
         groups: Vec::new(),
+        emoji: Vec::new(),
         created_at: DateTime::now(),
         original: false,
     }
@@ -443,6 +453,47 @@ async fn open_to(app: &App, user: &User, id: &str, what: Permission) -> Result<G
 pub async fn open_for_channels(app: &App, user: &User, id: &str) -> Result<ObjectId> {
     let guild = open_to(app, user, id, Permission::ManageChannels).await?;
     Ok(guild._id)
+}
+
+/// The id of a guild, provided the user may change its emoji.
+pub async fn open_for_emoji(app: &App, user: &User, id: &str) -> Result<ObjectId> {
+    let guild = open_to(app, user, id, Permission::ManageEmoji).await?;
+    Ok(guild._id)
+}
+
+pub async fn add_emoji(app: &App, id: ObjectId, emoji: &Emoji) -> Result<()> {
+    if find(&app.db, id).await?.emoji.len() >= MAX_EMOJI {
+        return Err(Error::Invalid("A guild can have up to 100 emoji"));
+    }
+    // The filter also counts emoji that others are adding at this moment.
+    let mut filter = doc! { "_id": id, "emoji.name": { "$ne": &emoji.name } };
+    filter.insert(
+        format!("emoji.{}", MAX_EMOJI - 1),
+        doc! { "$exists": false },
+    );
+    let update = doc! { "$push": { "emoji": to_bson(emoji)? } };
+    let taken = Error::Conflict("There is already an emoji with that name");
+    change(app, filter, update).await?.ok_or(taken)?;
+    Ok(())
+}
+
+pub async fn remove_emoji(app: &App, id: ObjectId, emoji: ObjectId) -> Result<()> {
+    let missing = Error::NotFound("That emoji does not exist");
+    let filter = doc! { "_id": id, "emoji.id": emoji };
+    let update = doc! { "$pull": { "emoji": { "id": emoji } } };
+    change(app, filter, update).await?.ok_or(missing)?;
+    Ok(())
+}
+
+/// The emoji of these guilds, in the order of the guilds.
+pub async fn emoji(db: &Database, ids: &[ObjectId]) -> Result<Vec<Emoji>> {
+    let mut found: Vec<GuildDoc> = guilds(db)
+        .find(doc! { "_id": { "$in": ids } })
+        .await?
+        .try_collect()
+        .await?;
+    found.sort_by_key(|guild| ids.iter().position(|id| *id == guild._id));
+    Ok(found.into_iter().flat_map(|guild| guild.emoji).collect())
 }
 
 /// Whether one of these people, who are all in the guild, may do this in a channel with these

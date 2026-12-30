@@ -14,6 +14,7 @@ const PERMISSIONS: [Permission, string][] = [
   ['delete_messages', 'Delete other people’s messages'],
   ['manage_channels', 'Add, change and delete channels'],
   ['remove_people', 'Remove members'],
+  ['manage_emoji', 'Add and delete emoji'],
   ['manage_guild', 'Rename the guild, cancel open invites'],
 ];
 

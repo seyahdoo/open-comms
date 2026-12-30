@@ -4,7 +4,7 @@ import { signal, useSignal } from '@preact/signals';
 import { useEffect, useRef } from 'preact/hooks';
 import { api, type Message, type User } from './api';
 import { Files } from './files';
-import { FormattedText } from './format';
+import { emojiByName, FormattedText } from './format';
 import { Icon } from './icons';
 import * as store from './store';
 
@@ -152,7 +152,12 @@ export function ForwardedMessage({ message }: { message: Message }) {
           </button>
         )}
       </figcaption>
-      {original.body && <FormattedText body={original.body} />}
+      {original.body && (
+        <FormattedText
+          body={original.body}
+          known={{ names: new Map(), emoji: emojiByName(original.emoji) }}
+        />
+      )}
       {message.files.length > 0 && <Files files={message.files} />}
     </figure>
   );

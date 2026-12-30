@@ -2,6 +2,7 @@ mod auth;
 mod chat;
 mod config;
 mod direct;
+mod emoji;
 mod error;
 mod events;
 mod files;
@@ -147,6 +148,13 @@ async fn main() -> anyhow::Result<()> {
             "/guilds/{id}/groups/{group}/members/{user}",
             put(guild::add_to_group).delete(guild::remove_from_group),
         )
+        .route(
+            "/guilds/{id}/emoji",
+            // One byte more, so that the answer says what the limit is.
+            post(emoji::add).layer(DefaultBodyLimit::max(emoji::MAX_SIZE + 1)),
+        )
+        .route("/guilds/{id}/emoji/{emoji}", delete(emoji::remove))
+        .route("/emoji/{id}", get(emoji::picture))
         .route(
             "/guilds/{id}/invites",
             get(guild::count_invites)

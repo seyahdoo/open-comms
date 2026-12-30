@@ -1204,6 +1204,37 @@ p.gone {
   background: var(--raised);
 }
 
+.emoji {
+  width: auto;
+  max-width: 4em;
+  height: 1.4em;
+  vertical-align: -0.3em;
+}
+
+.emoji-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+  gap: 4px 12px;
+  max-height: 200px;
+  overflow-y: auto;
+}
+
+.emoji-list li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+}
+
+.emoji-list .name {
+  flex: 1;
+}
+
+.picker {
+  max-height: 260px;
+  overflow-y: auto;
+}
+
 .picker button {
   width: 40px;
   height: 36px;

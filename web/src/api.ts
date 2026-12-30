@@ -14,6 +14,15 @@ export interface Guild {
   /** What every member may do. The owner and admins may do everything. */
   everyone: Permission[];
   groups: Group[];
+  emoji: CustomEmoji[];
+}
+
+/** An emoji that someone added to a guild. */
+export interface CustomEmoji {
+  /** Also the id of its picture. */
+  id: string;
+  /** Written as `:name:`. */
+  name: string;
 }
 
 export type Permission =
@@ -26,6 +35,7 @@ export type Permission =
   | 'manage_channels'
   | 'remove_people'
   | 'manage_guild'
+  | 'manage_emoji'
   /** Only for single channels. */
   | 'view';
 
@@ -120,6 +130,7 @@ export interface Forwarded {
   channel_id: string;
   author_name: string;
   body: string;
+  emoji: CustomEmoji[];
   created_at: number;
 }
 
@@ -141,6 +152,8 @@ export interface Message {
   /** When there is a forwarded message, these are its files. */
   files: Attachment[];
   forwarded: Forwarded | null;
+  /** The emoji of guilds that are used in the text. */
+  emoji: CustomEmoji[];
   /** Who is mentioned by name. */
   mentions: User[];
   /** The groups that are mentioned. */
@@ -375,6 +388,10 @@ export const api = {
     call<void>('DELETE', `/guilds/${guild}/groups/${group}`),
   setInGroup: (guild: string, group: string, member: string, on: boolean) =>
     call<void>(on ? 'PUT' : 'DELETE', `/guilds/${guild}/groups/${group}/members/${member}`),
+  addEmoji: (guild: string, name: string, picture: Blob) =>
+    call<CustomEmoji>('POST', `/guilds/${guild}/emoji?${new URLSearchParams({ name })}`, picture),
+  removeEmoji: (guild: string, emoji: string) =>
+    call<void>('DELETE', `/guilds/${guild}/emoji/${emoji}`),
   leaveGuild: (guild: string) => call<void>('DELETE', `/guilds/${guild}/members/me`),
   guildMembers: (guild: string) => call<User[]>('GET', `/guilds/${guild}/members`),
   /** Everyone who can see a channel. */

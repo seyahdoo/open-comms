@@ -1507,7 +1507,7 @@ test('files can be sent, seen by who can see the message, and are deleted with i
     .getByRole('button', { name: 'More', exact: true })
     .click();
   await ada.page.locator('.menu-list').getByRole('button', { name: 'Delete' }).click();
-  await expect(link).toHaveCount(0);
+  await expect(bob.page.getByRole('link', { name: `Ölçü ${id}.csv` })).toHaveCount(0);
   expect((await bob.context.request.get(path)).status()).toBe(404);
   expect([...ada.errors, ...bob.errors, ...eve.errors]).toEqual([]);
 });
@@ -1634,6 +1634,83 @@ test('people see pictures, who is there and who is writing', async ({ browser })
   await ada.page.goto('/');
   await expect(chat.getByRole('img', { name: 'Online' })).toBeVisible();
   expect([...ada.errors, ...bob.errors]).toEqual([]);
+});
+
+test('guilds have emoji of their own', async ({ browser }) => {
+  const { people, guild, name } = await newCrew(browser, 'ada', 'bob');
+  const [ada, bob] = people as [Person, Person];
+  const id = unique();
+  const window = ada.page.getByRole('dialog', { name: 'Guild' });
+  await ada.page.getByRole('button', { name: `Guild: ${name}` }).click();
+  await window.getByLabel('Picture for a new emoji').setInputFiles(await picture(ada.page, 'Teal Flag.png', 600, 300));
+  await expect(window.getByLabel('Name of the new emoji')).toHaveValue('teal_flag');
+  await window.getByRole('button', { name: 'Add emoji' }).click();
+  const added = window.getByRole('img', { name: ':teal_flag:' });
+  await expect.poll(() => added.evaluate((i: HTMLImageElement) => i.naturalWidth)).toBe(128);
+  if (process.env.SHOTS) await ada.page.screenshot({ path: `${process.env.SHOTS}/emoji-guild.png` });
+  await window.getByRole('button', { name: 'Close' }).click();
+
+  // In a message, with a suggestion while writing. Not in code, and not with another name.
+  const box = ada.page.getByRole('textbox', { name: /^Message #/ });
+  await box.pressSequentially('go :te');
+  await expect(ada.page.getByRole('listbox', { name: 'Emoji' }).getByRole('option')).toHaveText([':teal_flag:']);
+  await box.press('Enter');
+  await expect(box).toHaveValue('go :teal_flag: ');
+  await box.pressSequentially(`**:teal_flag::Teal_Flag:** \`:teal_flag:\` :nope: at 10:30:45 ${id}`);
+  await box.press('Enter');
+  const row = (who: Person) => who.page.locator('article').filter({ hasText: id }).last();
+  await expect(row(bob).locator('.body img')).toHaveCount(3);
+  await expect(row(bob).locator('.body')).toHaveText(`go  :teal_flag: :nope: at 10:30:45 ${id}`);
+
+  // As a reaction.
+  await row(bob).hover();
+  await row(bob).getByRole('button', { name: 'Add reaction' }).click();
+  if (process.env.SHOTS) await bob.page.screenshot({ path: `${process.env.SHOTS}/emoji.png` });
+  await row(bob).getByRole('group', { name: 'Reactions' }).getByRole('button', { name: ':teal_flag:' }).click();
+  await row(ada).getByRole('button', { name: ':teal_flag: 1' }).click();
+  await expect(row(bob).getByRole('button', { name: ':teal_flag: 2' }).getByRole('img')).toBeVisible();
+
+  // Someone from outside sees them in a direct message, and can join a reaction.
+  const eve = await newUser(browser, 'eve');
+  await openChat(ada.page, eve.name);
+  await expect(ada.page.getByRole('heading', { name: eve.name })).toBeVisible();
+  await say(ada.page, `hi :teal_flag: ${id}`);
+  await eve.page.getByRole('button', { name: 'Direct messages' }).click();
+  await expect(row(eve).locator('.body img')).toHaveCount(1);
+  await ada.page.getByRole('button', { name, exact: true }).click();
+  const guilds = await (await ada.context.request.get('/api/guilds')).json();
+  const [flag] = guilds.find((g: any) => g.id === guild).emoji;
+  const reaction = encodeURIComponent(`teal_flag:${flag.id}`);
+  const chat = (await (await eve.context.request.get('/api/channels')).json()).find((c: any) => c.kind === 'direct');
+  const { messages: [direct] } = await (await eve.context.request.get(`/api/channels/${chat.id}/messages`)).json();
+  const react = (who: Person) => who.context.request.put(`/api/messages/${direct.id}/reactions/${reaction}`);
+  expect((await react(eve)).status()).toBe(404);
+  expect((await react(ada)).status()).toBe(204);
+  expect((await react(eve)).status()).toBe(204);
+
+  // Only those who may can change them, and only pictures get in.
+  const add = async (who: Person, emoji: string, data: Buffer) =>
+    (await who.context.request.post(`/api/guilds/${guild}/emoji?name=${emoji}`, { data })).status();
+  const png = (await picture(ada.page, 'x.png', 8, 8)).buffer;
+  expect(await add(bob, 'mine', png)).toBe(403);
+  expect(await add(eve, 'mine', png)).toBe(404);
+  expect(await add(ada, 'TEAL_flag', png)).toBe(409);
+  expect(await add(ada, 'a.b', png)).toBe(400);
+  expect(await add(ada, 'svg', Buffer.from('<svg/>'))).toBe(400);
+  expect(await add(ada, 'big', Buffer.concat([png, Buffer.alloc(300_000)]))).toBe(413);
+  await ada.context.request.patch(`/api/guilds/${guild}`, { data: { everyone: ['write', 'manage_emoji'] } });
+  expect(await add(bob, 'mine', png)).toBe(201);
+
+  // Deleted, the names stay, and the reaction can be taken back.
+  await bob.page.getByRole('button', { name: `Guild: ${name}` }).click();
+  await bob.page.getByRole('button', { name: 'Delete :teal_flag:' }).click();
+  await expect(bob.page.getByRole('dialog', { name: 'Guild' }).locator('.emoji-list li')).toHaveText([':mine:']);
+  expect((await ada.context.request.get(`/api/emoji/${flag.id}`)).status()).toBe(404);
+  await bob.page.getByRole('dialog', { name: 'Guild' }).getByRole('button', { name: 'Close' }).click();
+  await row(bob).getByRole('button', { name: ':teal_flag: 2' }).click();
+  await expect(row(ada).getByRole('button', { name: ':teal_flag: 1' })).toBeVisible();
+  expect((await react(ada)).status()).toBe(204);
+  expect([...ada.errors, ...bob.errors, ...eve.errors].filter((e) => !e.includes('/api/emoji/'))).toEqual([]);
 });
 
 test('people can set a status, and times when they do not want to be disturbed', async ({ browser }) => {

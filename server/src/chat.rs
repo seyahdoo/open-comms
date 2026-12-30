@@ -27,6 +27,7 @@ use crate::{
     App,
     auth::User,
     direct,
+    emoji::{self, Emoji, EmojiJson},
     error::{Error, Result, is_duplicate},
     events::{ServerMsg, To},
     files::{self, Attachment},
@@ -184,6 +185,9 @@ pub struct MessageDoc {
     /// The message that this one passes on. Its files are copied to `files`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     forwarded: Option<Forwarded>,
+    /// The emoji of guilds that are used in it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    emoji: Vec<Emoji>,
     /// Who is mentioned by name.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     mentions: Vec<Mention>,
@@ -209,8 +213,33 @@ pub struct Forwarded {
     channel_id: String,
     author_name: String,
     body: String,
+    #[serde(default)]
+    emoji: Vec<Emoji>,
     /// In milliseconds.
     created_at: i64,
+}
+
+#[derive(Clone, Serialize)]
+pub struct ForwardedJson {
+    message_id: String,
+    channel_id: String,
+    author_name: String,
+    body: String,
+    emoji: Vec<EmojiJson>,
+    created_at: i64,
+}
+
+impl From<Forwarded> for ForwardedJson {
+    fn from(f: Forwarded) -> Self {
+        Self {
+            message_id: f.message_id,
+            channel_id: f.channel_id,
+            author_name: f.author_name,
+            body: f.body,
+            emoji: f.emoji.iter().map(EmojiJson::from).collect(),
+            created_at: f.created_at,
+        }
+    }
 }
 
 #[derive(Clone, Serialize)]
@@ -273,7 +302,8 @@ pub struct Message {
     pinned: bool,
     previews: Vec<Preview>,
     files: Vec<Attachment>,
-    forwarded: Option<Forwarded>,
+    forwarded: Option<ForwardedJson>,
+    emoji: Vec<EmojiJson>,
     mentions: Vec<Member>,
     groups: Vec<Member>,
     in_groups: Vec<String>,
@@ -341,7 +371,8 @@ impl From<MessageDoc> for Message {
             pinned: m.pinned_at.is_some(),
             previews: m.previews,
             files: m.files,
-            forwarded: m.forwarded,
+            forwarded: m.forwarded.map(ForwardedJson::from),
+            emoji: m.emoji.iter().map(EmojiJson::from).collect(),
             mentions: m.mentions.into_iter().map(Member::from).collect(),
             groups: m.groups.into_iter().map(Member::from).collect(),
             in_groups: m.in_groups.iter().map(|id| id.to_hex()).collect(),
@@ -1490,6 +1521,7 @@ pub async fn create(
         previews: Vec::new(),
         files: Vec::new(),
         forwarded: None,
+        emoji: emoji_in(app, &channel, user.id, body).await?,
         mentions: mentioned.people,
         groups: mentioned.groups,
         in_groups: mentioned.in_groups,
@@ -1522,6 +1554,7 @@ pub async fn create(
             channel_id: original.channel_id.to_hex(),
             author_name: original.author_name,
             body: original.body,
+            emoji: original.emoji,
             created_at: original.created_at.timestamp_millis(),
         }));
     } else {
@@ -1564,6 +1597,27 @@ pub async fn create(
     };
     app.bus.send(to, &event);
     Ok(message)
+}
+
+/// The guild emoji that someone can use in a channel. In conversations, that is what all of
+/// their guilds have.
+async fn emoji_for(app: &App, channel: &ChannelDoc, person: ObjectId) -> Result<Vec<Emoji>> {
+    match channel.guild_id {
+        Some(guild) => guild::emoji(&app.db, &[guild]).await,
+        None => guild::emoji(&app.db, &guild::of_user(&app.db, person).await?).await,
+    }
+}
+
+async fn emoji_in(
+    app: &App,
+    channel: &ChannelDoc,
+    author: ObjectId,
+    body: &str,
+) -> Result<Vec<Emoji>> {
+    if !body.contains(':') {
+        return Ok(Vec::new());
+    }
+    Ok(emoji::find(body, &emoji_for(app, channel, author).await?))
 }
 
 /// Who a message is for in particular.
@@ -1785,6 +1839,7 @@ pub async fn edit_message(
     let mut change = doc! { "$set": {
         "body": body,
         "edited": true,
+        "emoji": to_bson(&emoji_in(&app, &channel, user.id, body).await?)?,
         "mentions": to_bson(&mentioned.people)?,
         "groups": to_bson(&mentioned.groups)?,
         "in_groups": mentioned.in_groups,
@@ -1812,7 +1867,7 @@ pub async fn delete_message(
         "$set": { "body": "", "reactions": {}, "deleted": true },
         "$unset": {
             "pinned_at": "", "previews": "", "files": "", "mentions": "", "everyone": "",
-            "forwarded": "", "groups": "", "in_groups": "",
+            "forwarded": "", "emoji": "", "groups": "", "in_groups": "",
         },
     };
     let id = parse_id(&id)?;
@@ -1893,11 +1948,24 @@ async fn change_reaction(
     Path((id, emoji)): Path<(String, String)>,
     operator: &str,
 ) -> Result<StatusCode> {
-    if !is_emoji(&emoji) {
+    let custom = emoji::is_reaction(&emoji);
+    if !custom && !is_emoji(&emoji) {
         return Err(Error::Invalid("That is not an emoji"));
     }
     let id = parse_id(&id)?;
     let channel = channel_of(&app, &user, id).await?;
+    // Reactions that are there can be joined and taken back in any case, also when the emoji is
+    // from a guild that this person is not in, or gone.
+    if custom {
+        let mut same = doc! { "_id": id };
+        same.insert(format!("reactions.{emoji}"), doc! { "$exists": true });
+        let known = emoji_for(&app, &channel, user.id).await?;
+        if !known.iter().any(|e| emoji::reaction(e) == emoji)
+            && messages(&app.db).find_one(same).await?.is_none()
+        {
+            return Err(Error::NotFound("That emoji does not exist"));
+        }
+    }
     let mut change = Document::new();
     change.insert(format!("reactions.{emoji}"), user.id);
     let mut update = Document::new();

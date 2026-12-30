@@ -2,6 +2,7 @@ import { useSignal } from '@preact/signals';
 import type { ComponentChildren } from 'preact';
 import { useEffect, useLayoutEffect, useMemo, useRef } from 'preact/hooks';
 import type { Channel, Message } from './api';
+import { ReactionPicker, reactionName, ReactionSign } from './emoji';
 import { AttachButton, DropArea, Files, useUploads } from './files';
 import { copyLink, forward, ForwardedMessage } from './forward';
 import { FormatBar, Formatted, formatKey } from './format';
@@ -14,7 +15,6 @@ import { Avatar, Typing } from './profile';
 import { StatusSigns } from './status';
 import * as store from './store';
 
-const EMOJI = [...'👍👎😂😍😮😢😡🎉🔥👀🙏👏💯✅❌🚀🤔😎🥳💡☕🐛💜🤝'];
 /** Deeper replies stay at this indentation, so they remain readable on phones. */
 const MAX_INDENT = 5;
 
@@ -344,25 +344,17 @@ function MessageRow({ message, children }: { message: Message; children?: Compon
             </Menu>
           </div>
         </div>
-        {picking.value && (
-          <div class="picker" role="group" aria-label="Reactions">
-            {EMOJI.map((emoji) => (
-              <button key={emoji} onClick={() => react(emoji)}>
-                {emoji}
-              </button>
-            ))}
-          </div>
-        )}
+        {picking.value && <ReactionPicker channel={channel} onPick={react} />}
         {message.reactions.length > 0 && (
           <div class="reactions">
             {message.reactions.map((r) => (
               <button
                 key={r.emoji}
-                aria-label={`${r.emoji} ${r.user_ids.length}`}
+                aria-label={`${reactionName(r.emoji)} ${r.user_ids.length}`}
                 aria-pressed={r.user_ids.includes(mine)}
                 onClick={() => react(r.emoji)}
               >
-                {r.emoji} <span>{r.user_ids.length}</span>
+                <ReactionSign reaction={r.emoji} /> <span>{r.user_ids.length}</span>
               </button>
             ))}
           </div>

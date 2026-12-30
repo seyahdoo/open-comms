@@ -45,6 +45,14 @@ The first three links in a message get a preview. The server loads the pages for
 reveal themselves to other sites, but those sites do see a request from the server. It only asks public
 IPv4 addresses, never machines in its own network. The author can remove the previews of a message.
 
+### Emoji
+
+The owner and admins of a guild, and those they allow to, can add up to 100 emoji to it, in the guild's window.
+Pictures become small; GIFs stay as they are and can have up to 256 KB. Write `:name:` to use one, with
+suggestions after two letters, or choose it as a reaction. They work in the channels of their guild. In direct
+messages, you can use those of all your guilds, and everyone there sees them. When an emoji is deleted, its name
+is left where it was used.
+
 ### Mentions and notifications
 
 Write `@` and choose a name to mention someone, or `@everyone` for all who can see the channel. In a guild, the
@@ -116,6 +124,7 @@ the guild above the channels to see its members or leave it, and to manage it.
 | Delete other people's messages | if allowed | yes | yes |
 | Add, change and delete channels | if allowed | yes | yes |
 | Remove people | if allowed, but nobody who may do so too | only members | yes |
+| Add and delete emoji | if allowed | yes | yes |
 | Rename the guild, cancel open invites | if allowed | yes | yes |
 | Choose permissions and groups | | yes | yes |
 | Appoint admins, hand the guild over | | | yes |
@@ -267,6 +276,7 @@ docker compose -p open-comms-test down -v
 | `server/src/chat.rs` | Channels, messages, replies, reactions |
 | `server/src/direct.rs` | Direct messages and group chats, which are channels without a guild |
 | `server/src/mention.rs` | Finds who a message mentions |
+| `server/src/emoji.rs` | The emoji that guilds have added |
 | `server/src/preview.rs` | Previews of the pages that messages link to |
 | `server/src/files.rs` | Files in messages |
 | `server/src/search.rs` | Finds messages |

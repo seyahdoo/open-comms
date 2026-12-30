@@ -4,6 +4,7 @@ import { signal, useSignal } from '@preact/signals';
 import { useEffect, useRef } from 'preact/hooks';
 import { api, type Guild, type Role, type User } from './api';
 import { DirectButton } from './direct';
+import { GuildEmoji } from './emoji';
 import { canRemove, GroupNames, Groups } from './groups';
 import { Icon } from './icons';
 import { LaterButton } from './later';
@@ -333,6 +334,7 @@ export function GuildHeader({ guild }: { guild: Guild }) {
               })}
             </ul>
           </section>
+          <GuildEmoji guild={guild} run={run} />
           {managing && <Groups guild={guild} members={members.value} run={run} />}
           {error.value && (
             <p class="error" role="alert">

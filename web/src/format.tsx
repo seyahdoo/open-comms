@@ -1,7 +1,8 @@
 // The formatting of messages: a small part of Markdown, and links.
 
 import type { ComponentChildren } from 'preact';
-import type { Message } from './api';
+import type { CustomEmoji, Message } from './api';
+import { EmojiPicture } from './emoji';
 import * as store from './store';
 
 type Style = 'strong' | 'em' | 's';
@@ -9,6 +10,7 @@ type Style = 'strong' | 'em' | 's';
 export type Inline =
   | string
   | { kind: 'code' | 'link' | 'mention'; text: string }
+  | { kind: 'emoji'; text: string; id: string }
   | { kind: Style; children: Inline[] };
 
 type Block =
@@ -21,6 +23,8 @@ type Block =
 const INLINE = new RegExp(
   [
     /(?<![\p{Alphabetic}\p{N}])(?<at>@)(?=\S)/u,
+    // Only the first colon, because the second one may belong to the next emoji.
+    /:(?=(?<emoji>[A-Za-z0-9_-]{2,32}):)/,
     /(?<!`)(?<ticks>`{1,3})(?!`)(?<code>.+?)(?<!`)\k<ticks>(?!`)/,
     /(?<link>https?:\/\/[^\s<>"]*[^\s<>".,:;!?)\]}'*~])/,
     /\*\*(?=\S)(?<strong>.+?)(?<=\S)\*\*(?!\*)/,
@@ -46,31 +50,48 @@ function nameAt(text: string, names: Names): string | undefined {
   return longest && text.slice(0, longest.length);
 }
 
-/** Who is mentioned in a message, in lowercase, and whether that includes us. */
-export type Names = ReadonlyMap<string, boolean>;
-const NOBODY: Names = new Map();
+type Names = ReadonlyMap<string, boolean>;
 
-/** Only `names` count as mentions. Others stay plain text. */
-export function parseInline(text: string, names: Names = NOBODY, depth = 0): Inline[] {
+/** What stands for something else in a message. All other names stay plain text. */
+interface Known {
+  /** Who is mentioned, in lowercase, and whether that includes us. */
+  names: Names;
+  /** The ids of guild emoji by their names. */
+  emoji: ReadonlyMap<string, string>;
+}
+const NOTHING: Known = { names: new Map(), emoji: new Map() };
+
+export const emojiByName = (list: CustomEmoji[]) => new Map(list.map((e) => [e.name, e.id]));
+
+export function parseInline(text: string, known: Known = NOTHING, depth = 0): Inline[] {
   if (depth === MAX_DEPTH) return [text];
   const parts: Inline[] = [];
   let end = 0;
   for (const match of text.matchAll(INLINE)) {
     // Names of groups can have signs in them that mean something elsewhere.
     if (match.index < end) continue;
-    const { at, code, link, strong, s, star, low } = match.groups!;
+    const { at, emoji, code, link, strong, s, star, low } = match.groups!;
     if (at !== undefined) {
-      const known = nameAt(text.slice(match.index + 1), names);
-      if (!known) continue;
+      const name = nameAt(text.slice(match.index + 1), known.names);
+      if (!name) continue;
       if (match.index > end) parts.push(text.slice(end, match.index));
-      end = match.index + 1 + known.length;
-      parts.push({ kind: 'mention', text: known });
+      end = match.index + 1 + name.length;
+      parts.push({ kind: 'mention', text: name });
+      continue;
+    }
+    if (emoji !== undefined) {
+      const name = emoji.toLowerCase();
+      const id = known.emoji.get(name);
+      if (!id) continue;
+      if (match.index > end) parts.push(text.slice(end, match.index));
+      end = match.index + name.length + 2;
+      parts.push({ kind: 'emoji', text: name, id });
       continue;
     }
     if (match.index > end) parts.push(text.slice(end, match.index));
     end = match.index + match[0].length;
     const styled = (kind: Style, inner: string) =>
-      parts.push({ kind, children: parseInline(inner, names, depth + 1) });
+      parts.push({ kind, children: parseInline(inner, known, depth + 1) });
     if (code !== undefined) parts.push({ kind: 'code', text: code });
     else if (link !== undefined) parts.push({ kind: 'link', text: link });
     else if (strong !== undefined) styled('strong', strong);
@@ -133,15 +154,15 @@ export function Formatted({ message }: { message: Message }) {
     ...message.mentions.map((m) => [m.name.toLowerCase(), m.id === own] as const),
   ]);
   if (message.everyone) names.set('everyone', true);
-  return <FormattedText body={message.body} names={names} />;
+  return <FormattedText body={message.body} known={{ names, emoji: emojiByName(message.emoji) }} />;
 }
 
-export function FormattedText({ body, names = NOBODY }: { body: string; names?: Names }) {
-  return <div class="body">{showBlocks(parse(body), names)}</div>;
+export function FormattedText({ body, known }: { body: string; known: Known }) {
+  return <div class="body">{showBlocks(parse(body), known)}</div>;
 }
 
-function showBlocks(blocks: Block[], names: Names): ComponentChildren {
-  const inline = (text: string) => showInline(parseInline(text, names), names);
+function showBlocks(blocks: Block[], known: Known): ComponentChildren {
+  const inline = (text: string) => showInline(parseInline(text, known), known.names);
   return blocks.map((block, i) => {
     switch (block.kind) {
       case 'text':
@@ -149,7 +170,7 @@ function showBlocks(blocks: Block[], names: Names): ComponentChildren {
       case 'code':
         return <pre key={i}>{block.text}</pre>;
       case 'quote':
-        return <blockquote key={i}>{showBlocks(block.blocks, names)}</blockquote>;
+        return <blockquote key={i}>{showBlocks(block.blocks, known)}</blockquote>;
       case 'list': {
         const items = block.items.map((item, n) => <li key={n}>{inline(item)}</li>);
         return block.start === null ? (
@@ -170,6 +191,8 @@ function showInline(parts: Inline[], names: Names): ComponentChildren {
     switch (part.kind) {
       case 'code':
         return <code key={i}>{part.text}</code>;
+      case 'emoji':
+        return <EmojiPicture key={i} emoji={{ id: part.id, name: part.text }} />;
       case 'mention': {
         const own = names.get(part.text.toLowerCase());
         return (
@@ -237,6 +260,7 @@ function plainInline(parts: Inline[]): string {
   return parts
     .map((part) => {
       if (typeof part === 'string') return part;
+      if (part.kind === 'emoji') return `:${part.text}:`;
       return 'text' in part ? part.text : plainInline(part.children);
     })
     .join('');
