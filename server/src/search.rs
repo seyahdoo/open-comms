@@ -86,7 +86,11 @@ pub async fn search(
 
 fn has_word(pattern: &str) -> Document {
     let find = doc! { "$regex": pattern, "$options": "i" };
-    doc! { "$or": [{ "body": find.clone() }, { "files.name": find }] }
+    doc! { "$or": [
+        { "body": find.clone() },
+        { "forwarded.body": find.clone() },
+        { "files.name": find },
+    ] }
 }
 
 /// Letters that count as the same, so that people find what they or others wrote in a hurry.

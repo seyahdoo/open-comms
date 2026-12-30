@@ -45,13 +45,31 @@ The first three links in a message get a preview. The server loads the pages for
 reveal themselves to other sites, but those sites do see a request from the server. It only asks public
 IPv4 addresses, never machines in its own network. The author can remove the previews of a message.
 
+### Emoji
+
+The owner and admins of a guild, and those they allow to, can add up to 100 emoji to it, in the guild's window.
+Pictures become small; GIFs stay as they are and can have up to 256 KB. Write `:name:` to use one, with
+suggestions after two letters, or choose it as a reaction. They work in the channels of their guild. In direct
+messages, you can use those of all your guilds, and everyone there sees them. When an emoji is deleted, its name
+is left where it was used.
+
 ### Mentions and notifications
 
-Write `@` and choose a name to mention someone, or `@everyone` for all who can see the channel. Mentions and
+Write `@` and choose a name to mention someone, or `@everyone` for all who can see the channel. In a guild, the
+name of a group, such as `@Moderators`, mentions everyone in it who can see the channel. Mentions and
 replies to you are counted on the channel and its guild. Editing a message notifies nobody.
 
 The bell on top of a channel or conversation chooses what you are notified of there: every message, only
 mentions and replies to you, or nothing. With "Nothing" it does not show up as unread either.
+
+### Reading, linking and forwarding
+
+The menu of a message can mark it as unread, together with everything after it. The channel then stays unread
+until you open it again, and a line shows where the new messages start.
+
+"Copy link" gives an address that leads to the message, for those who can see it. "Forward" puts a copy of the
+message, with its files, in another channel or conversation. The copy stays when the original is changed or
+deleted. It says who wrote the message, and where only to people who can see that channel.
 
 ### Files
 
@@ -62,6 +80,11 @@ can see the message can get its files, and they are deleted with it.
 Files are stored in the database, so whatever backs up the `mongo` volume covers them too. It grows by their
 size, so keep an eye on the free space. One file can have 50 MB, which `MAX_UPLOAD_MB` in `.env` changes. A
 proxy in front of the app may have a limit of its own.
+
+### Voice and video clips
+
+The microphone next to the input records a voice or video clip of up to 5 minutes, to listen to before it is
+sent. A clip is a file like any other: a minute of voice takes about 0.5 MB, a minute of video about 8 MB.
 
 ### Later
 
@@ -76,6 +99,13 @@ Scheduled messages can only have text, no files.
 A click on your name lets you choose a picture. The dot next to people shows whether they are there: green
 means online, half yellow means that they have not had the app on screen for 5 minutes, and an empty one means
 that they do not have it open. While someone writes, the others in the channel see it below the input.
+
+The same window sets a status, such as "In a meeting", which can go away by itself.
+
+"Do not disturb" there stops the notifications on all your devices, once until a time you choose, or every day
+between two times. The hours follow the time zone of the device you set them on. Others see a moon next to your
+name. What you missed is marked as unread, but not sent later. Reminders and problems with your scheduled
+messages still arrive.
 
 ### Signed-in devices
 
@@ -100,11 +130,12 @@ the guild above the channels to see its members or leave it, and to manage it.
 | Write messages | unless turned off | yes | yes |
 | Join calls | unless turned off | yes | yes |
 | Pin messages | unless turned off | yes | yes |
-| Mention everyone | unless turned off | yes | yes |
+| Mention everyone or a group | unless turned off | yes | yes |
 | Invite people | if allowed | yes | yes |
 | Delete other people's messages | if allowed | yes | yes |
-| Add, change and delete channels | if allowed | yes | yes |
+| Add, change, archive and delete channels, and sort them into sections | if allowed | yes | yes |
 | Remove people | if allowed, but nobody who may do so too | only members | yes |
+| Add and delete emoji | if allowed | yes | yes |
 | Rename the guild, cancel open invites | if allowed | yes | yes |
 | Choose permissions and groups | | yes | yes |
 | Appoint admins, hand the guild over | | | yes |
@@ -114,10 +145,19 @@ do. Groups, such as "Moderators", allow the people in them more. Someone in seve
 of them allows; a group cannot take away what everyone may do. Changes count at once, also for a call that
 someone is in.
 
-The settings of a channel can choose who may write, pin, mention everyone or delete messages there, or join
+The settings of a channel can choose who may write, pin, mention everyone and groups or delete messages there, or join
 its calls: the same people as in the rest of the guild, everyone, or only some groups. For an announcements
 channel, let only some groups write, or nobody but the owner and admins by choosing no group. Only the
 owner and admins choose this.
+
+Channels can be sorted under sections, such as "Projects". Those who manage channels add, rename and move
+sections in the guild's window, and choose the section of a channel in its settings. Sections are the same for everyone;
+which ones are folded is up to each device. A folded one still shows channels with something new. Everyone in the guild
+can find out the names of sections, also of those where they see no channel.
+
+Archiving puts a channel away without deleting anything, in its settings. It moves to "Archived" at the
+bottom, where everyone who saw it can still read and search it, but not write, react, pin or join calls. Whoever
+manages channels can bring it back. Its name is free for a new channel in the meantime.
 
 Whoever creates a guild owns it. Removing someone also cancels the invites they made. Deleting a channel
 deletes its messages for good.
@@ -272,10 +312,13 @@ docker compose -p open-comms-test down -v
 | `server/src/chat.rs` | Channels, messages, replies, reactions |
 | `server/src/direct.rs` | Direct messages and group chats, which are channels without a guild |
 | `server/src/mention.rs` | Finds who a message mentions |
+| `server/src/emoji.rs` | The emoji that guilds have added |
 | `server/src/preview.rs` | Previews of the pages that messages link to |
+| `server/src/section.rs` | Sections that channels are sorted under |
 | `server/src/files.rs` | Files in messages |
 | `server/src/search.rs` | Finds messages |
 | `server/src/profile.rs` | Profile pictures, and who is online |
+| `server/src/status.rs` | Statuses, and times without notifications |
 | `server/src/later.rs` | Saved messages, reminders and scheduled messages |
 | `server/src/push.rs` | Notifications for devices that do not have the app on screen |
 | `server/src/ws.rs` | The WebSocket that carries live updates and voice signalling |
@@ -286,6 +329,7 @@ docker compose -p open-comms-test down -v
 | `web/src/guilds.tsx` | The list of guilds, their settings and invites |
 | `web/src/groups.tsx` | What everyone and the groups in a guild may do |
 | `web/src/channel.tsx` | The settings, members and pinned messages of a channel |
+| `web/src/forward.tsx` | Links to messages, and forwarding them |
 | `web/src/direct.tsx` | Direct messages and group chats |
 | `web/src/device.ts` | Installing the app, and turning on notifications |
 | `web/public/sw.js` | Shows the notifications, also while the app is closed |
@@ -309,6 +353,8 @@ conflicting offers to untangle. All media uses a single UDP port.
 - Searching goes through the messages one by one. Among 300,000 of them, common words were found at once and
   rare ones took 2 seconds. Millions would need a search index.
 - Files are passed on as they are. Photos can contain the place where they were taken.
+- Clips are sent the way the browser recorded them. Most record MP4, which plays everywhere. Firefox records
+  WebM, which old iPhones cannot play.
 - Voice can still cut out on phones while the app is in the background.
 - There is no TURN server, so voice fails on networks that block UDP.
 - After 10 wrong passwords a name is locked for 15 minutes. Someone could use that to keep another

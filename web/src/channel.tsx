@@ -8,6 +8,7 @@ import { FoundMessages } from './found';
 import { ChannelRules } from './groups';
 import { Icon } from './icons';
 import { Avatar } from './profile';
+import { StatusSigns } from './status';
 import * as store from './store';
 
 export function ChannelIcon({ channel }: { channel: Channel }) {
@@ -71,6 +72,7 @@ export function ChannelSettings({ channel }: { channel: Channel }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const error = useSignal('');
   const group = channel.kind === 'group';
+  const sections = store.guilds.value.find((g) => g.id === channel.guild_id)?.sections ?? [];
   const closed = group || channel.private;
   const manages = store.manages(channel);
   if (channel.kind === 'direct' || !(manages || closed)) return null;
@@ -90,7 +92,12 @@ export function ChannelSettings({ channel }: { channel: Channel }) {
     e.preventDefault();
     const data = new FormData(e.currentTarget as HTMLFormElement);
     // Voice channels have no topic.
-    const change = { name: String(data.get('name')), topic: String(data.get('topic') ?? '') };
+    const section = data.get('section');
+    const change = {
+      name: String(data.get('name')),
+      topic: String(data.get('topic') ?? ''),
+      ...(section !== null && { section_id: String(section) }),
+    };
     void run(() => api.updateChannel(channel.id, change), true);
   }
 
@@ -99,6 +106,12 @@ export function ChannelSettings({ channel }: { channel: Channel }) {
     if (confirm(`Delete ${channel.name}${what}? This cannot be undone.`)) {
       void run(() => api.deleteChannel(channel.id), true);
     }
+  }
+
+  function setArchived(on: boolean) {
+    const question = `Archive ${channel.name}? It can still be read, but nobody can write in it or join calls.`;
+    if (on && !confirm(question)) return;
+    void run(() => api.setArchived(channel.id, on), true);
   }
 
   function leave() {
@@ -128,7 +141,7 @@ export function ChannelSettings({ channel }: { channel: Channel }) {
         <div class="forms guild-settings">
           <h1>{group ? 'Group chat' : label}</h1>
           {manages && (
-            <form onSubmit={save} key={`${channel.name}/${channel.topic}`}>
+            <form onSubmit={save} key={`${channel.name}/${channel.topic}/${channel.section_id}`}>
               <label>
                 Name
                 <input name="name" autocomplete="off" maxLength={40} defaultValue={channel.name} required />
@@ -137,6 +150,19 @@ export function ChannelSettings({ channel }: { channel: Channel }) {
                 <label>
                   Topic
                   <input name="topic" autocomplete="off" maxLength={250} defaultValue={channel.topic} />
+                </label>
+              )}
+              {sections.length > 0 && (
+                <label>
+                  Section
+                  <select name="section" defaultValue={channel.section_id ?? ''}>
+                    <option value="">None</option>
+                    {sections.map((s) => (
+                      <option key={s.id} value={s.id} selected={s.id === channel.section_id}>
+                        {s.name}
+                      </option>
+                    ))}
+                  </select>
                 </label>
               )}
               <button class="primary">Save</button>
@@ -151,6 +177,7 @@ export function ChannelSettings({ channel }: { channel: Channel }) {
                   <li key={m.id}>
                     <Avatar name={m.name} presence />
                     <span class="name">{m.name}</span>
+                    <StatusSigns name={m.name} text />
                   </li>
                 ))}
               </ul>
@@ -186,9 +213,14 @@ export function ChannelSettings({ channel }: { channel: Channel }) {
               </button>
             )}
             {manages && !group && (
-              <button class="link error" onClick={remove}>
-                Delete channel
-              </button>
+              <>
+                <button class="link" onClick={() => setArchived(!channel.archived)}>
+                  {channel.archived ? 'Unarchive' : 'Archive'}
+                </button>
+                <button class="link error" onClick={remove}>
+                  Delete channel
+                </button>
+              </>
             )}
             <button class="link" onClick={() => dialog.current?.close()}>
               Close

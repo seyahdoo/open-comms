@@ -30,7 +30,7 @@ use crate::{
     error::{Error, Result},
 };
 
-const MAX_LINKS: usize = 3;
+pub const MAX_LINKS: usize = 3;
 const MAX_REDIRECTS: usize = 5;
 /// Enough for the start of a page, which is where it describes itself.
 const MAX_PAGE: usize = 1024 * 1024;
@@ -338,7 +338,9 @@ pub fn links(body: &str) -> Vec<String> {
             let (link, after) = rest.split_at(end.unwrap_or(rest.len()));
             rest = after;
             let link = link.trim_end_matches(|c| ".,:;!?)]}'*~".contains(c));
-            if link.parse::<Url>().is_ok_and(|url| is_public(&url)) {
+            // Links to messages lead back into this app, where only people can follow them.
+            let to_message = |url: &Url| url.fragment().is_some_and(|f| f.starts_with("message="));
+            if (link.parse::<Url>()).is_ok_and(|url| is_public(&url) && !to_message(&url)) {
                 let link = link.to_owned();
                 if !found.contains(&link) {
                     found.push(link);
