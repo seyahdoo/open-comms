@@ -1,6 +1,6 @@
 // The channels of a guild in the sidebar, under the sections that the guild sorts them into.
 
-import { signal, useSignal } from '@preact/signals';
+import { signal } from '@preact/signals';
 import type { ComponentChildren } from 'preact';
 import { api, type Channel, type Guild, type Participant } from './api';
 import { ChannelIcon } from './channel';
@@ -21,8 +21,6 @@ function setFolded(id: string, on: boolean) {
   localStorage.setItem(FOLDED, JSON.stringify([...next]));
 }
 
-const managesChannels = (guild: Guild) => store.allows(guild, store.me.value?.id, 'manage_channels');
-
 /** The section of a channel. Null also when it has just been deleted. */
 export const sectionOf = (guild: Guild, channel: Channel) =>
   guild.sections.find((s) => s.id === channel.section_id) ?? null;
@@ -32,76 +30,24 @@ export function GuildChannels({ guild }: { guild: Guild }) {
   const open = all.filter((c) => !c.archived);
   const loose = open.filter((c) => !sectionOf(guild, c));
   const archived = all.filter((c) => c.archived);
-  const manages = managesChannels(guild);
-  // An empty heading is only of use to those who can add something to it.
-  const has = (kind: string) => manages || loose.some((c) => c.kind === kind);
   return (
     <>
-      {has('text') && <Kind guild={guild.id} kind="text" title="Text" channels={loose} manages={manages} />}
-      {has('voice') && <Kind guild={guild.id} kind="voice" title="Voice" channels={loose} manages={manages} />}
+      {loose.length > 0 && <Entries channels={sorted(loose)} />}
       {guild.sections.map((section) => {
         const own = open.filter((c) => sectionOf(guild, c) === section);
-        // Text first, like outside of sections.
-        const sorted = [...own.filter((c) => c.kind === 'text'), ...own.filter((c) => c.kind === 'voice')];
         if (!own.length) return null;
-        return <Foldable key={section.id} id={section.id} title={section.name} channels={sorted} />;
+        return <Foldable key={section.id} id={section.id} title={section.name} channels={sorted(own)} />;
       })}
       {archived.length > 0 && <Archive guild={guild.id} channels={archived} />}
     </>
   );
 }
 
-function Kind(props: {
-  guild: string;
-  kind: 'text' | 'voice';
-  title: string;
-  channels: Channel[];
-  manages: boolean;
-}) {
-  const { guild, kind, title, channels, manages } = props;
-  const adding = useSignal(false);
-
-  async function add(e: SubmitEvent) {
-    e.preventDefault();
-    const data = new FormData(e.currentTarget as HTMLFormElement);
-    if (await store.createChannel(guild, String(data.get('name')), kind)) {
-      adding.value = false;
-    }
-  }
-
-  return (
-    <section>
-      <h2>
-        {title}
-        {manages && (
-          <button
-            class="icon-button"
-            aria-label={`Add ${kind} channel`}
-            aria-expanded={adding.value}
-            onClick={() => (adding.value = !adding.value)}
-          >
-            <Icon name="plus" />
-          </button>
-        )}
-      </h2>
-      {manages && adding.value && (
-        <form class="add-channel" onSubmit={add}>
-          <input
-            name="name"
-            aria-label="Channel name"
-            placeholder="Channel name"
-            maxLength={40}
-            required
-            ref={(el) => el?.focus()}
-            onKeyDown={(e) => e.key === 'Escape' && (adding.value = false)}
-          />
-          <button class="primary">Add</button>
-        </form>
-      )}
-      <Entries channels={channels.filter((c) => c.kind === kind)} />
-    </section>
-  );
-}
+/** Text first, and otherwise in the order they were made. */
+const sorted = (channels: Channel[]) => [
+  ...channels.filter((c) => c.kind === 'text'),
+  ...channels.filter((c) => c.kind === 'voice'),
+];
 
 /** Folded, it still shows the open channel and those with something new. */
 const staysVisible = (channel: Channel) =>
@@ -189,10 +135,26 @@ interface Props {
   run: (action: () => Promise<void>) => Promise<void>;
 }
 
-/** In the window of the guild: adding, renaming, sorting and deleting sections. */
-export function Sections({ guild, run }: Props) {
-  if (!managesChannels(guild)) return null;
+/** In the window of the guild: adding channels, and adding, renaming, sorting and deleting sections. */
+export function ManageChannels({ guild, run, onAdded }: Props & { onAdded: () => void }) {
+  if (!store.allows(guild, store.me.value?.id, 'manage_channels')) return null;
   const { sections } = guild;
+
+  function addChannel(e: SubmitEvent) {
+    e.preventDefault();
+    const form = e.currentTarget as HTMLFormElement;
+    const data = new FormData(form);
+    void run(async () => {
+      await store.createChannel({
+        guild_id: guild.id,
+        name: String(data.get('name')),
+        kind: data.get('kind') as 'text' | 'voice',
+        section_id: String(data.get('section') ?? ''),
+      });
+      form.reset();
+      onAdded();
+    });
+  }
 
   function add(e: SubmitEvent) {
     e.preventDefault();
@@ -222,6 +184,32 @@ export function Sections({ guild, run }: Props) {
 
   return (
     <section class="groups">
+      <h2>New channel</h2>
+      <form class="new-channel" onSubmit={addChannel}>
+        <input
+          name="name"
+          aria-label="Channel name"
+          placeholder="Channel name"
+          autocomplete="off"
+          maxLength={40}
+          required
+        />
+        <select name="kind" aria-label="Kind of channel">
+          <option value="text">Text</option>
+          <option value="voice">Voice</option>
+        </select>
+        {sections.length > 0 && (
+          <select name="section" aria-label="Section of the new channel">
+            <option value="">No section</option>
+            {sections.map((s) => (
+              <option key={s.id} value={s.id}>
+                {s.name}
+              </option>
+            ))}
+          </select>
+        )}
+        <button class="primary">Add channel</button>
+      </form>
       <h2>Channel sections</h2>
       <p>
         <small>Which one a channel is in is chosen in the settings of the channel. Empty ones do not show.</small>

@@ -115,6 +115,14 @@ export interface Channel {
   archived: boolean;
 }
 
+export interface NewChannel {
+  guild_id: string;
+  name: string;
+  kind: 'text' | 'voice';
+  /** Empty for none. */
+  section_id: string;
+}
+
 /**
  * Who may do something in one channel, instead of those who may in the rest of the guild. The
  * owner and admins always may.
@@ -503,8 +511,7 @@ export const api = {
   markUnread: (message: string) => call<void>('PUT', `/messages/${message}/unread`),
   setLevel: (channel: string, level: Level) =>
     call<void>('PUT', `/channels/${channel}/notifications`, { level }),
-  createChannel: (guild: string, name: string, kind: 'text' | 'voice') =>
-    call<Channel>('POST', '/channels', { guild_id: guild, name, kind }),
+  createChannel: (input: NewChannel) => call<Channel>('POST', '/channels', input),
   /** An empty section is none. */
   updateChannel: (channel: string, change: { name?: string; topic?: string; section_id?: string }) =>
     call<void>('PATCH', `/channels/${channel}`, change),

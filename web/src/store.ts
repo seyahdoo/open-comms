@@ -10,6 +10,7 @@ import {
   type Level,
   type Me,
   type Message,
+  type NewChannel,
   type OwnChannel,
   type Participant,
   type Permission,
@@ -605,16 +606,11 @@ export async function toggleReaction(message: Message, emoji: string) {
   await attempt(() => api.react(message.id, emoji, !mine));
 }
 
-export async function createChannel(
-  guild: string,
-  name: string,
-  kind: 'text' | 'voice',
-): Promise<boolean> {
-  return attempt(async () => {
-    const channel = await api.createChannel(guild, name, kind);
-    addChannel(channel);
-    await select(channel.id);
-  });
+/** Adds a channel and opens it. */
+export async function createChannel(input: NewChannel) {
+  const channel = await api.createChannel(input);
+  addChannel(channel);
+  await select(channel.id);
 }
 
 /** Adds a channel, or shows how it has changed. */

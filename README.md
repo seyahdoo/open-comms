@@ -159,8 +159,9 @@ its calls: the same people as in the rest of the guild, everyone, or only some g
 channel, let only some groups write, or nobody but the owner and admins by choosing no group. Only the
 owner and admins choose this.
 
-Channels can be sorted under sections, such as "Projects". Those who manage channels add, rename and move
-sections in the guild's window, and choose the section of a channel in its settings. Sections are the same for everyone;
+Those who manage channels add new ones in the guild's window. Channels can be sorted under sections, such as
+"Projects", which are added, renamed and moved there too. The section of a channel is chosen when adding it, or later in
+its settings. Channels without one are at the top. Sections are the same for everyone;
 which ones are folded is up to each device. A folded one still shows channels with something new. Everyone in the guild
 can find out the names of sections, also of those where they see no channel.
 
