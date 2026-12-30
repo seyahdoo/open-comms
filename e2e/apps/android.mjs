@@ -36,6 +36,8 @@ async function step(name, action) {
 
 const shot = async (name) => device.screenshot({ path: `results/android-${name}.png` });
 const notifications = () => shell('dumpsys notification --noredact');
+/** 3 is `RING_ID`. */
+const isRinging = () => /NotificationRecord\(\w+: pkg=com\.seyahdoo\.opencomms .*\bid=3 /.test(notifications());
 
 /** Presses something outside of the page, such as a button of a notification. */
 async function tap(text) {
@@ -45,7 +47,7 @@ async function tap(text) {
     screen = shell('cat /sdcard/ui.xml');
     const node = screen.match(/<node [^>]*>/g)?.find((n) => {
       // The buttons of notifications also have a picture and invisible marks in their text.
-      return n.match(/text="([^"]*)"/)?.[1].replace(/[^a-z ]/gi, '').trim() === text;
+      return n.match(/text="([^"]*)"/)?.[1].replace(/[^a-z ]/gi, '').trim().toLowerCase() === text.toLowerCase();
     });
     const [, left, top, right, bottom] = node?.match(/bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/) ?? [];
     return node && [(+left + +right) >> 1, (+top + +bottom) >> 1];
@@ -151,12 +153,15 @@ try {
 
   await step('rings, and declines', async () => {
     await friend.call();
-    await until('the ringing', () => notifications().includes('channel=ringing'));
+    await until('the ringing', isRinging);
     await sleep(2000);
     await shot('ringing');
+    // The notification on top of other apps is a window that `tap` does not see.
+    shell('cmd statusbar expand-notifications');
     await tap('Decline');
     await friend.page.getByText('phone declined').waitFor();
-    assert.ok(!/Notification\(channel=ringing/.test(notifications().split('Notification List')[1]?.split('mSummary')[0] ?? ''));
+    await until('silence', () => !isRinging());
+    shell('cmd statusbar collapse');
     await friend.hangUp();
   });
 
@@ -164,7 +169,7 @@ try {
     shell('input keyevent KEYCODE_SLEEP');
     await sleep(6000); // The server counts a caller who is back sooner as the same call.
     await friend.call();
-    await until('the ringing', () => notifications().includes('channel=ringing'));
+    await until('the ringing', isRinging);
     await sleep(3000);
     await shot('ringing-locked');
     const before = (await friend.heard()).packets;
