@@ -6,14 +6,20 @@ import { useEffect, useRef } from 'preact/hooks';
 import { api, type Device } from './api';
 import { Icon } from './icons';
 import { Avatar, PictureChoice } from './profile';
+import { QuietChoice, StatusChoice, StatusSigns } from './status';
 import * as store from './store';
 
 export function Account() {
   const dialog = useRef<HTMLDialogElement>(null);
-  /** Shows only the picture and the titles again the next time. */
+  const visible = useSignal(false);
+  /** The title of the section that is open. */
   const open = useSignal<string | null>(null);
   const { name } = store.me.value!;
   const close = () => dialog.current?.close();
+  const closed = () => {
+    visible.value = false;
+    open.value = null;
+  };
   const section = (title: string, content: () => ComponentChildren) => (
     <Section title={title} open={open.value === title} onToggle={(on) => (open.value = on ? title : null)}>
       {content}
@@ -26,20 +32,30 @@ export function Account() {
         class="account-button"
         aria-label={`Account: ${name}`}
         title="Your account"
-        onClick={() => dialog.current?.showModal()}
+        onClick={() => {
+          visible.value = true;
+          dialog.current?.showModal();
+        }}
       >
         <Avatar name={name} />
-        <span class="name">{name}</span>
+        <span class="account-name">
+          <span class="name">{name}</span>
+          <StatusSigns name={name} />
+        </span>
       </button>
-      <dialog ref={dialog} aria-label="Account" onClose={() => (open.value = null)}>
-        <div class="forms account-settings">
+      <dialog ref={dialog} aria-label="Account" onClose={closed}>
+        <div class="forms">
           <PictureChoice />
-          {section('Password', () => (
-            <PasswordForm onDone={close} />
-          ))}
-          {section('Devices', () => (
-            <Devices />
-          ))}
+          <StatusChoice />
+          {visible.value && <QuietChoice />}
+          <div class="account-settings">
+            {section('Password', () => (
+              <PasswordForm onDone={close} />
+            ))}
+            {section('Devices', () => (
+              <Devices />
+            ))}
+          </div>
           <button class="link" onClick={close}>
             Close
           </button>

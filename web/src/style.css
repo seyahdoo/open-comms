@@ -189,6 +189,56 @@ dialog .presence {
   gap: 4px 16px;
 }
 
+.status {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  max-width: 60%;
+  flex: none;
+  color: var(--dim);
+  font-size: 14px;
+  font-weight: 400;
+}
+
+.status > span:not(.name) {
+  flex: none;
+}
+
+.status .icon {
+  display: block;
+  width: 16px;
+  height: 16px;
+}
+
+.members .status {
+  width: 100%;
+  max-width: 100%;
+  order: 1;
+  padding-left: 38px;
+}
+
+.content > header h1:has(+ .status) {
+  margin-right: 0;
+}
+
+.content > header .status {
+  flex: 0 1 auto;
+  margin-right: auto;
+}
+
+.quiet-choice,
+.quiet-choice form {
+  display: grid;
+  justify-items: start;
+  gap: 8px;
+}
+
+.hours {
+  display: flex;
+  gap: 12px;
+}
+
 .typing {
   height: calc(20px + env(safe-area-inset-bottom));
   padding: 1px 20px 0;
@@ -507,16 +557,33 @@ dialog h2 {
   text-align: center;
 }
 
+.section-list {
+  display: grid;
+  gap: 4px;
+}
+
+.section-list li {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.section-list input {
+  flex: 1;
+  width: 0;
+}
+
+.section-list .up .icon {
+  rotate: -90deg;
+}
+
 .guild-settings {
   gap: 20px;
 }
 
 .account-settings {
+  display: grid;
   gap: 8px;
-}
-
-.account-settings .picture-choice {
-  margin-bottom: 8px;
 }
 
 .account-section > button {
@@ -742,6 +809,30 @@ dialog.wide {
   padding: 4px 0 8px;
 }
 
+.fold {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  min-height: 28px;
+  margin-left: -6px;
+  padding: 0;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+
+.fold .icon {
+  width: 16px;
+  height: 16px;
+  flex: none;
+}
+
+.fold[aria-expanded='true'] .icon {
+  rotate: 90deg;
+}
+
 .channel {
   display: flex;
   align-items: center;
@@ -889,6 +980,16 @@ dialog.wide {
   font-weight: 600;
 }
 
+.account-name {
+  display: grid;
+  justify-items: start;
+  min-width: 0;
+}
+
+.account-name .name {
+  max-width: 100%;
+}
+
 .account-button:hover {
   background: var(--hover);
 }
@@ -968,6 +1069,21 @@ dialog.wide {
   font-size: 13px;
   font-weight: 600;
   text-align: center;
+}
+
+.day.new {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding-block: 4px;
+  color: var(--accent);
+}
+
+.day.new::before,
+.day.new::after {
+  flex: 1;
+  border-top: 1px solid;
+  content: '';
 }
 
 .message {
@@ -1063,6 +1179,25 @@ div.body ol {
 
 .message.for-us > .message-main > .message-own {
   box-shadow: inset 3px 0 var(--accent);
+}
+
+.forwarded {
+  max-width: 620px;
+  margin: 4px 0 2px;
+  padding: 6px 12px;
+  border-left: 3px solid var(--line);
+}
+
+.forwarded figcaption {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 6px;
+}
+
+.forwarded figcaption .icon,
+.forwarded small {
+  color: var(--dim);
 }
 
 .previews {
@@ -1165,6 +1300,37 @@ p.gone {
   border: 1px solid var(--line);
   border-radius: 10px;
   background: var(--raised);
+}
+
+.emoji {
+  width: auto;
+  max-width: 4em;
+  height: 1.4em;
+  vertical-align: -0.3em;
+}
+
+.emoji-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+  gap: 4px 12px;
+  max-height: 200px;
+  overflow-y: auto;
+}
+
+.emoji-list li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+}
+
+.emoji-list .name {
+  flex: 1;
+}
+
+.picker {
+  max-height: 260px;
+  overflow-y: auto;
 }
 
 .picker button {
@@ -1568,6 +1734,70 @@ dialog.search {
   margin: 8px 0 4px;
 }
 
+dialog.clip[open] {
+  display: grid;
+  gap: 16px;
+}
+
+.clip video {
+  width: 100%;
+  max-height: 50vh;
+  border-radius: 8px;
+  background: #000;
+}
+
+.clip video.mirror {
+  transform: scaleX(-1);
+}
+
+.clip audio {
+  width: 100%;
+}
+
+.clip-kinds {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.clip-kinds button {
+  display: grid;
+  justify-items: center;
+  gap: 6px;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--raised);
+  font-weight: 600;
+}
+
+.clip-time {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 20px;
+  font-variant-numeric: tabular-nums;
+}
+
+.recording-dot {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--danger);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .recording-dot {
+    animation: recording 1.2s ease-in-out infinite alternate;
+  }
+}
+
+@keyframes recording {
+  to {
+    opacity: 0.3;
+  }
+}
+
 /* Voice */
 
 .voice {
@@ -1811,6 +2041,23 @@ dialog.search {
 
   .composer {
     margin-inline: 8px;
+  }
+}
+
+/* The buttons go below the text, which would have little room next to them. */
+@media (max-width: 480px) {
+  .composer textarea {
+    flex: 1 0 100%;
+    order: -1;
+  }
+
+  .composer .pending,
+  .composer .format-bar {
+    order: -2;
+  }
+
+  .composer > .icon-button:last-child {
+    margin-left: auto;
   }
 }
 

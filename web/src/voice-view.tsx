@@ -65,7 +65,7 @@ export function VoiceChannel({ channel }: { channel: Channel }) {
       {joined ? (
         <VoiceButtons />
       ) : !store.may(channel, 'voice') ? (
-        <p class="empty">You are not allowed to join calls here.</p>
+        <p class="empty">{channel.archived ? 'This channel is archived.' : 'You are not allowed to join calls here.'}</p>
       ) : (
         <button class="primary join" onClick={() => voice.join(channel.id)}>
           Join voice

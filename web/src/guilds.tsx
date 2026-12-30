@@ -4,11 +4,14 @@ import { signal, useSignal } from '@preact/signals';
 import { useEffect, useRef } from 'preact/hooks';
 import { api, type Guild, type Role, type User } from './api';
 import { DirectButton } from './direct';
+import { GuildEmoji } from './emoji';
 import { canRemove, GroupNames, Groups } from './groups';
 import { Icon } from './icons';
 import { LaterButton } from './later';
 import { PingCount } from './mention';
 import { Avatar, hueOf } from './profile';
+import { Sections } from './sections';
+import { StatusSigns } from './status';
 import * as store from './store';
 
 /** Invite links end in `#invite=CODE`. Browsers do not send that part, so it stays out of logs. */
@@ -289,6 +292,7 @@ export function GuildHeader({ guild }: { guild: Guild }) {
                   <li key={m.id}>
                     <Avatar name={m.name} presence />
                     <span class="name">{m.name}</span>
+                    <StatusSigns name={m.name} text />
                     <GroupNames guild={guild} member={m.id} />
                     {theirs !== 'member' && <small>{theirs === 'owner' ? 'Owner' : 'Admin'}</small>}
                     {m.id !== me && (
@@ -331,6 +335,8 @@ export function GuildHeader({ guild }: { guild: Guild }) {
               })}
             </ul>
           </section>
+          <Sections guild={guild} run={run} />
+          <GuildEmoji guild={guild} run={run} />
           {managing && <Groups guild={guild} members={members.value} run={run} />}
           {error.value && (
             <p class="error" role="alert">

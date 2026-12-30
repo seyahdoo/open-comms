@@ -25,6 +25,23 @@ export interface Guild {
   /** What every member may do. The owner and admins may do everything. */
   everyone: Permission[];
   groups: Group[];
+  emoji: CustomEmoji[];
+  /** From top to bottom. */
+  sections: Section[];
+}
+
+/** A heading that channels are sorted under. */
+export interface Section {
+  id: string;
+  name: string;
+}
+
+/** An emoji that someone added to a guild. */
+export interface CustomEmoji {
+  /** Also the id of its picture. */
+  id: string;
+  /** Written as `:name:`. */
+  name: string;
 }
 
 export type Permission =
@@ -37,6 +54,7 @@ export type Permission =
   | 'manage_channels'
   | 'remove_people'
   | 'manage_guild'
+  | 'manage_emoji'
   /** Only for single channels. */
   | 'view';
 
@@ -64,6 +82,10 @@ export interface Channel {
   topic: string;
   /** Where the channel differs from its guild. At most one for each permission. */
   rules: Rule[];
+  /** May be of a section that is gone. */
+  section_id: string | null;
+  /** Whether it can only be read. */
+  archived: boolean;
 }
 
 /**
@@ -92,6 +114,8 @@ export interface OwnChannel extends Channel {
   level: Level;
   /** Id of the newest message. */
   last_message: string | null;
+  /** Messages with a larger id than this are unread. */
+  read: string;
 }
 
 export interface Reaction {
@@ -122,6 +146,17 @@ export interface Attachment {
   height: number | null;
 }
 
+/** What a message was like when it was forwarded. */
+export interface Forwarded {
+  message_id: string;
+  /** We may not be able to see that channel. */
+  channel_id: string;
+  author_name: string;
+  body: string;
+  emoji: CustomEmoji[];
+  created_at: number;
+}
+
 export interface Message {
   id: string;
   channel_id: string;
@@ -137,9 +172,17 @@ export interface Message {
   reactions: Reaction[];
   pinned: boolean;
   previews: Preview[];
+  /** When there is a forwarded message, these are its files. */
   files: Attachment[];
+  forwarded: Forwarded | null;
+  /** The emoji of guilds that are used in the text. */
+  emoji: CustomEmoji[];
   /** Who is mentioned by name. */
   mentions: User[];
+  /** The groups that are mentioned. */
+  groups: { id: string; name: string }[];
+  /** Ids of who was in these groups at that time. */
+  in_groups: string[];
   everyone: boolean;
   /** Who wrote the message that this one replies to. */
   reply_to: string | null;
@@ -187,6 +230,7 @@ export type ServerMsg =
   | { type: 'channel_changed'; channel: Channel }
   | { type: 'channel_deleted'; channel_id: string }
   | { type: 'channel_read'; channel_id: string; message_id: string }
+  | { type: 'channel_unread'; channel_id: string; message_id: string; pings: number }
   | { type: 'channel_level'; channel_id: string; level: Level }
   | { type: 'message_created'; message: Message; root_reply_count: number | null }
   | { type: 'message_changed'; message: Message; root_reply_count: number | null }
@@ -227,6 +271,30 @@ export interface Person extends User {
   /** Id of the picture. */
   picture: string | null;
   presence: Presence;
+  status: {
+    emoji: string;
+    text: string;
+    /** When it goes away by itself. */
+    until: number | null;
+  } | null;
+  /** Whether they get no notifications at the moment. */
+  quiet: boolean;
+}
+
+/** When we get no notifications. */
+export interface QuietTimes {
+  /** Paused by hand until this moment. */
+  until: number | null;
+  /** Every day. */
+  hours: Hours | null;
+}
+
+export interface Hours {
+  /** In minutes since midnight. When the end is before the start, it is on the next day. */
+  from: number;
+  to: number;
+  /** Such as `Europe/Istanbul`. */
+  zone: string;
 }
 
 export type ClientMsg =
@@ -311,6 +379,11 @@ export const api = {
   login: (name: string, password: string) => call<User>('POST', '/login', { name, password }),
   setPicture: (picture: Blob) => call<void>('PUT', '/me/picture', picture),
   removePicture: () => call<void>('DELETE', '/me/picture'),
+  setStatus: (emoji: string, text: string, until: Date | null) =>
+    call<void>('PUT', '/me/status', { emoji, text, until: until?.getTime() }),
+  clearStatus: () => call<void>('DELETE', '/me/status'),
+  quiet: () => call<QuietTimes>('GET', '/me/quiet'),
+  setQuiet: (times: QuietTimes) => call<void>('PUT', '/me/quiet', times),
   /** Ourselves and everyone who we see somewhere. */
   profiles: () => call<Person[]>('GET', '/profiles'),
   changePassword: (current: string, next: string) =>
@@ -341,6 +414,15 @@ export const api = {
     call<void>('DELETE', `/guilds/${guild}/groups/${group}`),
   setInGroup: (guild: string, group: string, member: string, on: boolean) =>
     call<void>(on ? 'PUT' : 'DELETE', `/guilds/${guild}/groups/${group}/members/${member}`),
+  addEmoji: (guild: string, name: string, picture: Blob) =>
+    call<CustomEmoji>('POST', `/guilds/${guild}/emoji?${new URLSearchParams({ name })}`, picture),
+  removeEmoji: (guild: string, emoji: string) =>
+    call<void>('DELETE', `/guilds/${guild}/emoji/${emoji}`),
+  addSection: (guild: string, name: string) => call<void>('POST', `/guilds/${guild}/sections`, { name }),
+  updateSection: (guild: string, section: string, change: { name?: string; place?: number }) =>
+    call<void>('PATCH', `/guilds/${guild}/sections/${section}`, change),
+  removeSection: (guild: string, section: string) =>
+    call<void>('DELETE', `/guilds/${guild}/sections/${section}`),
   leaveGuild: (guild: string) => call<void>('DELETE', `/guilds/${guild}/members/me`),
   guildMembers: (guild: string) => call<User[]>('GET', `/guilds/${guild}/members`),
   /** Everyone who can see a channel. */
@@ -366,12 +448,17 @@ export const api = {
   channels: () => call<OwnChannel[]>('GET', '/channels'),
   markRead: (channel: string, message: string) =>
     call<void>('PUT', `/channels/${channel}/read`, { message_id: message }),
+  /** Makes a message and everything after it unread. */
+  markUnread: (message: string) => call<void>('PUT', `/messages/${message}/unread`),
   setLevel: (channel: string, level: Level) =>
     call<void>('PUT', `/channels/${channel}/notifications`, { level }),
   createChannel: (guild: string, name: string, kind: 'text' | 'voice') =>
     call<Channel>('POST', '/channels', { guild_id: guild, name, kind }),
-  updateChannel: (channel: string, change: { name?: string; topic?: string }) =>
+  /** An empty section is none. */
+  updateChannel: (channel: string, change: { name?: string; topic?: string; section_id?: string }) =>
     call<void>('PATCH', `/channels/${channel}`, change),
+  setArchived: (channel: string, on: boolean) =>
+    call<void>(on ? 'PUT' : 'DELETE', `/channels/${channel}/archive`),
   setRules: (channel: string, rules: Rule[]) =>
     call<void>('PUT', `/channels/${channel}/rules`, rules),
   deleteChannel: (channel: string) => call<void>('DELETE', `/channels/${channel}`),
@@ -388,6 +475,9 @@ export const api = {
   replies: (root: string) => call<Message[]>('GET', `/messages/${root}/replies`),
   post: (channel: string, body: string, files: string[], parent?: string) =>
     call<Message>('POST', `/channels/${channel}/messages`, { body, files, parent_id: parent }),
+  message: (id: string) => call<Message>('GET', `/messages/${id}`),
+  forward: (channel: string, message: string, body: string) =>
+    call<Message>('POST', `/channels/${channel}/forwards`, { message_id: message, body }),
   later: () => call<Later>('GET', '/later'),
   save: (id: string, remindAt: Date | null) =>
     call<void>('PUT', `/messages/${id}/saved`, { remind_at: remindAt?.getTime() }),

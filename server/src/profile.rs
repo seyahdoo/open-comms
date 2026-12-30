@@ -28,6 +28,7 @@ use crate::{
     events::{ServerMsg, To},
     guild,
     preview::rand_id,
+    status::{Quiet, Status},
 };
 
 /// The app makes pictures small before it sends them.
@@ -52,6 +53,17 @@ pub struct Person {
     /// Id of the picture.
     picture: Option<String>,
     presence: Presence,
+    status: Option<ShownStatus>,
+    /// Whether they get no notifications at the moment.
+    quiet: bool,
+}
+
+#[derive(Clone, Serialize)]
+struct ShownStatus {
+    emoji: String,
+    text: String,
+    /// In milliseconds.
+    until: Option<i64>,
 }
 
 /// The part of an account that this is about.
@@ -61,6 +73,10 @@ struct ProfileDoc {
     name: String,
     #[serde(default)]
     picture: Option<ObjectId>,
+    #[serde(default)]
+    status: Option<Status>,
+    #[serde(default)]
+    quiet: Option<Quiet>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -96,7 +112,7 @@ async fn known(db: &Database, user: ObjectId) -> mongodb::error::Result<HashSet<
 async fn load(app: &App, ids: HashSet<ObjectId>) -> mongodb::error::Result<Vec<Person>> {
     let found: Vec<ProfileDoc> = profiles(&app.db)
         .find(doc! { "_id": { "$in": Vec::from_iter(ids) } })
-        .projection(doc! { "name": 1, "picture": 1 })
+        .projection(doc! { "name": 1, "picture": 1, "status": 1, "quiet": 1 })
         .await?
         .try_collect()
         .await?;
@@ -105,6 +121,12 @@ async fn load(app: &App, ids: HashSet<ObjectId>) -> mongodb::error::Result<Vec<P
         name: p.name,
         picture: p.picture.map(|id| id.to_hex()),
         presence: app.presence.of(p._id),
+        status: p.status.filter(|s| !s.is_over()).map(|s| ShownStatus {
+            emoji: s.emoji().to_owned(),
+            text: s.text().to_owned(),
+            until: s.until(),
+        }),
+        quiet: p.quiet.is_some_and(|quiet| quiet.is_now()),
     };
     Ok(found.into_iter().map(person).collect())
 }

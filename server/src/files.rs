@@ -313,6 +313,57 @@ pub async fn attach(
     Ok(all)
 }
 
+/// Copies the files of a message for another one, which may be in another channel. Each message
+/// has its own, so that deleting one does not take them from the other.
+pub async fn copy(
+    db: &Database,
+    user: ObjectId,
+    channel: ObjectId,
+    message: ObjectId,
+    originals: &[Attachment],
+) -> Result<Vec<Attachment>> {
+    let mut copies = Vec::new();
+    for original in originals {
+        let id = ObjectId::from_bytes(rand_id());
+        let copy = Attachment {
+            id: id.to_hex(),
+            ..original.clone()
+        };
+        // Stays without a message until everything is there, so that it is deleted if not.
+        let mut doc = FileDoc {
+            _id: id,
+            owner_id: user,
+            channel_id: channel,
+            message_id: None,
+            file: None,
+            created_at: DateTime::now(),
+        };
+        files(db).insert_one(&doc).await?;
+        doc.file = Some(copy.clone());
+        // Inside the database, because the pieces can be large.
+        pieces(db)
+            .aggregate([
+                doc! { "$match": { "file_id": parse_id(&original.id)? } },
+                doc! { "$project": { "_id": 0, "file_id": { "$literal": id }, "n": 1, "data": 1 } },
+                doc! { "$merge": { "into": "file_pieces" } },
+            ])
+            .await?;
+        files(db).replace_one(doc! { "_id": id }, &doc).await?;
+        copies.push(copy);
+    }
+    let ids: Vec<ObjectId> = copies
+        .iter()
+        .map(|file| parse_id(&file.id))
+        .collect::<Result<_>>()?;
+    files(db)
+        .update_many(
+            doc! { "_id": { "$in": ids } },
+            doc! { "$set": { "message_id": message } },
+        )
+        .await?;
+    Ok(copies)
+}
+
 /// Gives the files back to the uploader when the message could not be sent.
 pub async fn detach(db: &Database, message: ObjectId) -> mongodb::error::Result<()> {
     files(db)

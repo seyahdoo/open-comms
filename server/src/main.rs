@@ -3,6 +3,7 @@ mod chat;
 mod config;
 mod devices;
 mod direct;
+mod emoji;
 mod error;
 mod events;
 mod files;
@@ -13,7 +14,9 @@ mod preview;
 mod profile;
 mod push;
 mod search;
+mod section;
 mod sfu;
+mod status;
 mod ws;
 
 use std::sync::Arc;
@@ -122,6 +125,7 @@ async fn main() -> anyhow::Result<()> {
 
     tokio::spawn(profile::watch(app.clone()));
     tokio::spawn(later::watch(app.clone()));
+    tokio::spawn(status::watch(app.clone()));
 
     let api = Router::new()
         .route("/health", get(|| async { "ok" }))
@@ -139,6 +143,8 @@ async fn main() -> anyhow::Result<()> {
             "/me/picture",
             put(profile::set_picture).delete(profile::remove_picture),
         )
+        .route("/me/status", put(status::set).delete(status::clear))
+        .route("/me/quiet", get(status::quiet).put(status::set_quiet))
         .route("/profiles", get(profile::list))
         .route("/pictures/{id}", get(profile::picture))
         .route("/guilds", get(guild::list).post(guild::create))
@@ -158,6 +164,18 @@ async fn main() -> anyhow::Result<()> {
             put(guild::add_to_group).delete(guild::remove_from_group),
         )
         .route(
+            "/guilds/{id}/emoji",
+            // One byte more, so that the answer says what the limit is.
+            post(emoji::add).layer(DefaultBodyLimit::max(emoji::MAX_SIZE + 1)),
+        )
+        .route("/guilds/{id}/emoji/{emoji}", delete(emoji::remove))
+        .route("/emoji/{id}", get(emoji::picture))
+        .route("/guilds/{id}/sections", post(section::add))
+        .route(
+            "/guilds/{id}/sections/{section}",
+            patch(section::update).delete(section::remove),
+        )
+        .route(
             "/guilds/{id}/invites",
             get(guild::count_invites)
                 .post(guild::create_invite)
@@ -170,6 +188,10 @@ async fn main() -> anyhow::Result<()> {
         .route(
             "/channels/{id}",
             patch(chat::update_channel).delete(chat::delete_channel),
+        )
+        .route(
+            "/channels/{id}/archive",
+            put(chat::archive).delete(chat::unarchive),
         )
         .route("/channels/{id}/read", put(chat::mark_read))
         .route("/channels/{id}/notifications", put(chat::set_level))
@@ -196,8 +218,12 @@ async fn main() -> anyhow::Result<()> {
         )
         .route(
             "/messages/{id}",
-            patch(chat::edit_message).delete(chat::delete_message),
+            get(chat::get_message)
+                .patch(chat::edit_message)
+                .delete(chat::delete_message),
         )
+        .route("/messages/{id}/unread", put(chat::mark_unread))
+        .route("/channels/{id}/forwards", post(chat::forward))
         .route("/messages/{id}/replies", get(chat::list_replies))
         .route("/messages/{id}/pin", put(chat::pin).delete(chat::unpin))
         .route("/messages/{id}/previews", delete(chat::remove_previews))

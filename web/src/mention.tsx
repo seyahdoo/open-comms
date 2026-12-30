@@ -2,7 +2,9 @@
 
 import { useSignal } from '@preact/signals';
 import type { RefObject } from 'preact';
-import { api, type Channel, type Level } from './api';
+import { useRef } from 'preact/hooks';
+import { api, type Channel, type CustomEmoji, type Level } from './api';
+import { emojiFor, EmojiPicture } from './emoji';
 import { replace } from './format';
 import { Icon } from './icons';
 import { Menu } from './menu';
@@ -12,10 +14,23 @@ import * as store from './store';
 const EVERYONE = 'everyone';
 const MAX_SHOWN = 6;
 
-/** Suggests names while someone writes `@` and the start of one. */
+interface Suggestion {
+  name: string;
+  /** Who that is, unless it is one person. */
+  many?: string;
+  /** Set for emoji, which have a colon on both sides. */
+  emoji?: CustomEmoji;
+}
+
+/** What the cursor is at the end of: `@` and the start of a name, or `:` and that of an emoji. */
+const STARTS = /(?<![\p{L}\p{N}])(?:@([\p{L}\p{N}._-]*)|:([a-z0-9_-]{2,}))$/iu;
+
+/** Suggests names while someone writes them. */
 export function useSuggestions(input: RefObject<HTMLTextAreaElement | null>, channel: Channel) {
-  const names = useSignal<string[] | null>(null);
-  /** What is written after the `@`. Null when the cursor is not at a name. */
+  const names = useSignal<Suggestion[] | null>(null);
+  /** Whether they are the names of emoji. */
+  const isEmoji = useRef(false);
+  /** What is written after the sign. Null when the cursor is not at a name. */
   const typed = useSignal<string | null>(null);
   const chosen = useSignal(0);
 
@@ -23,15 +38,29 @@ export function useSuggestions(input: RefObject<HTMLTextAreaElement | null>, cha
     typed.value === null
       ? []
       : (names.value ?? [])
-          .filter((name) => name.toLowerCase().startsWith(typed.value!.toLowerCase()))
+          .filter(({ name }) => name.toLowerCase().startsWith(typed.value!.toLowerCase()))
           .slice(0, MAX_SHOWN);
 
   async function load() {
+    if (isEmoji.current) {
+      names.value = emojiFor(channel).map((emoji) => ({ name: emoji.name, emoji }));
+      return;
+    }
     names.value = [];
     const people = await api.members(channel).catch(() => []);
+    if (isEmoji.current) return;
     const others = people.filter((p) => p.id !== store.me.value?.id);
-    names.value = others.map((p) => p.name);
-    if (store.may(channel, 'mention_everyone')) names.value = [...names.value, EVERYONE];
+    names.value = others.map(({ name }) => ({ name }));
+    if (!store.may(channel, 'mention_everyone')) return;
+    const groups = store.guilds.value.find((g) => g.id === channel.guild_id)?.groups ?? [];
+    names.value = [
+      ...names.value,
+      ...groups.map((g) => ({
+        name: g.name,
+        many: `Group with ${g.member_ids.length} ${g.member_ids.length === 1 ? 'member' : 'members'}`,
+      })),
+      { name: EVERYONE, many: 'All who can see this' },
+    ];
   }
 
   function close() {
@@ -41,17 +70,21 @@ export function useSuggestions(input: RefObject<HTMLTextAreaElement | null>, cha
   function update() {
     const el = input.current!;
     const before = el.value.slice(0, el.selectionStart);
-    const match = /(?<![\p{L}\p{N}])@([\p{L}\p{N}._-]*)$/u.exec(before);
+    const match = STARTS.exec(before);
+    const start = match && (match[1] ?? match[2]!);
     // Once per name, so that people who are new are in it too.
-    if (match && typed.value === null) void load();
-    if (match?.[1] !== typed.value) chosen.value = 0;
-    typed.value = match && el.selectionStart === el.selectionEnd ? match[1]! : null;
+    if (match && (typed.value === null || isEmoji.current !== (match[2] !== undefined))) {
+      isEmoji.current = match[2] !== undefined;
+      void load();
+    }
+    if (start !== typed.value) chosen.value = 0;
+    typed.value = el.selectionStart === el.selectionEnd ? start : null;
   }
 
-  function choose(name: string) {
+  function choose({ name, emoji }: Suggestion) {
     const el = input.current!;
     const end = el.selectionStart;
-    replace(el, end - typed.value!.length, end, `${name} `);
+    replace(el, end - typed.value!.length, end, emoji ? `${name}: ` : `${name} `);
     close();
   }
 
@@ -67,22 +100,31 @@ export function useSuggestions(input: RefObject<HTMLTextAreaElement | null>, cha
   }
 
   const list = found.length > 0 && (
-    <ul class="suggestions" role="listbox" aria-label="People to mention">
-      {found.map((name, i) => (
-        <li key={name}>
-          <button
-            type="button"
-            role="option"
-            aria-selected={i === chosen.value}
-            onPointerDown={(e) => e.preventDefault()}
-            onClick={() => choose(name)}
-          >
-            {name === EVERYONE ? <Icon name="people" /> : <Avatar name={name} />}
-            <span class="name">{name}</span>
-            {name === EVERYONE && <small>All who can see this</small>}
-          </button>
-        </li>
-      ))}
+    <ul class="suggestions" role="listbox" aria-label={isEmoji.current ? 'Emoji' : 'People to mention'}>
+      {found.map((suggestion, i) => {
+        const { name, many, emoji } = suggestion;
+        return (
+          <li key={`${name} ${many}`}>
+            <button
+              type="button"
+              role="option"
+              aria-selected={i === chosen.value}
+              onPointerDown={(e) => e.preventDefault()}
+              onClick={() => choose(suggestion)}
+            >
+              {emoji ? (
+                <EmojiPicture emoji={emoji} />
+              ) : many ? (
+                <Icon name="people" />
+              ) : (
+                <Avatar name={name} />
+              )}
+              <span class="name">{emoji ? `:${name}:` : name}</span>
+              {many && <small>{many}</small>}
+            </button>
+          </li>
+        );
+      })}
     </ul>
   );
   return { list, update, close, onKeyDown };

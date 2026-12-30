@@ -2,7 +2,10 @@ import { useSignal } from '@preact/signals';
 import type { ComponentChildren } from 'preact';
 import { useEffect, useLayoutEffect, useMemo, useRef } from 'preact/hooks';
 import type { Channel, Message } from './api';
+import { ClipButton } from './clip';
+import { ReactionPicker, reactionName, ReactionSign } from './emoji';
 import { AttachButton, DropArea, Files, useUploads } from './files';
+import { copyLink, forward, ForwardedMessage } from './forward';
 import { FormatBar, Formatted, formatKey } from './format';
 import { Icon } from './icons';
 import { askTime, remind, when } from './later';
@@ -10,9 +13,9 @@ import { useSuggestions } from './mention';
 import { Menu } from './menu';
 import { Previews } from './previews';
 import { Avatar, Typing } from './profile';
+import { StatusSigns } from './status';
 import * as store from './store';
 
-const EMOJI = [...'👍👎😂😍😮😢😡🎉🔥👀🙏👏💯✅❌🚀🤔😎🥳💡☕🐛💜🤝'];
 /** Deeper replies stay at this indentation, so they remain readable on phones. */
 const MAX_INDENT = 5;
 
@@ -26,6 +29,9 @@ export function TextChannel({ channel }: { channel: Channel }) {
   const canWrite = store.may(channel, 'write');
   // A deleted message stays only while there are replies to hold together.
   const messages = store.messages.value.filter((m) => !m.deleted || m.reply_count > 0);
+  const readUntil = store.readUntil.value;
+  const firstNew =
+    readUntil && messages.find((m) => m.id > readUntil && m.author_id !== store.me.value?.id);
 
   useLayoutEffect(() => {
     const el = list.current!;
@@ -101,6 +107,7 @@ export function TextChannel({ channel }: { channel: Channel }) {
           return (
             <div key={m.id}>
               {(!previous || dayOf(previous) !== day) && <h2 class="day">{day}</h2>}
+              {m === firstNew && <h2 class="day new">New</h2>}
               <Root message={m} />
             </div>
           );
@@ -124,7 +131,9 @@ export function TextChannel({ channel }: { channel: Channel }) {
           onSend={(body, files) => store.post(channel.id, body, files)}
         />
       ) : (
-        <p class="read-only">You can read here, but not write.</p>
+        <p class="read-only">
+          {channel.archived ? 'This channel is archived. You can still read it.' : 'You can read here, but not write.'}
+        </p>
       )}
       <Typing channel={channel.id} />
     </>
@@ -235,6 +244,7 @@ function MessageRow({ message, children }: { message: Message; children?: Compon
         <div class="message-own">
           <div class="meta">
             <strong>{message.author_name}</strong>
+            <StatusSigns name={message.author_name} />
             <time dateTime={sent.toISOString()} title={sent.toLocaleString()}>
               {sent.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
             </time>
@@ -262,7 +272,11 @@ function MessageRow({ message, children }: { message: Message; children?: Compon
           ) : (
             <Formatted message={message} />
           )}
-          {message.files.length > 0 && <Files files={message.files} />}
+          {message.forwarded ? (
+            <ForwardedMessage message={message} />
+          ) : (
+            message.files.length > 0 && <Files files={message.files} />
+          )}
           {message.previews.length > 0 && <Previews message={message} />}
           <div class="message-actions">
             {canWrite && (
@@ -275,15 +289,17 @@ function MessageRow({ message, children }: { message: Message; children?: Compon
                 <Icon name="reply" />
               </button>
             )}
-            <button
-              class="icon-button"
-              aria-label="Add reaction"
-              title="Add reaction"
-              aria-expanded={picking.value}
-              onClick={() => (picking.value = !picking.value)}
-            >
-              <Icon name="smile" />
-            </button>
+            {!channel.archived && (
+              <button
+                class="icon-button"
+                aria-label="Add reaction"
+                title="Add reaction"
+                aria-expanded={picking.value}
+                onClick={() => (picking.value = !picking.value)}
+              >
+                <Icon name="smile" />
+              </button>
+            )}
             <Menu label="More" icon="more">
               {message.author_id === mine && canWrite && (
                 <button onClick={() => (editing.value = !editing.value)}>
@@ -307,6 +323,20 @@ function MessageRow({ message, children }: { message: Message; children?: Compon
                 <Icon name="clock" />
                 Remind me
               </button>
+              {store.levelOf(channel.id) !== 'none' && (
+                <button onClick={() => store.markUnread(message)}>
+                  <Icon name="unread" />
+                  Mark as unread
+                </button>
+              )}
+              <button onClick={() => forward(message)}>
+                <Icon name="forward" />
+                Forward
+              </button>
+              <button onClick={() => copyLink(message)}>
+                <Icon name="link" />
+                Copy link
+              </button>
               {(message.author_id === mine || store.may(channel, 'delete_messages')) && (
                 <button
                   class="error"
@@ -319,25 +349,18 @@ function MessageRow({ message, children }: { message: Message; children?: Compon
             </Menu>
           </div>
         </div>
-        {picking.value && (
-          <div class="picker" role="group" aria-label="Reactions">
-            {EMOJI.map((emoji) => (
-              <button key={emoji} onClick={() => react(emoji)}>
-                {emoji}
-              </button>
-            ))}
-          </div>
-        )}
+        {picking.value && !channel.archived && <ReactionPicker channel={channel} onPick={react} />}
         {message.reactions.length > 0 && (
           <div class="reactions">
             {message.reactions.map((r) => (
               <button
                 key={r.emoji}
-                aria-label={`${r.emoji} ${r.user_ids.length}`}
+                aria-label={`${reactionName(r.emoji)} ${r.user_ids.length}`}
                 aria-pressed={r.user_ids.includes(mine)}
+                disabled={channel.archived}
                 onClick={() => react(r.emoji)}
               >
-                {r.emoji} <span>{r.user_ids.length}</span>
+                <ReactionSign reaction={r.emoji} /> <span>{r.user_ids.length}</span>
               </button>
             ))}
           </div>
@@ -399,11 +422,12 @@ function Composer({ channel, label, focus, main, editing, onSend, onCancel }: Co
     el.style.height = `${el.scrollHeight}px`;
   }
 
-  async function submit() {
+  /** Whether the files got there, also when the message then could not be sent. */
+  async function submit(): Promise<boolean> {
     const el = input.current!;
     const something = () =>
-      el.value.trim() || uploads.list.value.length || editing?.files.length;
-    if (!something() || busy.value) return;
+      el.value.trim() || uploads.list.value.length || editing?.files.length || editing?.forwarded;
+    if (!something() || busy.value) return false;
     busy.value = true;
     suggestions.close();
     const files = await uploads.finish();
@@ -418,6 +442,14 @@ function Composer({ channel, label, focus, main, editing, onSend, onCancel }: Co
       }
     }
     busy.value = false;
+    return files !== null;
+  }
+
+  async function addClip(file: File, send: boolean): Promise<boolean> {
+    const before = uploads.list.value.length;
+    uploads.add([file]);
+    if (uploads.list.value.length === before) return false;
+    return send ? submit() : (await uploads.finish()) !== null;
   }
 
   async function schedule() {
@@ -490,6 +522,12 @@ function Composer({ channel, label, focus, main, editing, onSend, onCancel }: Co
           }
         }}
       />
+      {!editing && (
+        <ClipButton
+          sends={() => !input.current!.value.trim() && !uploads.list.value.length}
+          onDone={addClip}
+        />
+      )}
       {main && (
         <button type="button" class="icon-button" aria-label="Schedule" title="Send later" onClick={schedule}>
           <Icon name="clock" />

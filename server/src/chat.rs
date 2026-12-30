@@ -27,6 +27,7 @@ use crate::{
     App,
     auth::User,
     direct,
+    emoji::{self, Emoji, EmojiJson},
     error::{Error, Result, is_duplicate},
     events::{ServerMsg, To},
     files::{self, Attachment},
@@ -35,7 +36,9 @@ use crate::{
     mention::{self, Mention},
     preview::{self, Preview},
     push::{KEEP_MESSAGE, Notification, shorten},
+    section,
     sfu::Command,
+    status,
 };
 
 const PAGE: usize = 50;
@@ -84,6 +87,12 @@ pub struct ChannelDoc {
     /// Who has a direct conversation in their list while there are no messages in it.
     #[serde(default)]
     pub opened_by: Vec<ObjectId>,
+    /// The section of the guild that it is in.
+    #[serde(default)]
+    pub section_id: Option<ObjectId>,
+    /// Kept to read, but nothing can be added.
+    #[serde(default)]
+    pub archived: bool,
     /// The newest message, including replies.
     #[serde(default)]
     pub last_message: Option<ObjectId>,
@@ -106,8 +115,24 @@ impl MessageDoc {
         if !self.body.is_empty() {
             return self.body.clone();
         }
+        if let Some(forwarded) = self.forwarded.as_ref().filter(|f| !f.body.is_empty()) {
+            return format!("{}: {}", forwarded.author_name, forwarded.body);
+        }
         let names: Vec<&str> = self.files.iter().map(|f| f.name.as_str()).collect();
         names.join(", ")
+    }
+
+    /// The links in it that get a preview.
+    fn links(&self) -> Vec<String> {
+        let mut links = preview::links(&self.body);
+        if let Some(forwarded) = &self.forwarded {
+            for link in preview::links(&forwarded.body) {
+                if links.len() < preview::MAX_LINKS && !links.contains(&link) {
+                    links.push(link);
+                }
+            }
+        }
+        links
     }
 }
 
@@ -164,15 +189,64 @@ pub struct MessageDoc {
     previews: Vec<Preview>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     files: Vec<Attachment>,
+    /// The message that this one passes on. Its files are copied to `files`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    forwarded: Option<Forwarded>,
+    /// The emoji of guilds that are used in it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    emoji: Vec<Emoji>,
     /// Who is mentioned by name.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     mentions: Vec<Mention>,
+    /// The groups that are mentioned.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    groups: Vec<Mention>,
+    /// Who was in these groups at that time, and could see the channel.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    in_groups: Vec<ObjectId>,
     /// Whether it mentions everyone in the channel.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     everyone: bool,
     /// Who wrote the message that this one replies to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     reply_to: Option<ObjectId>,
+}
+
+/// What a message was like when it was forwarded. Later changes of it do not matter.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Forwarded {
+    message_id: String,
+    /// The app only names the channel to those who can see it.
+    channel_id: String,
+    author_name: String,
+    body: String,
+    #[serde(default)]
+    emoji: Vec<Emoji>,
+    /// In milliseconds.
+    created_at: i64,
+}
+
+#[derive(Clone, Serialize)]
+pub struct ForwardedJson {
+    message_id: String,
+    channel_id: String,
+    author_name: String,
+    body: String,
+    emoji: Vec<EmojiJson>,
+    created_at: i64,
+}
+
+impl From<Forwarded> for ForwardedJson {
+    fn from(f: Forwarded) -> Self {
+        Self {
+            message_id: f.message_id,
+            channel_id: f.channel_id,
+            author_name: f.author_name,
+            body: f.body,
+            emoji: f.emoji.iter().map(EmojiJson::from).collect(),
+            created_at: f.created_at,
+        }
+    }
 }
 
 #[derive(Clone, Serialize)]
@@ -186,6 +260,8 @@ pub struct Channel {
     members: Vec<Member>,
     topic: String,
     rules: Vec<ChannelRule>,
+    section_id: Option<String>,
+    archived: bool,
 }
 
 /// See `Rule`.
@@ -214,6 +290,8 @@ pub struct OwnChannel {
     level: Level,
     /// Sorts conversations by their newest message.
     last_message: Option<String>,
+    /// Newer messages than this one are unread.
+    read: String,
 }
 
 #[derive(Clone, Serialize)]
@@ -233,7 +311,11 @@ pub struct Message {
     pinned: bool,
     previews: Vec<Preview>,
     files: Vec<Attachment>,
+    forwarded: Option<ForwardedJson>,
+    emoji: Vec<EmojiJson>,
     mentions: Vec<Member>,
+    groups: Vec<Member>,
+    in_groups: Vec<String>,
     everyone: bool,
     reply_to: Option<String>,
 }
@@ -276,6 +358,8 @@ impl Channel {
                     admins: r.admins,
                 })
                 .collect(),
+            section_id: doc.section_id.map(|id| id.to_hex()),
+            archived: doc.archived,
         }
     }
 }
@@ -298,14 +382,11 @@ impl From<MessageDoc> for Message {
             pinned: m.pinned_at.is_some(),
             previews: m.previews,
             files: m.files,
-            mentions: m
-                .mentions
-                .into_iter()
-                .map(|m| Member {
-                    id: m.id.to_hex(),
-                    name: m.name,
-                })
-                .collect(),
+            forwarded: m.forwarded.map(ForwardedJson::from),
+            emoji: m.emoji.iter().map(EmojiJson::from).collect(),
+            mentions: m.mentions.into_iter().map(Member::from).collect(),
+            groups: m.groups.into_iter().map(Member::from).collect(),
+            in_groups: m.in_groups.iter().map(|id| id.to_hex()).collect(),
             everyone: m.everyone,
             reply_to: m.reply_to.map(|id| id.to_hex()),
         }
@@ -540,6 +621,8 @@ fn new_channel(guild_id: ObjectId, name: &str, kind: ChannelKind) -> ChannelDoc 
         topic: String::new(),
         rules: Vec::new(),
         opened_by: Vec::new(),
+        section_id: None,
+        archived: false,
         last_message: None,
         created_at: DateTime::now(),
     }
@@ -592,10 +675,24 @@ async fn check_allowed(
     let Some(guild) = channel.guild_id else {
         return Ok(());
     };
+    let adds = matches!(
+        what,
+        Permission::Write | Permission::Voice | Permission::Pin
+    );
+    if adds {
+        check_not_archived(channel)?;
+    }
     if guild::allows(&app.db, guild, &channel.rules, &[person], what).await? {
         return Ok(());
     }
     Err(what.refusal())
+}
+
+fn check_not_archived(channel: &ChannelDoc) -> Result<()> {
+    if channel.archived {
+        return Err(Error::Forbidden("This channel is archived"));
+    }
+    Ok(())
 }
 
 /// Finds a voice channel, provided the user can see it and may be in calls.
@@ -665,6 +762,7 @@ pub async fn list_channels(State(app): State<App>, user: User) -> Result<Json<Ve
         pings: pings.get(&c._id).copied().unwrap_or_default(),
         level: level(c),
         last_message: c.last_message.map(|id| id.to_hex()),
+        read: seen(c).to_hex(),
     });
     Ok(Json(own.collect()))
 }
@@ -681,6 +779,7 @@ async fn count_pings(
             if channel.guild_id.is_some() {
                 let own = [
                     doc! { "mentions.id": user },
+                    doc! { "in_groups": user },
                     doc! { "everyone": true },
                     doc! { "reply_to": user },
                 ];
@@ -778,6 +877,65 @@ pub async fn mark_read(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// Makes a message and everything after it unread again.
+pub async fn mark_unread(
+    State(app): State<App>,
+    user: User,
+    Path(id): Path<String>,
+) -> Result<StatusCode> {
+    let id = parse_id(&id)?;
+    let channel = channel_of(&app, &user, id).await?;
+    let read = just_before(id);
+    marks(&app.db)
+        .update_one(
+            doc! { "user_id": user.id, "channel_id": channel._id },
+            doc! { "$set": { "read": read } },
+        )
+        .upsert(true)
+        .await?;
+    let pings = count_pings(&app.db, user.id, [(&channel, read)].into_iter()).await?;
+    let message = ServerMsg::ChannelUnread {
+        channel_id: channel._id.to_hex(),
+        message_id: read.to_hex(),
+        pings: pings.get(&channel._id).copied().unwrap_or_default(),
+    };
+    app.bus.send(To::person(user.id), &message);
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// The largest id that is smaller than this one. Ids sort in the order of their messages.
+fn just_before(id: ObjectId) -> ObjectId {
+    let mut bytes = id.bytes();
+    for byte in bytes.iter_mut().rev() {
+        let borrow = *byte == 0;
+        *byte = byte.wrapping_sub(1);
+        if !borrow {
+            break;
+        }
+    }
+    ObjectId::from_bytes(bytes)
+}
+
+/// A single message, for those who follow a link to it.
+pub async fn get_message(
+    State(app): State<App>,
+    user: User,
+    Path(id): Path<String>,
+) -> Result<Json<Message>> {
+    Ok(Json(visible_message(&app, &user, &id).await?.into()))
+}
+
+/// Finds a message that is not deleted, provided the user can see it.
+async fn visible_message(app: &App, user: &User, id: &str) -> Result<MessageDoc> {
+    let missing = || Error::NotFound("That message does not exist");
+    let id = ObjectId::parse_str(id).map_err(|_| missing())?;
+    channel_of(app, user, id).await?;
+    let message = messages(&app.db)
+        .find_one(doc! { "_id": id, "deleted": { "$ne": true } })
+        .await?;
+    message.ok_or_else(missing)
+}
+
 async fn set_read(
     db: &Database,
     user: ObjectId,
@@ -832,6 +990,7 @@ pub async fn create_channel(
 }
 
 /// Channels that not everyone sees may have the same name as others. An error would give away that they exist.
+/// Archived ones leave their name to others too.
 fn private_key(id: ObjectId) -> String {
     format!("private {}", id.to_hex())
 }
@@ -869,6 +1028,8 @@ pub async fn managed_channel(app: &App, user: &User, id: &str) -> Result<Channel
 pub struct ChannelSettings {
     name: Option<String>,
     topic: Option<String>,
+    /// Empty for none.
+    section_id: Option<String>,
 }
 
 pub async fn update_channel(
@@ -883,7 +1044,7 @@ pub async fn update_channel(
         let name = valid_name(name)?;
         change.insert("name", name);
         // Conversations and private channels may have the same name as others.
-        if channel.guild_id.is_some() && !channel.private {
+        if channel.guild_id.is_some() && !channel.private && !channel.archived {
             change.insert("name_key", name.to_lowercase());
         }
     }
@@ -895,6 +1056,16 @@ pub async fn update_channel(
             ));
         }
         change.insert("topic", topic);
+    }
+    if let Some(section) = &input.section_id {
+        let Some(guild) = channel.guild_id else {
+            return Err(Error::Invalid("Conversations are not in sections"));
+        };
+        let section = match section.as_str() {
+            "" => None,
+            id => Some(section::find(&guild::sections(&app.db, guild).await?, id)?),
+        };
+        change.insert("section_id", section);
     }
     if change.is_empty() {
         return Err(Error::Invalid("There is nothing to change"));
@@ -977,7 +1148,9 @@ pub async fn set_rules(
         set.insert("name_key", private_key(channel._id));
     } else {
         set.insert("members", Bson::Array(Vec::new()));
-        set.insert("name_key", channel.name.to_lowercase());
+        if !channel.archived {
+            set.insert("name_key", channel.name.to_lowercase());
+        }
     }
     set.insert("private", view.is_some());
     set.insert("view", to_bson(&view)?);
@@ -1040,6 +1213,71 @@ pub async fn forget_group(
     Ok(())
 }
 
+/// Leaves the channels of a section that is gone without one. The app already shows them so.
+pub async fn forget_section(
+    db: &Database,
+    guild: ObjectId,
+    section: ObjectId,
+) -> mongodb::error::Result<()> {
+    channels(db)
+        .update_many(
+            doc! { "guild_id": guild, "section_id": section },
+            doc! { "$unset": { "section_id": "" } },
+        )
+        .await?;
+    Ok(())
+}
+
+/// Puts a channel away: it can still be read, but nothing can be added. A call in it ends.
+pub async fn archive(
+    State(app): State<App>,
+    user: User,
+    Path(id): Path<String>,
+) -> Result<StatusCode> {
+    let channel = managed_channel(&app, &user, &id).await?;
+    if channel.guild_id.is_none() {
+        return Err(Error::Invalid("Conversations cannot be archived"));
+    }
+    check_not_last(&app.db, &channel).await?;
+    let set = doc! { "archived": true, "name_key": private_key(channel._id) };
+    set_archived(&app, &channel, set).await?;
+    app.sfu.send(Command::Close {
+        channel_id: channel._id.to_hex(),
+    });
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn unarchive(
+    State(app): State<App>,
+    user: User,
+    Path(id): Path<String>,
+) -> Result<StatusCode> {
+    let channel = managed_channel(&app, &user, &id).await?;
+    if channel.archived {
+        let key = if channel.private {
+            private_key(channel._id)
+        } else {
+            channel.name.to_lowercase()
+        };
+        set_archived(&app, &channel, doc! { "archived": false, "name_key": key }).await?;
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn set_archived(app: &App, channel: &ChannelDoc, set: Document) -> Result<()> {
+    // Not if someone just renamed it or chose who sees it, because the key depends on that.
+    let filter = doc! { "_id": channel._id, "name": &channel.name, "private": channel.private };
+    let changed = channels(&app.db)
+        .find_one_and_update(filter, doc! { "$set": set })
+        .return_document(ReturnDocument::After)
+        .await
+        .map_err(name_taken)?
+        .ok_or(Error::Conflict(
+            "Someone else just changed this channel. Try again",
+        ))?;
+    show_changed(app, &changed).await
+}
+
 /// Shows a change of the channel itself to everyone in it.
 pub async fn show_changed(app: &App, channel: &ChannelDoc) -> Result<()> {
     let message = ServerMsg::ChannelChanged {
@@ -1098,8 +1336,9 @@ pub async fn delete_channel(
 
 /// The app shows a guild through its channels, so there has to be one that everyone sees.
 async fn check_not_last(db: &Database, channel: &ChannelDoc) -> Result<()> {
-    let public = doc! { "guild_id": channel.guild_id, "private": { "$ne": true } };
-    if !channel.private && channels(db).count_documents(public).await? <= 1 {
+    let not = doc! { "$ne": true };
+    let public = doc! { "guild_id": channel.guild_id, "private": &not, "archived": &not };
+    if !channel.private && !channel.archived && channels(db).count_documents(public).await? <= 1 {
         return Err(Error::Invalid(
             "A guild needs at least one channel that everyone sees",
         ));
@@ -1289,6 +1528,9 @@ pub struct NewMessage {
     /// Ids of files that were uploaded before.
     #[serde(default)]
     files: Vec<String>,
+    /// Chosen by the server, see `forward`.
+    #[serde(skip)]
+    forward: Option<MessageDoc>,
 }
 
 impl NewMessage {
@@ -1297,6 +1539,7 @@ impl NewMessage {
             body,
             parent_id: None,
             files: Vec::new(),
+            forward: None,
         }
     }
 }
@@ -1312,6 +1555,32 @@ pub async fn post_message(
     Path(channel): Path<String>,
     Json(input): Json<NewMessage>,
 ) -> Result<(StatusCode, Json<Message>)> {
+    let (id, name) = (user.id, user.name);
+    let author = Author { id, name };
+    let message = create(&app, author, parse_id(&channel)?, ObjectId::new(), input).await?;
+    Ok((StatusCode::CREATED, Json(message)))
+}
+
+#[derive(Deserialize)]
+pub struct Forward {
+    /// What to say about it. May be empty.
+    #[serde(default)]
+    body: String,
+    message_id: String,
+}
+
+/// Passes a message that the user can see on to this channel.
+pub async fn forward(
+    State(app): State<App>,
+    user: User,
+    Path(channel): Path<String>,
+    Json(input): Json<Forward>,
+) -> Result<(StatusCode, Json<Message>)> {
+    let original = visible_message(&app, &user, &input.message_id).await?;
+    let input = NewMessage {
+        forward: Some(original),
+        ..NewMessage::text(input.body)
+    };
     let (id, name) = (user.id, user.name);
     let author = Author { id, name };
     let message = create(&app, author, parse_id(&channel)?, ObjectId::new(), input).await?;
@@ -1339,8 +1608,9 @@ pub async fn create(
     let channel = open_channel_as(app, user.id, channel).await?;
     check_can_write(app, &channel, user.id).await?;
     let (to, channel_id) = (channel.audience(), channel._id);
-    let body = valid_body(&input.body, !input.files.is_empty())?;
-    let (mentions, everyone) = mentions_in(app, &channel, user.id, body).await?;
+    let has_more = !input.files.is_empty() || input.forward.is_some();
+    let body = valid_body(&input.body, has_more)?;
+    let mentioned = mentions_in(app, &channel, user.id, body).await?;
 
     let mut message = MessageDoc {
         _id: id,
@@ -1358,8 +1628,12 @@ pub async fn create(
         pinned_at: None,
         previews: Vec::new(),
         files: Vec::new(),
-        mentions,
-        everyone,
+        forwarded: None,
+        emoji: emoji_in(app, &channel, user.id, body).await?,
+        mentions: mentioned.people,
+        groups: mentioned.groups,
+        in_groups: mentioned.in_groups,
+        everyone: mentioned.everyone,
         reply_to: None,
     };
 
@@ -1379,7 +1653,22 @@ pub async fn create(
         message.parent_id = Some(parent._id);
         message.reply_to = Some(parent.author_id);
     }
-    message.files = files::attach(&app.db, user.id, channel_id, message._id, &input.files).await?;
+    if let Some(original) = input.forward {
+        let files = &original.files;
+        message.files = files::copy(&app.db, user.id, channel_id, message._id, files).await?;
+        // What was forwarded before is passed on as it is, without what was said about it.
+        message.forwarded = Some(original.forwarded.unwrap_or_else(|| Forwarded {
+            message_id: original._id.to_hex(),
+            channel_id: original.channel_id.to_hex(),
+            author_name: original.author_name,
+            body: original.body,
+            emoji: original.emoji,
+            created_at: original.created_at.timestamp_millis(),
+        }));
+    } else {
+        let files = &input.files;
+        message.files = files::attach(&app.db, user.id, channel_id, message._id, files).await?;
+    }
 
     let mut root_reply_count = None;
     if let Some(root_id) = message.root_id {
@@ -1418,37 +1707,79 @@ pub async fn create(
     Ok(message)
 }
 
+/// The guild emoji that someone can use in a channel. In conversations, that is what all of
+/// their guilds have.
+async fn emoji_for(app: &App, channel: &ChannelDoc, person: ObjectId) -> Result<Vec<Emoji>> {
+    match channel.guild_id {
+        Some(guild) => guild::emoji(&app.db, &[guild]).await,
+        None => guild::emoji(&app.db, &guild::of_user(&app.db, person).await?).await,
+    }
+}
+
+async fn emoji_in(
+    app: &App,
+    channel: &ChannelDoc,
+    author: ObjectId,
+    body: &str,
+) -> Result<Vec<Emoji>> {
+    if !body.contains(':') {
+        return Ok(Vec::new());
+    }
+    Ok(emoji::find(body, &emoji_for(app, channel, author).await?))
+}
+
+/// Who a message is for in particular.
+#[derive(Default)]
+struct Mentioned {
+    people: Vec<Mention>,
+    groups: Vec<Mention>,
+    in_groups: Vec<ObjectId>,
+    everyone: bool,
+}
+
 /// Who a message by this author in this channel mentions. For those who may not mention
-/// everyone, `@everyone` is only text.
+/// everyone, `@everyone` and the names of groups are only text.
 async fn mentions_in(
     app: &App,
     channel: &ChannelDoc,
     author: ObjectId,
     body: &str,
-) -> Result<(Vec<Mention>, bool)> {
+) -> Result<Mentioned> {
     if !body.contains('@') {
-        return Ok((Vec::new(), false));
+        return Ok(Mentioned::default());
     }
-    let (_, people) = reach(&app.db, channel).await?;
-    let people = guild::names(&app.db, people).await?.into_iter();
-    let people = people.filter_map(|(id, name)| {
-        let id = ObjectId::parse_str(id).ok()?;
-        Some(Mention { id, name })
-    });
-    let (mentions, everyone) = mention::find(body, people.collect());
-    let allowed = match channel.guild_id {
-        Some(guild) if everyone => {
-            let what = Permission::MentionEveryone;
-            guild::allows(&app.db, guild, &channel.rules, &[author], what).await?
+    let (_, audience) = reach(&app.db, channel).await?;
+    let people = guild::names(&app.db, audience.clone()).await?.into_iter();
+    let people: Vec<Mention> = people
+        .filter_map(|(id, name)| {
+            let id = ObjectId::parse_str(id).ok()?;
+            Some(Mention { id, name })
+        })
+        .collect();
+    let mut groups = Vec::new();
+    let mut allowed = true;
+    if let Some(guild) = channel.guild_id {
+        let what = Permission::MentionEveryone;
+        allowed = guild::allows(&app.db, guild, &channel.rules, &[author], what).await?;
+        if allowed {
+            groups = guild::groups(&app.db, guild).await?;
         }
-        _ => true,
-    };
-    Ok((mentions, everyone && allowed))
+    }
+    let names: Vec<Mention> = groups.iter().map(|(group, _)| group.clone()).collect();
+    let found = mention::find(body, &people, &names);
+    let members = groups.iter().filter(|(g, _)| found.groups.contains(g));
+    let members: HashSet<ObjectId> = members.flat_map(|(_, members)| members).copied().collect();
+    Ok(Mentioned {
+        in_groups: members.intersection(&audience).copied().collect(),
+        people: found.people,
+        groups: found.groups,
+        everyone: found.everyone && allowed,
+    })
 }
 
 /// Adds previews of the links in a message once they are there.
 fn add_previews(app: &App, to: To, message: &MessageDoc) {
-    let links = preview::links(&message.body);
+    let links = message.links();
     if links.is_empty() {
         return;
     }
@@ -1528,6 +1859,7 @@ async fn try_notify(
         place = format!(" in #{}{place}", channel.name);
     }
     to.remove(&message.author_id);
+    status::keep_reachable(&app.db, &mut to).await?;
     let marks: Vec<MarkDoc> = marks(&app.db)
         .find(doc! { "channel_id": channel._id, "level": { "$in": ["mentions", "none"] } })
         .await?
@@ -1542,7 +1874,10 @@ async fn try_notify(
         if level == Level::None {
             continue;
         }
-        if message.everyone || message.mentions.iter().any(|m| m.id == person) {
+        if message.everyone
+            || message.in_groups.contains(&person)
+            || message.mentions.iter().any(|m| m.id == person)
+        {
             mentioned.insert(person);
         } else if message.reply_to == Some(person) {
             answered.insert(person);
@@ -1578,9 +1913,10 @@ async fn try_notify(
     Ok(())
 }
 
-pub fn valid_body(body: &str, has_files: bool) -> Result<&str> {
+/// `has_more` says whether there is something in the message besides its text.
+pub fn valid_body(body: &str, has_more: bool) -> Result<&str> {
     let body = body.trim();
-    if body.is_empty() && !has_files {
+    if body.is_empty() && !has_more {
         return Err(Error::Invalid("Write something first"));
     }
     if body.chars().count() > MAX_BODY {
@@ -1604,14 +1940,19 @@ pub async fn edit_message(
     let channel = channel_of(&app, &user, id).await?;
     check_allowed(&app, &channel, user.id, Permission::Write).await?;
     let before = messages(&app.db).find_one(doc! { "_id": id }).await?;
-    let has_files = before.as_ref().is_some_and(|m| !m.files.is_empty());
-    let body = valid_body(&input.body, has_files)?;
+    let has_more = |m: &MessageDoc| !m.files.is_empty() || m.forwarded.is_some();
+    let body = valid_body(&input.body, before.as_ref().is_some_and(has_more))?;
     // Only for how it looks. Nobody is notified of a change.
-    let (mentions, everyone) = mentions_in(&app, &channel, user.id, body).await?;
-    let mentions = bson::serialize_to_bson(&mentions).map_err(|e| Error::Internal(e.into()))?;
-    let mut change = doc! {
-        "$set": { "body": body, "edited": true, "mentions": mentions, "everyone": everyone },
-    };
+    let mentioned = mentions_in(&app, &channel, user.id, body).await?;
+    let mut change = doc! { "$set": {
+        "body": body,
+        "edited": true,
+        "emoji": to_bson(&emoji_in(&app, &channel, user.id, body).await?)?,
+        "mentions": to_bson(&mentioned.people)?,
+        "groups": to_bson(&mentioned.groups)?,
+        "in_groups": mentioned.in_groups,
+        "everyone": mentioned.everyone,
+    } };
     let new_links = before.is_some_and(|m| preview::links(&m.body) != preview::links(body));
     if new_links {
         change.insert("$unset", doc! { "previews": "" });
@@ -1634,6 +1975,7 @@ pub async fn delete_message(
         "$set": { "body": "", "reactions": {}, "deleted": true },
         "$unset": {
             "pinned_at": "", "previews": "", "files": "", "mentions": "", "everyone": "",
+            "forwarded": "", "emoji": "", "groups": "", "in_groups": "",
         },
     };
     let id = parse_id(&id)?;
@@ -1714,11 +2056,25 @@ async fn change_reaction(
     Path((id, emoji)): Path<(String, String)>,
     operator: &str,
 ) -> Result<StatusCode> {
-    if !is_emoji(&emoji) {
+    let custom = emoji::is_reaction(&emoji);
+    if !custom && !is_emoji(&emoji) {
         return Err(Error::Invalid("That is not an emoji"));
     }
     let id = parse_id(&id)?;
     let channel = channel_of(&app, &user, id).await?;
+    check_not_archived(&channel)?;
+    // Reactions that are there can be joined and taken back in any case, also when the emoji is
+    // from a guild that this person is not in, or gone.
+    if custom {
+        let mut same = doc! { "_id": id };
+        same.insert(format!("reactions.{emoji}"), doc! { "$exists": true });
+        let known = emoji_for(&app, &channel, user.id).await?;
+        if !known.iter().any(|e| emoji::reaction(e) == emoji)
+            && messages(&app.db).find_one(same).await?.is_none()
+        {
+            return Err(Error::NotFound("That emoji does not exist"));
+        }
+    }
     let mut change = Document::new();
     change.insert(format!("reactions.{emoji}"), user.id);
     let mut update = Document::new();
@@ -1741,7 +2097,7 @@ async fn change_reaction(
 
 /// The emoji becomes a field name, so plain text and MongoDB's special characters must
 /// not get through. ASCII is only valid inside keycaps such as "1️⃣".
-fn is_emoji(s: &str) -> bool {
+pub fn is_emoji(s: &str) -> bool {
     let keycap = s.ends_with('\u{20e3}');
     !s.is_empty()
         && s.len() <= 40
@@ -1778,6 +2134,19 @@ mod tests {
         ] {
             assert!(!is_emoji(bad), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn ids_have_one_before() {
+        let before = |id: &str| just_before(ObjectId::parse_str(id).unwrap()).to_hex();
+        assert_eq!(
+            before("65a000000000000000000001"),
+            "65a000000000000000000000"
+        );
+        assert_eq!(
+            before("65a000000000000000010000"),
+            "65a00000000000000000ffff"
+        );
     }
 
     #[test]

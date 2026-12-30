@@ -1,0 +1,228 @@
+//! Emoji that people add to their guild.
+//!
+//! The guild has the list of names, and the pictures are stored on their own. Messages keep the
+//! ids of the emoji in them, so that they look the same wherever they are read.
+
+use axum::{
+    Json,
+    body::Bytes,
+    extract::{Path, Query, State},
+    http::{StatusCode, header},
+    response::IntoResponse,
+};
+use bson::{Binary, doc, oid::ObjectId, spec::BinarySubtype};
+use mongodb::{Collection, Database};
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    App,
+    auth::User,
+    chat::parse_id,
+    error::{Error, Result},
+    guild,
+    preview::{outside_code, rand_id},
+};
+
+/// The app makes pictures small before it sends them, except for animations.
+pub const MAX_SIZE: usize = 256 * 1024;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Emoji {
+    pub id: ObjectId,
+    /// Unique in the guild. Lowercase letters, digits, `_` and `-`.
+    pub name: String,
+}
+
+#[derive(Clone, Serialize)]
+pub struct EmojiJson {
+    id: String,
+    name: String,
+}
+
+impl From<&Emoji> for EmojiJson {
+    fn from(e: &Emoji) -> Self {
+        Self {
+            id: e.id.to_hex(),
+            name: e.name.clone(),
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct PictureDoc {
+    _id: ObjectId,
+    kind: String,
+    data: Binary,
+}
+
+fn pictures(db: &Database) -> Collection<PictureDoc> {
+    db.collection("emoji")
+}
+
+fn is_name(name: &str) -> bool {
+    (2..=32).contains(&name.len()) && name.bytes().all(is_in_name)
+}
+
+fn is_in_name(b: u8) -> bool {
+    b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-'
+}
+
+/// What the picture is, going by its first bytes.
+fn kind_of(data: &[u8]) -> Option<&'static str> {
+    if data.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some("image/png")
+    } else if data.starts_with(b"GIF8") {
+        Some("image/gif")
+    } else if data.starts_with(b"RIFF") && data.get(8..12) == Some(b"WEBP") {
+        Some("image/webp")
+    } else {
+        None
+    }
+}
+
+#[derive(Deserialize)]
+pub struct NewEmoji {
+    name: String,
+}
+
+/// Adds an emoji to a guild. The body is the picture.
+pub async fn add(
+    State(app): State<App>,
+    user: User,
+    Path(guild): Path<String>,
+    Query(input): Query<NewEmoji>,
+    data: Bytes,
+) -> Result<(StatusCode, Json<EmojiJson>)> {
+    let guild = guild::open_for_emoji(&app, &user, &guild).await?;
+    let name = input.name.to_ascii_lowercase();
+    if !is_name(&name) {
+        return Err(Error::Invalid(
+            "Use a name of 2 to 32 letters from a to z, digits, _ and -",
+        ));
+    }
+    if data.len() > MAX_SIZE {
+        return Err(Error::TooLarge("That picture is too large"));
+    }
+    let kind = kind_of(&data).ok_or(Error::Invalid("Emoji have to be PNG, GIF or WebP"))?;
+    let id = ObjectId::from_bytes(rand_id());
+    pictures(&app.db)
+        .insert_one(PictureDoc {
+            _id: id,
+            kind: kind.to_owned(),
+            data: Binary {
+                subtype: BinarySubtype::Generic,
+                bytes: data.to_vec(),
+            },
+        })
+        .await?;
+    let emoji = Emoji { id, name };
+    if let Err(e) = guild::add_emoji(&app, guild, &emoji).await {
+        pictures(&app.db).delete_one(doc! { "_id": id }).await?;
+        return Err(e);
+    }
+    Ok((StatusCode::CREATED, Json((&emoji).into())))
+}
+
+/// Deletes an emoji. Where it was used, its name is left.
+pub async fn remove(
+    State(app): State<App>,
+    user: User,
+    Path((guild, emoji)): Path<(String, String)>,
+) -> Result<StatusCode> {
+    let guild = guild::open_for_emoji(&app, &user, &guild).await?;
+    let id = parse_id(&emoji)?;
+    guild::remove_emoji(&app, guild, id).await?;
+    pictures(&app.db).delete_one(doc! { "_id": id }).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Only people who see an emoji somewhere get to know its random id.
+pub async fn picture(
+    State(app): State<App>,
+    _: User,
+    Path(id): Path<String>,
+) -> Result<impl IntoResponse> {
+    let picture = pictures(&app.db)
+        .find_one(doc! { "_id": parse_id(&id)? })
+        .await?
+        .ok_or(Error::NotFound("That emoji does not exist"))?;
+    let headers = [
+        (header::CONTENT_TYPE, picture.kind),
+        (
+            header::CACHE_CONTROL,
+            "private, max-age=31536000, immutable".to_owned(),
+        ),
+    ];
+    Ok((headers, picture.data.bytes))
+}
+
+/// The emoji in a message, which are written as `:name:`.
+pub fn find(body: &str, known: &[Emoji]) -> Vec<Emoji> {
+    let mut found: Vec<Emoji> = Vec::new();
+    for text in outside_code(body) {
+        for (at, _) in text.match_indices(':') {
+            let after = &text[at + 1..];
+            let Some((name, _)) = after.split_once(':') else {
+                break;
+            };
+            let name = name.to_ascii_lowercase();
+            if let Some(emoji) = known.iter().find(|e| e.name == name)
+                && !found.iter().any(|e| e.name == name)
+            {
+                found.push(emoji.clone());
+            }
+        }
+    }
+    found
+}
+
+/// What a reaction with such an emoji is stored as.
+pub fn reaction(emoji: &Emoji) -> String {
+    format!("{}:{}", emoji.name, emoji.id.to_hex())
+}
+
+/// Whether a reaction could be stored like this. It becomes a field name, so nothing else may
+/// get through.
+pub fn is_reaction(text: &str) -> bool {
+    text.split_once(':').is_some_and(|(name, id)| {
+        is_name(name) && ObjectId::parse_str(id).is_ok_and(|parsed| parsed.to_hex() == id)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_emoji() {
+        let known = ["party", "30", "ok-hand"].map(|name| Emoji {
+            id: ObjectId::new(),
+            name: name.to_owned(),
+        });
+        let names = |body: &str| {
+            let found = find(body, &known).into_iter().map(|e| e.name);
+            found.collect::<Vec<_>>().join(" ")
+        };
+        assert_eq!(names("a:Party::ok-hand: :party:"), "party ok-hand");
+        assert_eq!(names("b:x:party: `:30:` :nope:"), "party");
+        assert_eq!(names(": party: :party"), "");
+    }
+
+    #[test]
+    fn reactions_are_safe_as_field_names() {
+        let emoji = Emoji {
+            id: ObjectId::new(),
+            name: "ok_1".to_owned(),
+        };
+        assert!(is_reaction(&reaction(&emoji)));
+        let id = emoji.id.to_hex();
+        for bad in [
+            "ok_1".to_owned(),
+            format!("a.b:{id}"),
+            format!("$ab:{id}"),
+            format!("ok:{id}.x"),
+        ] {
+            assert!(!is_reaction(&bad), "{bad}");
+        }
+    }
+}
