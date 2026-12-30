@@ -113,7 +113,12 @@ function parse(body: string, quoted = false): Block[] {
 export function Formatted({ message }: { message: Message }) {
   const names = message.mentions.map((m) => m.name.toLowerCase());
   if (message.everyone) names.push('everyone');
-  return <div class="body">{showBlocks(parse(message.body), names)}</div>;
+  return <FormattedText body={message.body} names={names} />;
+}
+
+/** `names` are the people who are mentioned, in lowercase. */
+export function FormattedText({ body, names = [] }: { body: string; names?: string[] }) {
+  return <div class="body">{showBlocks(parse(body), names)}</div>;
 }
 
 function showBlocks(blocks: Block[], names: string[]): ComponentChildren {
@@ -155,12 +160,30 @@ function showInline(parts: Inline[]): ComponentChildren {
           </span>
         );
       }
-      case 'link':
+      case 'link': {
+        const message = store.linkedMessage(part.text);
+        if (message) {
+          return (
+            <a
+              key={i}
+              href={part.text}
+              onClick={(e) => {
+                // With these, the browser opens it in another tab or window.
+                if (e.ctrlKey || e.metaKey || e.shiftKey) return;
+                e.preventDefault();
+                void store.followLink(message);
+              }}
+            >
+              Link to a message
+            </a>
+          );
+        }
         return (
           <a key={i} href={part.text} target="_blank" rel="noopener noreferrer">
             {part.text}
           </a>
         );
+      }
       default: {
         const Tag = part.kind;
         return <Tag key={i}>{showInline(part.children)}</Tag>;

@@ -50,6 +50,13 @@ pub enum ServerMsg {
         channel_id: String,
         message_id: String,
     },
+    /// This user marked everything after this message as unread, perhaps on another device.
+    ChannelUnread {
+        channel_id: String,
+        message_id: String,
+        /// How much of it is meant for them.
+        pings: usize,
+    },
     /// This user chose what to be notified of, perhaps on another device.
     ChannelLevel {
         channel_id: String,

@@ -3,6 +3,7 @@ import type { ComponentChildren } from 'preact';
 import { useEffect, useLayoutEffect, useMemo, useRef } from 'preact/hooks';
 import type { Channel, Message } from './api';
 import { AttachButton, DropArea, Files, useUploads } from './files';
+import { copyLink, forward, ForwardedMessage } from './forward';
 import { FormatBar, Formatted, formatKey } from './format';
 import { Icon } from './icons';
 import { askTime, remind, when } from './later';
@@ -26,6 +27,9 @@ export function TextChannel({ channel }: { channel: Channel }) {
   const canWrite = store.may(channel, 'write');
   // A deleted message stays only while there are replies to hold together.
   const messages = store.messages.value.filter((m) => !m.deleted || m.reply_count > 0);
+  const readUntil = store.readUntil.value;
+  const firstNew =
+    readUntil && messages.find((m) => m.id > readUntil && m.author_id !== store.me.value?.id);
 
   useLayoutEffect(() => {
     const el = list.current!;
@@ -101,6 +105,7 @@ export function TextChannel({ channel }: { channel: Channel }) {
           return (
             <div key={m.id}>
               {(!previous || dayOf(previous) !== day) && <h2 class="day">{day}</h2>}
+              {m === firstNew && <h2 class="day new">New</h2>}
               <Root message={m} />
             </div>
           );
@@ -262,7 +267,11 @@ function MessageRow({ message, children }: { message: Message; children?: Compon
           ) : (
             <Formatted message={message} />
           )}
-          {message.files.length > 0 && <Files files={message.files} />}
+          {message.forwarded ? (
+            <ForwardedMessage message={message} />
+          ) : (
+            message.files.length > 0 && <Files files={message.files} />
+          )}
           {message.previews.length > 0 && <Previews message={message} />}
           <div class="message-actions">
             {canWrite && (
@@ -306,6 +315,20 @@ function MessageRow({ message, children }: { message: Message; children?: Compon
               <button onClick={() => remind(message.id)}>
                 <Icon name="clock" />
                 Remind me
+              </button>
+              {store.levelOf(channel.id) !== 'none' && (
+                <button onClick={() => store.markUnread(message)}>
+                  <Icon name="unread" />
+                  Mark as unread
+                </button>
+              )}
+              <button onClick={() => forward(message)}>
+                <Icon name="forward" />
+                Forward
+              </button>
+              <button onClick={() => copyLink(message)}>
+                <Icon name="link" />
+                Copy link
               </button>
               {(message.author_id === mine || store.may(channel, 'delete_messages')) && (
                 <button
@@ -402,7 +425,7 @@ function Composer({ channel, label, focus, main, editing, onSend, onCancel }: Co
   async function submit() {
     const el = input.current!;
     const something = () =>
-      el.value.trim() || uploads.list.value.length || editing?.files.length;
+      el.value.trim() || uploads.list.value.length || editing?.files.length || editing?.forwarded;
     if (!something() || busy.value) return;
     busy.value = true;
     suggestions.close();

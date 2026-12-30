@@ -609,10 +609,10 @@ test('the owner and admins manage a guild, others cannot', async ({ browser }) =
   await expect(message(bob.page, `rude ${id}`)).toBeVisible();
   await ada.context.request.post(`/api/channels/${text}/messages`, { data: { body: `kind ${id}` } });
   await openMenu(cem.page, `kind ${id}`);
-  await expect(cem.page.locator('.menu-list').getByRole('button')).toHaveText(['Pin', 'Save for later', 'Remind me']);
+  await expect(cem.page.locator('.menu-list').getByRole('button')).toHaveText(['Pin', 'Save for later', 'Remind me', 'Mark as unread', 'Forward', 'Copy link']);
   await cem.page.keyboard.press('Escape');
   await openMenu(bob.page, `rude ${id}`);
-  await expect(bob.page.locator('.menu-list').getByRole('button')).toHaveText(['Pin', 'Save for later', 'Remind me', 'Delete']);
+  await expect(bob.page.locator('.menu-list').getByRole('button')).toHaveText(['Pin', 'Save for later', 'Remind me', 'Mark as unread', 'Forward', 'Copy link', 'Delete']);
   await bob.page.keyboard.press('Escape');
   const { messages } = await (await cem.context.request.get(`/api/channels/${text}/messages`)).json();
   const [rude, kind] = messages.slice(-2).map((m: { id: string }) => `/api/messages/${m.id}`);
@@ -1040,7 +1040,7 @@ test('groups give their members more, and everyone can be given less', async ({ 
     .poll(async () => (await (await post(cem, 'hi @everyone')).json()).everyone)
     .toBe(false);
   await openMenu(cem.page, `mine ${id}`);
-  await expect(cem.page.locator('.menu-list').getByRole('button')).toHaveText(['Edit', 'Save for later', 'Remind me', 'Delete']);
+  await expect(cem.page.locator('.menu-list').getByRole('button')).toHaveText(['Edit', 'Save for later', 'Remind me', 'Mark as unread', 'Forward', 'Copy link', 'Delete']);
   await cem.page.keyboard.press('Escape');
   await settings.getByLabel('Write messages').uncheck();
   await expect(cem.page.getByText('You can read here, but not write.')).toBeVisible();
@@ -1678,6 +1678,132 @@ test('messages can be kept for later, with a reminder, or be sent later', async 
   await failed.getByRole('button', { name: 'Delete' }).click();
   await expect(failed).toHaveCount(0);
   expect((await mine(ada)).scheduled).toEqual([]);
+  expect([...ada.errors, ...bob.errors]).toEqual([]);
+});
+
+test('messages can be marked as unread, linked to and forwarded', async ({ browser }) => {
+  const { people, guild, name } = await newCrew(browser, 'ada', 'bob');
+  const [ada, bob] = people as [Person, Person];
+  const id = unique();
+  const crew = bob.page.getByRole('button', { name, exact: true });
+  const general = bob.page.getByRole('button', { name: 'general', exact: true });
+  const home = bob.page.getByRole('button', { name: 'Open Comms', exact: true });
+  const line = bob.page.locator('.day.new');
+  const shot = (page: Page, file: string) =>
+    process.env.SHOTS && page.screenshot({ path: `${process.env.SHOTS}/${file}.png` });
+
+  // Marked as unread, a channel stays so while it is open, also when more arrives.
+  await say(ada.page, `one ${id}`);
+  await say(ada.page, `@${bob.name}, two ${id}`);
+  await say(ada.page, `three ${id}`);
+  await expect(message(bob.page, `three ${id}`)).toBeVisible();
+  await expect(general).not.toHaveClass(/unread/);
+  await expect(line).toHaveCount(0);
+  await bob.page.waitForTimeout(500); // Telling the server what was read must not undo it.
+  await openMenu(bob.page, `three ${id}`);
+  await shot(bob.page, 'message-menu');
+  await bob.page.keyboard.press('Escape');
+  await act(bob.page, `one ${id}`, 'Mark as unread');
+  await expect(general).toHaveClass(/unread/);
+  await expect(general.locator('.pings')).toHaveText('1');
+  const firstNew = bob.page.locator('.messages > div').filter({ has: line });
+  await expect(firstNew).toContainText(`one ${id}`);
+  await say(ada.page, `four ${id}`);
+  await expect(message(bob.page, `four ${id}`)).toBeVisible();
+  await expect(general).toHaveClass(/unread/);
+  await shot(bob.page, 'unread');
+  const listed = (await (await bob.context.request.get('/api/channels')).json()).find(
+    (c: any) => c.guild_id === guild && c.kind === 'text',
+  );
+  expect(listed).toMatchObject({ unread: true, pings: 1 });
+  // Coming back to it reads it, and shows where the news starts.
+  await home.click();
+  await expect(crew).toHaveClass(/unread/);
+  const read = bob.page.waitForResponse(/\/read$/);
+  await crew.click();
+  await expect(crew).not.toHaveClass(/unread/);
+  await expect(firstNew).toContainText(`one ${id}`);
+  await read;
+  await say(bob.page, `five ${id}`);
+  await expect(line).toHaveCount(0);
+
+  // A link leads to the message, also to a reply, for those who can see it.
+  await reply(ada.page, `one ${id}`, `answer ${id}`);
+  await ada.context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await act(ada.page, `answer ${id}`, 'Copy link');
+  await expect(ada.page.getByRole('alert')).toContainText('Link copied');
+  const link = await ada.page.evaluate(() => navigator.clipboard.readText());
+  await say(ada.page, `look ${link}`);
+  await bob.page.getByRole('link', { name: 'Link to a message' }).click();
+  await expect(bob.page.getByText(`answer ${id}`)).toBeInViewport();
+  await home.click();
+  await expect(bob.page.getByText(`answer ${id}`)).toHaveCount(0);
+  await bob.page.goto(link);
+  await expect(bob.page.getByText(`answer ${id}`)).toBeInViewport();
+  expect(bob.page.url()).not.toContain('message=');
+  await home.click();
+  await expect(bob.page.getByRole('button', { name: 'Guild: Open Comms' })).toBeVisible();
+  const tab = await bob.context.newPage();
+  await tab.goto(link);
+  await expect(tab.getByText(`answer ${id}`)).toBeInViewport();
+  await tab.close();
+  await crew.click();
+  const eve = await newUser(browser, 'eve');
+  await eve.page.goto(link);
+  await expect(eve.page.getByRole('alert')).toHaveText('That message does not exist');
+
+  // Forwarding copies the text and the files, so the copy outlives the original.
+  await ada.page.locator('input[type=file]').last().setInputFiles({
+    name: `plan-${id}.txt`,
+    mimeType: 'text/plain',
+    buffer: Buffer.from('the plan'),
+  });
+  await say(ada.page, `see **plan** ${id}`);
+  const forwardTo = async (who: Person, row: string, to: string, comment: string) => {
+    const own = who.page.locator('article').filter({ hasText: row }).last();
+    await own.hover();
+    await own.getByRole('button', { name: 'More', exact: true }).click();
+    await who.page.locator('.menu-list').getByRole('button', { name: 'Forward' }).click();
+    const dialog = who.page.getByRole('dialog', { name: 'Forward message' });
+    await dialog.getByLabel('Find a channel or person').fill(to);
+    await dialog.getByRole('radio').first().check();
+    await dialog.getByLabel('Say something about it').fill(comment);
+    await shot(who.page, 'forward');
+    await dialog.getByRole('button', { name: 'Forward' }).click();
+    await expect(dialog).toBeHidden();
+  };
+  await forwardTo(bob, `plan-${id}.txt`, eve.name, `for you ${id}`);
+  await eve.page.getByRole('button', { name: 'Direct messages' }).click();
+  const got = eve.page.locator('article').filter({ hasText: `for you ${id}` });
+  await expect(got.locator('.forwarded')).toContainText(ada.name);
+  await expect(got.locator('.forwarded strong').last()).toHaveText('plan');
+  // Eve is not in that guild, and is not told its name.
+  await expect(got).not.toContainText('general');
+  const sent = await (await ada.context.request.get(`/api/channels/${listed.id}/messages`)).json();
+  const original = sent.messages.find((m: any) => m.body.startsWith('see **plan**'));
+  await ada.context.request.delete(`/api/messages/${original.id}`);
+  const file = await got.getByRole('link', { name: `plan-${id}.txt` }).getAttribute('href');
+  const download = await eve.context.request.get(file!);
+  expect(await download.text()).toBe('the plan');
+  await shot(eve.page, 'forwarded');
+
+  // Forwarded once more, it still says who wrote it. The text can be found.
+  await forwardTo(eve, `for you ${id}`, 'general', '');
+  const { messages: found } = await (await eve.context.request.get(`/api/search?text=plan+${id}`)).json();
+  expect(found.map((m: any) => [m.body, m.forwarded.author_name])).toEqual([
+    ['', ada.name],
+    [`for you ${id}`, ada.name],
+  ]);
+
+  // Nobody gets at messages in this way that they cannot see.
+  const own = (await (await eve.context.request.get('/api/channels')).json())[0].id;
+  const secret = sent.messages[0].id;
+  const steal = await eve.context.request.post(`/api/channels/${own}/forwards`, { data: { message_id: secret } });
+  expect(steal.status()).toBe(404);
+  expect((await eve.context.request.get(`/api/messages/${secret}`)).status()).toBe(404);
+  expect((await eve.context.request.put(`/api/messages/${secret}/unread`)).status()).toBe(404);
+  const intrude = await eve.context.request.post(`/api/channels/${listed.id}/forwards`, { data: { message_id: found[0].id } });
+  expect(intrude.status()).toBe(404);
   expect([...ada.errors, ...bob.errors]).toEqual([]);
 });
 

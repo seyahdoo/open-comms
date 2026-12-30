@@ -5,6 +5,7 @@ import { api, type Participant } from './api';
 import { ChannelIcon, ChannelSettings, PinnedMessages, Topic } from './channel';
 import * as device from './device';
 import { Conversations, NewChat, NoConversation } from './direct';
+import { ForwardDialog } from './forward';
 import { codeIn, GuildHeader, GuildRail, Invite, invitedWith, NoGuild } from './guilds';
 import { Icon } from './icons';
 import { TimeDialog } from './later';
@@ -176,6 +177,7 @@ function Sidebar() {
     <div class="sidebar">
       <GuildRail />
       <TimeDialog />
+      <ForwardDialog />
       <nav class="guild-side" aria-label="Channels">
         <div class="brand">
           {guild ? (

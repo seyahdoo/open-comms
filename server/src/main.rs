@@ -182,8 +182,12 @@ async fn main() -> anyhow::Result<()> {
         )
         .route(
             "/messages/{id}",
-            patch(chat::edit_message).delete(chat::delete_message),
+            get(chat::get_message)
+                .patch(chat::edit_message)
+                .delete(chat::delete_message),
         )
+        .route("/messages/{id}/unread", put(chat::mark_unread))
+        .route("/channels/{id}/forwards", post(chat::forward))
         .route("/messages/{id}/replies", get(chat::list_replies))
         .route("/messages/{id}/pin", put(chat::pin).delete(chat::unpin))
         .route("/messages/{id}/previews", delete(chat::remove_previews))

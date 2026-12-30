@@ -53,6 +53,15 @@ replies to you are counted on the channel and its guild. Editing a message notif
 The bell on top of a channel or conversation chooses what you are notified of there: every message, only
 mentions and replies to you, or nothing. With "Nothing" it does not show up as unread either.
 
+### Reading, linking and forwarding
+
+The menu of a message can mark it as unread, together with everything after it. The channel then stays unread
+until you open it again, and a line shows where the new messages start.
+
+"Copy link" gives an address that leads to the message, for those who can see it. "Forward" puts a copy of the
+message, with its files, in another channel or conversation. The copy stays when the original is changed or
+deleted. It says who wrote the message, and where only to people who can see that channel.
+
 ### Files
 
 A message can have up to 10 files, from the button next to the input, by pasting, or by dropping them on the
@@ -262,6 +271,7 @@ docker compose -p open-comms-test down -v
 | `web/src/guilds.tsx` | The list of guilds, their settings and invites |
 | `web/src/groups.tsx` | What everyone and the groups in a guild may do |
 | `web/src/channel.tsx` | The settings, members and pinned messages of a channel |
+| `web/src/forward.tsx` | Links to messages, and forwarding them |
 | `web/src/direct.tsx` | Direct messages and group chats |
 | `web/src/device.ts` | Installing the app, and turning on notifications |
 | `web/public/sw.js` | Shows the notifications, also while the app is closed |

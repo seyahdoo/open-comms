@@ -913,6 +913,21 @@ dialog.wide {
   text-align: center;
 }
 
+.day.new {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding-block: 4px;
+  color: var(--accent);
+}
+
+.day.new::before,
+.day.new::after {
+  flex: 1;
+  border-top: 1px solid;
+  content: '';
+}
+
 .message {
   display: flex;
   gap: 10px;
@@ -1006,6 +1021,25 @@ div.body ol {
 
 .message.for-us > .message-main > .message-own {
   box-shadow: inset 3px 0 var(--accent);
+}
+
+.forwarded {
+  max-width: 620px;
+  margin: 4px 0 2px;
+  padding: 6px 12px;
+  border-left: 3px solid var(--line);
+}
+
+.forwarded figcaption {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 6px;
+}
+
+.forwarded figcaption .icon,
+.forwarded small {
+  color: var(--dim);
 }
 
 .previews {

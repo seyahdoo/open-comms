@@ -106,8 +106,24 @@ impl MessageDoc {
         if !self.body.is_empty() {
             return self.body.clone();
         }
+        if let Some(forwarded) = self.forwarded.as_ref().filter(|f| !f.body.is_empty()) {
+            return format!("{}: {}", forwarded.author_name, forwarded.body);
+        }
         let names: Vec<&str> = self.files.iter().map(|f| f.name.as_str()).collect();
         names.join(", ")
+    }
+
+    /// The links in it that get a preview.
+    fn links(&self) -> Vec<String> {
+        let mut links = preview::links(&self.body);
+        if let Some(forwarded) = &self.forwarded {
+            for link in preview::links(&forwarded.body) {
+                if links.len() < preview::MAX_LINKS && !links.contains(&link) {
+                    links.push(link);
+                }
+            }
+        }
+        links
     }
 }
 
@@ -164,6 +180,9 @@ pub struct MessageDoc {
     previews: Vec<Preview>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     files: Vec<Attachment>,
+    /// The message that this one passes on. Its files are copied to `files`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    forwarded: Option<Forwarded>,
     /// Who is mentioned by name.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     mentions: Vec<Mention>,
@@ -173,6 +192,18 @@ pub struct MessageDoc {
     /// Who wrote the message that this one replies to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     reply_to: Option<ObjectId>,
+}
+
+/// What a message was like when it was forwarded. Later changes of it do not matter.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Forwarded {
+    message_id: String,
+    /// The app only names the channel to those who can see it.
+    channel_id: String,
+    author_name: String,
+    body: String,
+    /// In milliseconds.
+    created_at: i64,
 }
 
 #[derive(Clone, Serialize)]
@@ -214,6 +245,8 @@ pub struct OwnChannel {
     level: Level,
     /// Sorts conversations by their newest message.
     last_message: Option<String>,
+    /// Newer messages than this one are unread.
+    read: String,
 }
 
 #[derive(Clone, Serialize)]
@@ -233,6 +266,7 @@ pub struct Message {
     pinned: bool,
     previews: Vec<Preview>,
     files: Vec<Attachment>,
+    forwarded: Option<Forwarded>,
     mentions: Vec<Member>,
     everyone: bool,
     reply_to: Option<String>,
@@ -298,6 +332,7 @@ impl From<MessageDoc> for Message {
             pinned: m.pinned_at.is_some(),
             previews: m.previews,
             files: m.files,
+            forwarded: m.forwarded,
             mentions: m
                 .mentions
                 .into_iter()
@@ -665,6 +700,7 @@ pub async fn list_channels(State(app): State<App>, user: User) -> Result<Json<Ve
         pings: pings.get(&c._id).copied().unwrap_or_default(),
         level: level(c),
         last_message: c.last_message.map(|id| id.to_hex()),
+        read: seen(c).to_hex(),
     });
     Ok(Json(own.collect()))
 }
@@ -776,6 +812,65 @@ pub async fn mark_read(
         app.bus.send(To::person(user.id), &message);
     }
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// Makes a message and everything after it unread again.
+pub async fn mark_unread(
+    State(app): State<App>,
+    user: User,
+    Path(id): Path<String>,
+) -> Result<StatusCode> {
+    let id = parse_id(&id)?;
+    let channel = channel_of(&app, &user, id).await?;
+    let read = just_before(id);
+    marks(&app.db)
+        .update_one(
+            doc! { "user_id": user.id, "channel_id": channel._id },
+            doc! { "$set": { "read": read } },
+        )
+        .upsert(true)
+        .await?;
+    let pings = count_pings(&app.db, user.id, [(&channel, read)].into_iter()).await?;
+    let message = ServerMsg::ChannelUnread {
+        channel_id: channel._id.to_hex(),
+        message_id: read.to_hex(),
+        pings: pings.get(&channel._id).copied().unwrap_or_default(),
+    };
+    app.bus.send(To::person(user.id), &message);
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// The largest id that is smaller than this one. Ids sort in the order of their messages.
+fn just_before(id: ObjectId) -> ObjectId {
+    let mut bytes = id.bytes();
+    for byte in bytes.iter_mut().rev() {
+        let borrow = *byte == 0;
+        *byte = byte.wrapping_sub(1);
+        if !borrow {
+            break;
+        }
+    }
+    ObjectId::from_bytes(bytes)
+}
+
+/// A single message, for those who follow a link to it.
+pub async fn get_message(
+    State(app): State<App>,
+    user: User,
+    Path(id): Path<String>,
+) -> Result<Json<Message>> {
+    Ok(Json(visible_message(&app, &user, &id).await?.into()))
+}
+
+/// Finds a message that is not deleted, provided the user can see it.
+async fn visible_message(app: &App, user: &User, id: &str) -> Result<MessageDoc> {
+    let missing = || Error::NotFound("That message does not exist");
+    let id = ObjectId::parse_str(id).map_err(|_| missing())?;
+    channel_of(app, user, id).await?;
+    let message = messages(&app.db)
+        .find_one(doc! { "_id": id, "deleted": { "$ne": true } })
+        .await?;
+    message.ok_or_else(missing)
 }
 
 async fn set_read(
@@ -1289,6 +1384,9 @@ pub struct NewMessage {
     /// Ids of files that were uploaded before.
     #[serde(default)]
     files: Vec<String>,
+    /// Chosen by the server, see `forward`.
+    #[serde(skip)]
+    forward: Option<MessageDoc>,
 }
 
 impl NewMessage {
@@ -1297,6 +1395,7 @@ impl NewMessage {
             body,
             parent_id: None,
             files: Vec::new(),
+            forward: None,
         }
     }
 }
@@ -1312,6 +1411,32 @@ pub async fn post_message(
     Path(channel): Path<String>,
     Json(input): Json<NewMessage>,
 ) -> Result<(StatusCode, Json<Message>)> {
+    let (id, name) = (user.id, user.name);
+    let author = Author { id, name };
+    let message = create(&app, author, parse_id(&channel)?, ObjectId::new(), input).await?;
+    Ok((StatusCode::CREATED, Json(message)))
+}
+
+#[derive(Deserialize)]
+pub struct Forward {
+    /// What to say about it. May be empty.
+    #[serde(default)]
+    body: String,
+    message_id: String,
+}
+
+/// Passes a message that the user can see on to this channel.
+pub async fn forward(
+    State(app): State<App>,
+    user: User,
+    Path(channel): Path<String>,
+    Json(input): Json<Forward>,
+) -> Result<(StatusCode, Json<Message>)> {
+    let original = visible_message(&app, &user, &input.message_id).await?;
+    let input = NewMessage {
+        forward: Some(original),
+        ..NewMessage::text(input.body)
+    };
     let (id, name) = (user.id, user.name);
     let author = Author { id, name };
     let message = create(&app, author, parse_id(&channel)?, ObjectId::new(), input).await?;
@@ -1339,7 +1464,8 @@ pub async fn create(
     let channel = open_channel_as(app, user.id, channel).await?;
     check_can_write(app, &channel, user.id).await?;
     let (to, channel_id) = (channel.audience(), channel._id);
-    let body = valid_body(&input.body, !input.files.is_empty())?;
+    let has_more = !input.files.is_empty() || input.forward.is_some();
+    let body = valid_body(&input.body, has_more)?;
     let (mentions, everyone) = mentions_in(app, &channel, user.id, body).await?;
 
     let mut message = MessageDoc {
@@ -1358,6 +1484,7 @@ pub async fn create(
         pinned_at: None,
         previews: Vec::new(),
         files: Vec::new(),
+        forwarded: None,
         mentions,
         everyone,
         reply_to: None,
@@ -1379,7 +1506,21 @@ pub async fn create(
         message.parent_id = Some(parent._id);
         message.reply_to = Some(parent.author_id);
     }
-    message.files = files::attach(&app.db, user.id, channel_id, message._id, &input.files).await?;
+    if let Some(original) = input.forward {
+        let files = &original.files;
+        message.files = files::copy(&app.db, user.id, channel_id, message._id, files).await?;
+        // What was forwarded before is passed on as it is, without what was said about it.
+        message.forwarded = Some(original.forwarded.unwrap_or_else(|| Forwarded {
+            message_id: original._id.to_hex(),
+            channel_id: original.channel_id.to_hex(),
+            author_name: original.author_name,
+            body: original.body,
+            created_at: original.created_at.timestamp_millis(),
+        }));
+    } else {
+        let files = &input.files;
+        message.files = files::attach(&app.db, user.id, channel_id, message._id, files).await?;
+    }
 
     let mut root_reply_count = None;
     if let Some(root_id) = message.root_id {
@@ -1448,7 +1589,7 @@ async fn mentions_in(
 
 /// Adds previews of the links in a message once they are there.
 fn add_previews(app: &App, to: To, message: &MessageDoc) {
-    let links = preview::links(&message.body);
+    let links = message.links();
     if links.is_empty() {
         return;
     }
@@ -1578,9 +1719,10 @@ async fn try_notify(
     Ok(())
 }
 
-pub fn valid_body(body: &str, has_files: bool) -> Result<&str> {
+/// `has_more` says whether there is something in the message besides its text.
+pub fn valid_body(body: &str, has_more: bool) -> Result<&str> {
     let body = body.trim();
-    if body.is_empty() && !has_files {
+    if body.is_empty() && !has_more {
         return Err(Error::Invalid("Write something first"));
     }
     if body.chars().count() > MAX_BODY {
@@ -1604,8 +1746,8 @@ pub async fn edit_message(
     let channel = channel_of(&app, &user, id).await?;
     check_allowed(&app, &channel, user.id, Permission::Write).await?;
     let before = messages(&app.db).find_one(doc! { "_id": id }).await?;
-    let has_files = before.as_ref().is_some_and(|m| !m.files.is_empty());
-    let body = valid_body(&input.body, has_files)?;
+    let has_more = |m: &MessageDoc| !m.files.is_empty() || m.forwarded.is_some();
+    let body = valid_body(&input.body, before.as_ref().is_some_and(has_more))?;
     // Only for how it looks. Nobody is notified of a change.
     let (mentions, everyone) = mentions_in(&app, &channel, user.id, body).await?;
     let mentions = bson::serialize_to_bson(&mentions).map_err(|e| Error::Internal(e.into()))?;
@@ -1634,6 +1776,7 @@ pub async fn delete_message(
         "$set": { "body": "", "reactions": {}, "deleted": true },
         "$unset": {
             "pinned_at": "", "previews": "", "files": "", "mentions": "", "everyone": "",
+            "forwarded": "",
         },
     };
     let id = parse_id(&id)?;
@@ -1778,6 +1921,19 @@ mod tests {
         ] {
             assert!(!is_emoji(bad), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn ids_have_one_before() {
+        let before = |id: &str| just_before(ObjectId::parse_str(id).unwrap()).to_hex();
+        assert_eq!(
+            before("65a000000000000000000001"),
+            "65a000000000000000000000"
+        );
+        assert_eq!(
+            before("65a000000000000000010000"),
+            "65a00000000000000000ffff"
+        );
     }
 
     #[test]

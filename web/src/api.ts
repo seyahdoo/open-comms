@@ -81,6 +81,8 @@ export interface OwnChannel extends Channel {
   level: Level;
   /** Id of the newest message. */
   last_message: string | null;
+  /** Messages with a larger id than this are unread. */
+  read: string;
 }
 
 export interface Reaction {
@@ -111,6 +113,16 @@ export interface Attachment {
   height: number | null;
 }
 
+/** What a message was like when it was forwarded. */
+export interface Forwarded {
+  message_id: string;
+  /** We may not be able to see that channel. */
+  channel_id: string;
+  author_name: string;
+  body: string;
+  created_at: number;
+}
+
 export interface Message {
   id: string;
   channel_id: string;
@@ -126,7 +138,9 @@ export interface Message {
   reactions: Reaction[];
   pinned: boolean;
   previews: Preview[];
+  /** When there is a forwarded message, these are its files. */
   files: Attachment[];
+  forwarded: Forwarded | null;
   /** Who is mentioned by name. */
   mentions: User[];
   everyone: boolean;
@@ -176,6 +190,7 @@ export type ServerMsg =
   | { type: 'channel_changed'; channel: Channel }
   | { type: 'channel_deleted'; channel_id: string }
   | { type: 'channel_read'; channel_id: string; message_id: string }
+  | { type: 'channel_unread'; channel_id: string; message_id: string; pings: number }
   | { type: 'channel_level'; channel_id: string; level: Level }
   | { type: 'message_created'; message: Message; root_reply_count: number | null }
   | { type: 'message_changed'; message: Message; root_reply_count: number | null }
@@ -352,6 +367,8 @@ export const api = {
   channels: () => call<OwnChannel[]>('GET', '/channels'),
   markRead: (channel: string, message: string) =>
     call<void>('PUT', `/channels/${channel}/read`, { message_id: message }),
+  /** Makes a message and everything after it unread. */
+  markUnread: (message: string) => call<void>('PUT', `/messages/${message}/unread`),
   setLevel: (channel: string, level: Level) =>
     call<void>('PUT', `/channels/${channel}/notifications`, { level }),
   createChannel: (guild: string, name: string, kind: 'text' | 'voice') =>
@@ -374,6 +391,9 @@ export const api = {
   replies: (root: string) => call<Message[]>('GET', `/messages/${root}/replies`),
   post: (channel: string, body: string, files: string[], parent?: string) =>
     call<Message>('POST', `/channels/${channel}/messages`, { body, files, parent_id: parent }),
+  message: (id: string) => call<Message>('GET', `/messages/${id}`),
+  forward: (channel: string, message: string, body: string) =>
+    call<Message>('POST', `/channels/${channel}/forwards`, { message_id: message, body }),
   later: () => call<Later>('GET', '/later'),
   save: (id: string, remindAt: Date | null) =>
     call<void>('PUT', `/messages/${id}/saved`, { remind_at: remindAt?.getTime() }),
