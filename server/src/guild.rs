@@ -40,6 +40,10 @@ use crate::{
 
 const MAX_GROUPS: i32 = 25;
 const MAX_SOUNDS: usize = 50;
+/// What a group can have. The app knows what each looks like in its themes.
+const COLORS: [&str; 10] = [
+    "red", "orange", "yellow", "green", "teal", "blue", "indigo", "purple", "pink", "brown",
+];
 
 /// Something that people can be allowed to do in a guild.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -174,6 +178,9 @@ struct GroupDoc {
     name_key: String,
     permissions: Permissions,
     members: Vec<ObjectId>,
+    /// One of `COLORS`, for the names of its members. Empty for none.
+    #[serde(default)]
+    color: String,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -364,6 +371,7 @@ pub struct Group {
     name: String,
     permissions: Permissions,
     member_ids: Vec<String>,
+    color: String,
 }
 
 impl From<GroupDoc> for Group {
@@ -372,6 +380,7 @@ impl From<GroupDoc> for Group {
             id: g._id.to_hex(),
             name: g.name,
             permissions: g.permissions,
+            color: g.color,
             member_ids: g.members.iter().map(|id| id.to_hex()).collect(),
         }
     }
@@ -818,6 +827,7 @@ pub async fn add_private_group(
         name_key: format!("private {number}"),
         permissions: Permissions::new(),
         members: people.to_vec(),
+        color: String::new(),
     };
     guilds(db)
         .update_one(
@@ -1086,6 +1096,7 @@ pub async fn create_group(
         name_key,
         permissions: input.permissions,
         members: Vec::new(),
+        color: String::new(),
     };
     // The filter also counts groups that others are adding at this moment.
     let last = format!("groups.{}", MAX_GROUPS - 1);
@@ -1115,6 +1126,8 @@ async fn open_group(app: &App, user: &User, id: &str, group: &str) -> Result<(Gu
 pub struct GroupChange {
     name: Option<String>,
     permissions: Option<Permissions>,
+    /// Empty for none.
+    color: Option<String>,
 }
 
 pub async fn update_group(
@@ -1140,6 +1153,12 @@ pub async fn update_group(
         check_guild_wide(permissions)?;
         set.insert("groups.$.permissions", to_bson(permissions)?);
     }
+    if let Some(color) = &input.color {
+        if !color.is_empty() && !COLORS.contains(&color.as_str()) {
+            return Err(Error::Invalid("That is not one of the colours"));
+        }
+        set.insert("groups.$.color", color);
+    }
     if set.is_empty() {
         return Err(Error::Invalid("There is nothing to change"));
     }
@@ -1156,6 +1175,10 @@ pub async fn update_group(
         }
         if let Some(permissions) = &input.permissions {
             note_permissions(&app, &guild, &user, who, &before.permissions, permissions).await;
+        }
+        if input.color.is_some_and(|color| color != before.color) {
+            let what = format!("changed the colour of the group {who}");
+            log::note(&app, guild._id, &user, what).await;
         }
     }
     Ok(StatusCode::NO_CONTENT)
@@ -1487,6 +1510,7 @@ mod tests {
             name_key: "helpers".to_owned(),
             permissions: [Permission::DeleteMessages, Permission::Write].into(),
             members: vec![helper],
+            color: String::new(),
         });
         let who = |guild: &GuildDoc, what| {
             [owner, admin, helper, member].map(|person| guild.allows(person, what))

@@ -10,7 +10,7 @@ import { type Microphone, needsFilter, openMicrophone, updateFilter } from './mi
 import { send } from './socket';
 import * as sound from './sound';
 import { changeSettings, settings, type SoundSettings } from './sound-settings';
-import { channels, notify, select, selectedId, speaking } from './store';
+import { channels, notify, select, shownId, speaking } from './store';
 
 export type Status = 'idle' | 'connecting' | 'connected' | 'reconnecting';
 
@@ -234,7 +234,7 @@ function updateMicrophone() {
 /** Joins another channel in place of the current one, with everything that is turned on. */
 function moveTo(id: string) {
   if (channelId.value === id) return;
-  if (selectedId.value === channelId.value) void select(id);
+  if (shownId.value === channelId.value) void select(id);
   channelId.value = id;
   attempts = 0;
   notify(`A moderator moved you to ${channels.value.find((c) => c.id === id)?.name ?? 'another channel'}`);

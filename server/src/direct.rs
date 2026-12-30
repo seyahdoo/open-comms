@@ -97,6 +97,7 @@ pub async fn open(
         members,
         opened_by: vec![user.id],
         slow_seconds: 0,
+        tags: Vec::new(),
         section_id: None,
         archived: false,
         last_message: None,

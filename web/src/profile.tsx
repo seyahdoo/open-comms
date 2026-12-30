@@ -3,6 +3,7 @@
 import { useSignal } from '@preact/signals';
 import { useRef } from 'preact/hooks';
 import { api, type Presence } from './api';
+import { Problem, useAction } from './confirm';
 import * as store from './store';
 
 /** A stable color per name. */
@@ -139,5 +140,40 @@ export function PictureChoice() {
         }}
       />
     </section>
+  );
+}
+
+/** What others see when they click our name. */
+export function BioChoice() {
+  const { error, busy, run } = useAction();
+  const bio = store.people.value.get(store.me.value!.name)?.bio ?? '';
+
+  function submit(e: SubmitEvent) {
+    e.preventDefault();
+    const text = String(new FormData(e.currentTarget as HTMLFormElement).get('bio'));
+    void run(async () => {
+      await api.setBio(text.replaceAll('\r\n', '\n'));
+      store.notify('Saved');
+    });
+  }
+
+  return (
+    // Starts anew when it changes, perhaps on another device.
+    <form class="bio-choice" onSubmit={submit} key={bio}>
+      <label>
+        About you
+        <textarea
+          name="bio"
+          rows={3}
+          maxLength={300}
+          placeholder="Others see this when they click your name"
+          defaultValue={bio}
+        />
+      </label>
+      <Problem text={error.value} />
+      <button class="link" disabled={busy.value}>
+        Save
+      </button>
+    </form>
   );
 }

@@ -13,7 +13,7 @@ interface Props {
   /** Whether to say where each was written. */
   places?: boolean;
   /** Runs before a message is shown in its channel. */
-  onOpen: () => void;
+  onOpen?: () => void;
 }
 
 export function FoundMessages({ messages, empty, places = false, onOpen }: Props) {
@@ -29,20 +29,22 @@ export function FoundMessages({ messages, empty, places = false, onOpen }: Props
   );
 }
 
-export function FoundMessage(props: { message: Message; place: boolean; onOpen: () => void }) {
+export function FoundMessage(props: { message: Message; place: boolean; onOpen?: () => void }) {
   const { message, place, onOpen } = props;
   return (
     <button
       class="found-message"
       onClick={() => {
-        onOpen();
+        onOpen?.();
         void store.show(message);
       }}
     >
       <Avatar name={message.author_name} />
       <span class="message-main">
         <span class="meta">
-          <strong title={message.author_name}>{store.authorOf(message)}</strong>
+          <strong class={store.tintOf(message)} title={message.author_name}>
+            {store.authorOf(message)}
+          </strong>
           <small>{new Date(message.created_at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}</small>
         </span>
         {place && <small class="place">{store.placeOf(message.channel_id)}</small>}

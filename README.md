@@ -11,6 +11,8 @@ for what it is meant to do.
 - **Forums and events:** channels in which every topic is a post of its own, and a calendar for each guild.
 - **Voice and video:** relayed by the server, with cameras, and screen, window and audio sharing. With a volume
   for each person, push to talk and a soundboard.
+- **Finding your way:** an inbox with everything unread and all mentions, search, and Ctrl+J to go to a channel by
+  typing its name.
 - **App:** can be installed on phones and computers, with notifications for new messages and, if wanted, for
   people joining a voice channel.
 - **Accounts:** by invite only, with a name and a password. Only the author can edit a message. The owner and
@@ -87,6 +89,19 @@ replies to you are counted on the channel and its guild. Editing a message notif
 The bell on top of a channel or conversation chooses what you are notified of there: every message, only
 mentions and replies to you, or nothing. With "Nothing" it does not show up as unread either.
 
+### Inbox
+
+The inbox, on top of the bar on the left, has everything you have not read in all guilds and conversations on one
+page, those with mentions first. It shows the newest 15 messages of each channel. A click on one leads to it, and
+"Mark as read" is for what you do not want to open. Channels set to "Nothing" are left out. "Mentions" lists
+everything that mentioned you or replied to you, also after you have read it.
+
+### Going to a channel
+
+Ctrl+J (⌘J on a Mac) or "Jump to…" above the channels opens a channel, a conversation or a person when you type part of
+the name. The name of the guild counts too, so `general chess` finds #general in the guild "Chess". Before you type,
+it lists what is new and what was used last.
+
 ### Reading, linking and forwarding
 
 The menu of a message can mark it as unread, together with everything after it. The channel then stays unread
@@ -116,8 +131,12 @@ sent. A clip is a file like any other: a minute of voice takes about 0.5 MB, a m
 
 A forum is a kind of channel for topics that should not get lost in one long conversation. Everything written
 there is a post with a title, and the replies are inside it. The list shows the posts with the latest reply
-first. Notifications, permissions, search and archiving work as in text channels, but posts cannot be
+first, or the newest posts, or those with the most replies; every device remembers its choice. Notifications, permissions, search and archiving work as in text channels, but posts cannot be
 scheduled. The kind of a channel cannot be changed later.
+
+A forum can have up to 20 tags, such as "Bug" or "Answered", which are made in its settings. A post can have up to 5
+of them. Its author chooses them, and those who may change channels can change them later too. A click on a tag above
+the posts shows only the posts that have it.
 
 ### Events
 
@@ -127,6 +146,11 @@ event, with a start, a place or a voice channel, and optionally an end. Who says
 turned on. They are told as well when the event gets a new time or is cancelled. Whoever planned it can change
 or cancel it, and so can those who may change the guild's settings. An event in a voice channel is only
 shown to people who see that channel. Events disappear from the list when they are over.
+
+An event can repeat every day, every weekday, every week, every two weeks or every month, until a last day if there
+is one. The list shows the next time only, and moves on when that is over. Who is coming stays coming every time,
+and is reminded every time. "Skip once" leaves out the next time. The hour stays the same in the time zone of whoever
+planned it when the clocks change, and an event on the 31st is on the last day of shorter months.
 
 ### Calls
 
@@ -177,7 +201,12 @@ A click on your name lets you choose a picture. The dot next to people shows whe
 means online, half yellow means that they have not had the app on screen for 5 minutes, and an empty one means
 that they do not have it open. While someone writes, the others in the channel see it below the input.
 
-The same window sets a status, such as "In a meeting", which can go away by itself.
+The same window sets a status, such as "In a meeting", which can go away by itself. It also has room for a few words
+about you. Others see them when they click your name in a message or in the list of members, together with your
+groups in that guild.
+
+"Theme" there chooses the colours of the app: light, dark, one of seven others, or whatever the system uses. The choice
+is for one device, so a phone and a computer can look different.
 
 "Do not disturb" there stops the notifications on all your devices, once until a time you choose, or every day
 between two times. The hours follow the time zone of the device you set them on. Others see a moon next to your
@@ -236,6 +265,9 @@ What members may do is chosen under "Permissions" in the guild's window. "Everyo
 do. Groups, such as "Moderators", allow the people in them more. Someone in several groups may do what any
 of them allows; a group cannot take away what everyone may do. Changes count at once, also for a call that
 someone is in.
+
+A group can have a colour, which the names of its members get in that guild. For someone in several groups, the first
+one in the list that has a colour counts.
 
 The settings of a channel can choose who may write, pin, mention everyone and groups or delete messages there, or join
 its calls: the same people as in the rest of the guild, everyone, or only some groups. For an announcements
@@ -447,19 +479,21 @@ docker compose -p open-comms-test down -v
 | `server/src/guild/deletion.rs` | Deleting a guild with all that is in it |
 | `server/src/log.rs` | The log of what the owner, admins and moderators did |
 | `server/src/chat.rs` | Channels, messages, replies, reactions |
+| `server/src/chat/inbox.rs` | What someone has not read yet, and where they were mentioned |
+| `server/src/chat/forum.rs` | The posts of a forum, and their tags |
 | `server/src/direct.rs` | Direct messages and group chats, which are channels without a guild |
 | `server/src/mention.rs` | Finds who a message mentions |
 | `server/src/emoji.rs` | The emoji and stickers that guilds have added |
 | `server/src/sound.rs` | The soundboards of guilds |
 | `server/src/poll.rs` | Polls in messages |
 | `server/src/gif.rs` | Checks GIFs, which the app gets from KLIPY itself |
-| `server/src/calendar.rs` | Events of guilds, and their reminders |
+| `server/src/calendar.rs` | Events of guilds, how they repeat, and their reminders |
 | `server/src/call.rs` | Ringing in conversations, and moderating calls |
 | `server/src/preview.rs` | Previews of the pages that messages link to |
 | `server/src/section.rs` | Sections that channels are sorted under |
 | `server/src/files.rs` | Files in messages |
 | `server/src/search.rs` | Finds messages |
-| `server/src/profile.rs` | Profile pictures, and who is online |
+| `server/src/profile.rs` | Profile pictures, what people say about themselves, and who is online |
 | `server/src/status.rs` | Statuses, and times without notifications |
 | `server/src/later.rs` | Saved messages, reminders and scheduled messages |
 | `server/src/push.rs` | Notifications for devices that do not have the app on screen |
@@ -476,6 +510,11 @@ docker compose -p open-comms-test down -v
 | `web/src/channel.tsx` | The settings, members and pinned messages of a channel |
 | `web/src/text.tsx` | A text channel: messages, replies and the input |
 | `web/src/forum.tsx` | A forum: its posts, and one of them |
+| `web/src/tags.tsx` | The tags of a forum and its posts |
+| `web/src/inbox.tsx` | The page with everything unread and all mentions |
+| `web/src/jump.tsx` | Going to a channel or person by name |
+| `web/src/person.tsx` | What others see of someone when they click the name |
+| `web/src/theme.tsx`, `web/public/theme.js` | Choosing the colours of the app, and applying them before it shows up |
 | `web/src/calendar.tsx` | The events of a guild |
 | `web/src/stickers.tsx` | Choosing stickers and GIFs |
 | `web/src/forward.tsx` | Links to messages, and forwarding them |
@@ -505,8 +544,7 @@ conflicting offers to untangle. All media uses a single UDP port.
   Android. The screen stays on at the ear, because web apps cannot turn it off.
 - Searching goes through the messages one by one. Among 300,000 of them, common words were found at once and
   rare ones took 2 seconds. Millions would need a search index.
-- Forums have no tags, and their posts cannot be sorted in another way.
-- Events happen once. One that takes place every week has to be planned each time.
+- One time of a repeating event cannot be moved. Skip it, and plan a single event instead.
 - Before going back to a version from before there were forums, delete all forums: it cannot start with them.
 - Files are passed on as they are. Photos can contain the place where they were taken.
 - Clips are sent the way the browser recorded them. Most record MP4, which plays everywhere. Firefox records

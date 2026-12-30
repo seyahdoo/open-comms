@@ -2,12 +2,13 @@
 
 import { useSignal } from '@preact/signals';
 import { useLayoutEffect, useRef } from 'preact/hooks';
-import type { Channel, Message, NewMessage } from './api';
+import type { Channel, Message, NewMessage, PostSort } from './api';
 import { plain } from './format';
 import { Icon } from './icons';
 import { SlowMode } from './moderation';
 import { Avatar, Typing } from './profile';
 import * as store from './store';
+import { PostTags, PostTagsBar, TagChoice } from './tags';
 import { Composer, MessageRow, ReadOnly, Replies, useReplyTree } from './text';
 
 export function ForumChannel({ channel }: { channel: Channel }) {
@@ -21,30 +22,95 @@ export function ForumChannel({ channel }: { channel: Channel }) {
   );
 }
 
+const SORTS: [PostSort, string][] = [
+  ['active', 'Latest reply'],
+  ['new', 'Newest post'],
+  ['replies', 'Most replies'],
+];
+
+/** What decides the place of a post, before its id. */
+const PLACE: Record<PostSort, (post: Message) => string | number> = {
+  active: (post) => post.active ?? post.id,
+  new: (post) => post.id,
+  replies: (post) => post.reply_count,
+};
+
+/** The other way round than usual, because the greatest are first. */
+function compare<T>(a: T, b: T): number {
+  return a === b ? 0 : a < b ? 1 : -1;
+}
+
 function Posts({ channel }: { channel: Channel }) {
   const writing = useSignal(false);
   const title = useSignal('');
+  const tags = useSignal<string[]>([]);
+  const sort = store.postSort.value;
+  // Someone may have deleted it in the meantime.
+  const tag = channel.tags.find((t) => t.id === store.postTag.value)?.id ?? null;
+  const place = PLACE[sort];
   const canWrite = store.may(channel, 'write');
   const posts = store.messages.value
-    .filter((m) => !m.deleted || m.reply_count > 0)
-    .sort((a, b) => ((a.active ?? a.id) < (b.active ?? b.id) ? 1 : -1));
+    .filter((m) => (!m.deleted || m.reply_count > 0) && (!tag || m.tags.includes(tag)))
+    .sort((a, b) => compare(place(a), place(b)) || compare(a.id, b.id));
   const readUntil = store.readUntil.value;
 
-  const send = (input: NewMessage) => store.postMessage(channel.id, { ...input, title: title.value });
+  // Without its tag, the list has to show the other posts as well.
+  useLayoutEffect(() => {
+    if (store.postTag.value && !tag) void store.listPosts(sort, null);
+  }, [tag]);
+
+  const send = (input: NewMessage) => store.postMessage(channel.id, { ...input, title: title.value, tags: tags.value });
 
   return (
     <>
       <div class="posts">
-        {canWrite && !writing.value && (
-          <button class="primary" onClick={() => (writing.value = true)}>
-            New post
-          </button>
+        <div class="posts-head">
+          {canWrite && !writing.value && (
+            <button
+              class="primary"
+              onClick={() => {
+                tags.value = tag ? [tag] : [];
+                writing.value = true;
+              }}
+            >
+              New post
+            </button>
+          )}
+          <label>
+            Sort by
+            <select
+              value={sort}
+              onChange={(e) => void store.listPosts(e.currentTarget.value as PostSort, tag)}
+            >
+              {SORTS.map(([value, label]) => (
+                <option key={value} value={value}>
+                  {label}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+        {channel.tags.length > 0 && (
+          <div class="tags" role="group" aria-label="Only posts with">
+            {[{ id: null, name: 'All' }, ...channel.tags].map(({ id, name }) => (
+              <button
+                key={id}
+                class="tag"
+                aria-pressed={id === tag}
+                onClick={() => void store.listPosts(sort, id)}
+              >
+                {name}
+              </button>
+            ))}
+          </div>
         )}
-        {!posts.length && !store.loading.value && <p class="empty">Nothing here yet.</p>}
+        {!posts.length && !store.loading.value && (
+          <p class="empty">{tag ? 'No post has this tag.' : 'Nothing here yet.'}</p>
+        )}
         <ul aria-label="Posts">
           {posts.map((post) => (
             <li key={post.id}>
-              <PostButton post={post} isNew={!!readUntil && (post.active ?? post.id) > readUntil} />
+              <PostButton channel={channel} post={post} isNew={!!readUntil && (post.active ?? post.id) > readUntil} />
             </li>
           ))}
         </ul>
@@ -71,6 +137,7 @@ function Posts({ channel }: { channel: Channel }) {
                 Cancel
               </button>
             </div>
+            <TagChoice channel={channel} chosen={tags.value} onChange={(next) => (tags.value = next)} />
             <Composer
               main
               channel={channel}
@@ -94,7 +161,7 @@ function Posts({ channel }: { channel: Channel }) {
   );
 }
 
-function PostButton({ post, isNew }: { post: Message; isNew: boolean }) {
+function PostButton({ channel, post, isNew }: { channel: Channel; post: Message; isNew: boolean }) {
   const active = store.timeOf(post.active ?? post.id);
   const blocked = store.blocked.value.has(post.author_id);
   const about = blocked ? '' : plain(post.body);
@@ -105,6 +172,7 @@ function PostButton({ post, isNew }: { post: Message; isNew: boolean }) {
       <span class="message-main">
         <strong class="name">{title ?? 'Deleted post'}</strong>
         {about && <span class="about">{about}</span>}
+        <PostTags channel={channel} post={post} />
         <small>
           {post.pinned && <Icon name="pin" />}
           {!post.deleted && !blocked && `${store.authorOf(post)} · `}
@@ -141,6 +209,7 @@ function Post({ channel, post }: { channel: Channel; post: Message }) {
         </button>
         <h2>{post.title ?? 'Deleted post'}</h2>
       </div>
+      <PostTagsBar channel={channel} post={post} />
       <div
         class="messages post-messages"
         ref={list}

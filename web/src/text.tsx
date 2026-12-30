@@ -15,6 +15,7 @@ import { Menu } from './menu';
 import { SlowMode, whyNot } from './moderation';
 import { PollButton, PollView } from './poll';
 import { Previews } from './previews';
+import { showPerson } from './person';
 import { Avatar, Typing } from './profile';
 import { StatusSigns } from './status';
 import { PictureMessage, StickerButton } from './stickers';
@@ -269,7 +270,16 @@ export function MessageRow({ message, children }: { message: Message; children?:
       <div class="message-main">
         <div class="message-own">
           <div class="meta">
-            <strong title={message.author_name}>{author}</strong>
+            <strong title={message.author_name}>
+              <button
+                class={`person-name ${store.tintOf(message)}`}
+                onClick={() =>
+                  showPerson({ id: message.author_id, name: message.author_name }, store.guildOf(channel))
+                }
+              >
+                {author}
+              </button>
+            </strong>
             <StatusSigns name={message.author_name} />
             <time dateTime={sent.toISOString()} title={sent.toLocaleString()}>
               {sent.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}

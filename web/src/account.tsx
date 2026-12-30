@@ -7,10 +7,11 @@ import { encode } from 'uqr';
 import { api, type Device } from './api';
 import { BlockedPeople } from './block';
 import { ConfirmInputs, confirmationIn, Problem, Section, useAction, useSecurity } from './confirm';
-import { Avatar, PictureChoice } from './profile';
+import { Avatar, BioChoice, PictureChoice } from './profile';
 import { CodeInput, RESET } from './sign-in';
 import { QuietChoice, StatusChoice, StatusSigns } from './status';
 import * as store from './store';
+import { ThemeChoice } from './theme';
 
 export function Account() {
   const dialog = useRef<HTMLDialogElement>(null);
@@ -49,9 +50,13 @@ export function Account() {
       <dialog ref={dialog} aria-label="Account" onClose={closed}>
         <div class="forms">
           <PictureChoice />
+          <BioChoice />
           <StatusChoice />
           {visible.value && <QuietChoice />}
           <div class="account-settings">
+            {section('Theme', () => (
+              <ThemeChoice />
+            ))}
             {section('Password', () => (
               <PasswordForm onDone={close} />
             ))}

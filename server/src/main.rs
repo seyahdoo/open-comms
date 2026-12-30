@@ -197,6 +197,7 @@ async fn main() -> anyhow::Result<()> {
             "/me/picture",
             put(profile::set_picture).delete(profile::remove_picture),
         )
+        .route("/me/bio", put(profile::set_bio))
         .route("/me/status", put(status::set).delete(status::clear))
         .route("/me/delete", post(account::delete))
         .route("/blocks", get(block::list))
@@ -298,6 +299,7 @@ async fn main() -> anyhow::Result<()> {
             "/events/{id}",
             put(calendar::update).delete(calendar::cancel),
         )
+        .route("/events/{id}/skip", post(calendar::skip))
         .route(
             "/events/{id}/going",
             put(calendar::go).delete(calendar::stay_away),
@@ -318,7 +320,10 @@ async fn main() -> anyhow::Result<()> {
             "/channels/{id}/messages",
             get(chat::list_messages).post(chat::post_message),
         )
-        .route("/channels/{id}/posts", get(chat::list_posts))
+        .route("/channels/{id}/posts", get(chat::forum::list_posts))
+        .route("/messages/{id}/tags", put(chat::forum::set_tags))
+        .route("/unread", get(chat::inbox::unread))
+        .route("/mentions", get(chat::inbox::mentions))
         .route(
             "/messages/{id}",
             get(chat::get_message)
