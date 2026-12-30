@@ -108,7 +108,7 @@ async fn run(app: App, user: User, socket: WebSocket) {
                         continue;
                     }
                     let voice = app.sfu.rooms(user.id, &[id]);
-                    Message::Text(encode(&ServerMsg::GuildJoined { guild, voice }))
+                    Message::Text(encode(&ServerMsg::GuildJoined { guild: *guild, voice }))
                 }
                 Ok(Event::Left { user: who, id }) if who == user.id => {
                     let Ok(now) = guild::of_user(&app.db, user.id).await else { break };

@@ -95,7 +95,7 @@ fn pictures(db: &Database) -> Collection<PictureDoc> {
 }
 
 /// Everyone who sees this user somewhere, including the user.
-async fn known(db: &Database, user: ObjectId) -> mongodb::error::Result<HashSet<ObjectId>> {
+pub async fn known(db: &Database, user: ObjectId) -> mongodb::error::Result<HashSet<ObjectId>> {
     let acquaintances = guild::acquaintances(db, user).await?.into_iter();
     let mut known: HashSet<ObjectId> = acquaintances
         .filter_map(|m| ObjectId::parse_str(m.id).ok())
@@ -180,6 +180,15 @@ async fn replace_picture(app: &App, user: ObjectId, new: Option<ObjectId>) -> Re
     }
     show(app, user).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// For an account that is being deleted.
+pub async fn forget_picture(db: &Database, user: ObjectId) -> mongodb::error::Result<()> {
+    let found = profiles(db).find_one(doc! { "_id": user }).await?;
+    if let Some(id) = found.and_then(|p| p.picture) {
+        pictures(db).delete_one(doc! { "_id": id }).await?;
+    }
+    Ok(())
 }
 
 /// Only people who see someone get to know the random id of their picture.

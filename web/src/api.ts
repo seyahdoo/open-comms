@@ -55,6 +55,31 @@ export interface Guild {
   emoji: CustomEmoji[];
   /** From top to bottom. */
   sections: Section[];
+  /** Who can only read for now. Goes away by itself when it is over. */
+  timeouts: { user_id: string; until: number }[];
+  /** What people are called here, where that is not their name. */
+  nicknames: { user_id: string; name: string }[];
+}
+
+export interface Ban {
+  user_id: string;
+  name: string;
+  /** Who did it. */
+  by: string;
+  /** May be empty. */
+  reason: string;
+  at: number;
+}
+
+/** Something that someone did to a guild. */
+export interface LogEntry {
+  id: string;
+  by: string;
+  /** The rest of the sentence. */
+  what: string;
+  /** May be empty. */
+  reason: string;
+  at: number;
 }
 
 /** A heading that channels are sorted under. */
@@ -80,6 +105,8 @@ export type Permission =
   | 'delete_messages'
   | 'manage_channels'
   | 'remove_people'
+  | 'ban_people'
+  | 'time_out'
   | 'manage_guild'
   | 'manage_emoji'
   /** Only for single channels. */
@@ -113,6 +140,8 @@ export interface Channel {
   section_id: string | null;
   /** Whether it can only be read. */
   archived: boolean;
+  /** How long to wait between two messages. 0 when slow mode is off. */
+  slow_seconds: number;
 }
 
 export interface NewChannel {
@@ -151,6 +180,8 @@ export interface OwnChannel extends Channel {
   last_message: string | null;
   /** Messages with a larger id than this are unread. */
   read: string;
+  /** Seconds until we can write again in slow mode, if it holds for us. */
+  slow_left: number;
 }
 
 export interface Reaction {
@@ -257,6 +288,7 @@ export type ServerMsg =
   | { type: 'hello'; session: number; voice: VoiceRoom[]; max_upload: number }
   | { type: 'guild_joined'; guild: Guild; voice: VoiceRoom[] }
   | { type: 'later_changed'; reminder: string | null }
+  | { type: 'blocks_changed' }
   | { type: 'person_changed'; person: Person }
   | { type: 'typing'; channel_id: string; user_id: string }
   | { type: 'guild_left'; guild_id: string }
@@ -451,6 +483,11 @@ export const api = {
   signOutDevice: (id: string) => call<void>('DELETE', `/devices/${id}`),
   signOutOthers: () => call<void>('DELETE', '/devices'),
   logout: () => call<void>('POST', '/logout'),
+  deleteAccount: (confirmation: Confirmation) => call<void>('POST', '/me/delete', confirmation),
+  /** Whom we have blocked. */
+  blocked: () => call<User[]>('GET', '/blocks'),
+  setBlocked: (person: string, on: boolean) =>
+    call<void>(on ? 'PUT' : 'DELETE', `/blocks/${person}`),
 
   pushKey: () => call<{ key: string }>('GET', '/push'),
   subscribe: (subscription: PushSubscriptionJSON, voice: boolean) =>
@@ -489,8 +526,28 @@ export const api = {
     channel.guild_id && !channel.private ? api.guildMembers(channel.guild_id) : channel.members,
   setRole: (guild: string, member: string, role: Role) =>
     call<void>('PUT', `/guilds/${guild}/members/${member}/role`, { role }),
-  removeMember: (guild: string, member: string) =>
-    call<void>('DELETE', `/guilds/${guild}/members/${member}`),
+  /** Reasons are only for the log. */
+  removeMember: (guild: string, member: string, reason: string) =>
+    call<void>('DELETE', `/guilds/${guild}/members/${member}?${new URLSearchParams({ reason })}`),
+  timeOut: (guild: string, member: string, minutes: number, reason: string) =>
+    call<void>('PUT', `/guilds/${guild}/members/${member}/timeout`, { minutes, reason }),
+  endTimeout: (guild: string, member: string) =>
+    call<void>('DELETE', `/guilds/${guild}/members/${member}/timeout`),
+  /** An empty name removes it. */
+  setNickname: (guild: string, member: string, name: string) =>
+    call<void>('PUT', `/guilds/${guild}/members/${member}/nickname`, { name }),
+  bans: (guild: string) => call<Ban[]>('GET', `/guilds/${guild}/bans`),
+  ban: (guild: string, member: string, reason: string) =>
+    call<void>('PUT', `/guilds/${guild}/bans/${member}`, { reason }),
+  unban: (guild: string, person: string) => call<void>('DELETE', `/guilds/${guild}/bans/${person}`),
+  /** The newest entries first. */
+  log: (guild: string, before?: string) =>
+    call<{ entries: LogEntry[]; has_more: boolean }>(
+      'GET',
+      `/guilds/${guild}/log${before ? `?before=${before}` : ''}`,
+    ),
+  deleteGuild: (guild: string, confirmation: Confirmation) =>
+    call<void>('POST', `/guilds/${guild}/delete`, confirmation),
   openInvites: (guild: string) => call<{ count: number }>('GET', `/guilds/${guild}/invites`),
   cancelInvites: (guild: string) => call<void>('DELETE', `/guilds/${guild}/invites`),
   invite: (guild: string) => call<{ code: string }>('POST', `/guilds/${guild}/invites`),
@@ -513,7 +570,10 @@ export const api = {
     call<void>('PUT', `/channels/${channel}/notifications`, { level }),
   createChannel: (input: NewChannel) => call<Channel>('POST', '/channels', input),
   /** An empty section is none. */
-  updateChannel: (channel: string, change: { name?: string; topic?: string; section_id?: string }) =>
+  updateChannel: (
+    channel: string,
+    change: { name?: string; topic?: string; section_id?: string; slow_seconds?: number },
+  ) =>
     call<void>('PATCH', `/channels/${channel}`, change),
   setArchived: (channel: string, on: boolean) =>
     call<void>(on ? 'PUT' : 'DELETE', `/channels/${channel}/archive`),

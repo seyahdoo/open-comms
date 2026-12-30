@@ -76,29 +76,91 @@ export function roleIn(guild: Guild, member: string | undefined): Role {
   return guild.admin_ids.includes(member ?? '') ? 'admin' : 'member';
 }
 
+/** Until when someone can only read in a guild, if that is so. */
+export function timedOut(guild: Guild | undefined, member: string | undefined): number | undefined {
+  if (!guild || roleIn(guild, member) !== 'member') return undefined;
+  return guild.timeouts.find((t) => t.user_id === member)?.until;
+}
+
 /** Whether someone may do something in a guild. */
 export function allows(guild: Guild, member: string | undefined, what: Permission): boolean {
+  if (roleIn(guild, member) !== 'member') return true;
+  if (timedOut(guild, member)) return false;
   return (
-    roleIn(guild, member) !== 'member' ||
     guild.everyone.includes(what) ||
     guild.groups.some((g) => g.member_ids.includes(member ?? '') && g.permissions.includes(what))
   );
 }
+
+export const guildOf = (channel: Channel | undefined): Guild | undefined =>
+  guilds.value.find((g) => g.id === channel?.guild_id);
+
+/** What someone is called in a guild. */
+export function calledIn(guild: Guild | undefined, person: string, name: string): string {
+  return guild?.nicknames.find((n) => n.user_id === person)?.name ?? name;
+}
+
+/** What someone is called in a channel. */
+export const calledAt = (channel: string, person: string, name: string) =>
+  calledIn(guildOf(channels.value.find((c) => c.id === channel)), person, name);
+
+export const authorOf = (message: Message) =>
+  calledAt(message.channel_id, message.author_id, message.author_name);
+
+/** The ids of people that we have blocked. */
+export const blocked = signal<ReadonlySet<string>>(new Set());
+
+async function loadBlocked() {
+  blocked.value = new Set((await api.blocked()).map((p) => p.id));
+}
+
+/** The other person in a conversation between two. */
+export const partnerIn = (channel: Channel) =>
+  channel.kind === 'direct' ? channel.members.find((m) => m.id !== me.value?.id) : undefined;
+
+const hasBlocked = (channel: Channel) => blocked.value.has(partnerIn(channel)?.id ?? '');
+
+export async function setBlocked(person: { id: string; name: string }, on: boolean) {
+  const question = `Block ${person.name}? You can no longer write to each other alone, and you get no notifications of what they do. They are not told.`;
+  if (on && !confirm(question)) return;
+  await attempt(() => api.setBlocked(person.id, on));
+}
+
+/** Whether we may react to messages in a channel. */
+export const mayReact = (channel: Channel) =>
+  !channel.archived && !hasBlocked(channel) && !timedOut(guildOf(channel), me.value?.id);
 
 /**
  * Whether we may do something in a channel. In conversations outside of guilds,
  * everyone may do the usual things. The server checks it again.
  */
 export function may(channel: Channel, what: Permission): boolean {
-  if (channel.guild_id === null) return what !== 'delete_messages';
+  if (channel.guild_id === null) {
+    return what !== 'delete_messages' && !(what === 'write' && hasBlocked(channel));
+  }
   if (channel.archived && ['write', 'voice', 'pin', 'mention_everyone'].includes(what)) return false;
   const home = guilds.value.find((g) => g.id === channel.guild_id);
   if (!home) return false;
   const own = me.value?.id ?? '';
   const rule = channel.rules.find((r) => r.permission === what);
   if (!rule || roleIn(home, own) !== 'member') return allows(home, own, what);
+  if (timedOut(home, own)) return false;
   const { everyone, group_ids: chosen } = rule;
   return everyone || home.groups.some((g) => chosen.includes(g.id) && g.member_ids.includes(own));
+}
+
+/** When we last wrote something in slow mode, by channel, in milliseconds. */
+const wroteAt = signal<ReadonlyMap<string, number>>(new Map());
+
+/** Whether we have to wait between two messages in a channel. */
+export const isSlow = (channel: Channel) =>
+  channel.slow_seconds > 0 && !may(channel, 'delete_messages') && !manages(channel);
+
+/** How many seconds are left until we can write again. */
+export function slowLeft(channel: Channel): number {
+  const wrote = wroteAt.value.get(channel.id);
+  if (!wrote || !isSlow(channel)) return 0;
+  return Math.max(0, Math.ceil((wrote + channel.slow_seconds * 1000 - Date.now()) / 1000));
 }
 
 /** On phones, whether the list of guilds and channels is showing. */
@@ -130,6 +192,7 @@ export function isForUs(message: Message): boolean {
   const own = me.value?.id;
   return (
     message.author_id !== own &&
+    !blocked.value.has(message.author_id) &&
     (message.everyone ||
       message.reply_to === own ||
       message.in_groups.includes(own ?? '') ||
@@ -145,7 +208,7 @@ export function stateOf(channel: Channel): string {
 
 function noteNews(message: Message) {
   const { channel_id: id } = message;
-  if (levelOf(id) === 'none') return;
+  if (levelOf(id) === 'none' || blocked.value.has(message.author_id)) return;
   batch(() => {
     if (id === selectedId.value && document.hidden && !unread.value.has(id)) {
       readUntil.value = lastRead.get(id) ?? null;
@@ -286,7 +349,7 @@ export async function signOut() {
   void device.dropSubscription();
 }
 
-function signedOut() {
+export function signedOut() {
   voice.leave();
   disconnect();
   batch(() => {
@@ -309,6 +372,8 @@ function signedOut() {
     later.value = { saved: [], scheduled: [] };
     people.value = new Map();
     typing.value = new Map();
+    blocked.value = new Set();
+    wroteAt.value = new Map();
   });
 }
 
@@ -469,6 +534,11 @@ function noteState(list: OwnChannel[]) {
   unread.value = new Set([...unread.value, ...list.filter((c) => c.unread).map((c) => c.id)]);
   pings.value = new Map([...pings.value, ...list.map((c) => [c.id, c.pings] as const)]);
   levels.value = new Map([...levels.value, ...list.map((c) => [c.id, c.level] as const)]);
+  const wrote = (c: OwnChannel) => Date.now() - (c.slow_seconds - c.slow_left) * 1000;
+  wroteAt.value = new Map([
+    ...wroteAt.value,
+    ...list.filter((c) => c.slow_left > 0).map((c) => [c.id, wrote(c)] as const),
+  ]);
   latest.value = new Map([
     ...latest.value,
     ...list.flatMap((c) => (c.last_message ? [[c.id, c.last_message] as const] : [])),
@@ -739,12 +809,23 @@ function onServerMessage(msg: ServerMsg) {
       if (msg.reminder) notify(msg.reminder);
       void loadLater();
       break;
+    case 'blocks_changed':
+      void attempt(async () => {
+        await loadBlocked();
+        // What they wrote is no longer news, or is again.
+        const all = await api.channels();
+        batch(() => {
+          unread.value = new Set();
+          noteState(all);
+        });
+      });
+      break;
     case 'person_changed':
       news?.push(msg.person);
       people.value = new Map(people.value).set(msg.person.name, msg.person);
       break;
     case 'typing': {
-      if (msg.user_id === me.value?.id) break;
+      if (msg.user_id === me.value?.id || blocked.value.has(msg.user_id)) break;
       const who = [...people.value.values()].find((p) => p.id === msg.user_id);
       if (who) setTyping(msg.channel_id, who.name, true);
       break;
@@ -803,6 +884,7 @@ function onServerMessage(msg: ServerMsg) {
         noteNews(message);
         markRead();
       } else {
+        wroteAt.value = new Map(wroteAt.value).set(message.channel_id, Date.now());
         // Whoever answers has read what was there.
         noteRead(message.channel_id);
         if (message.channel_id === selectedId.value) readUntil.value = null;
@@ -856,7 +938,9 @@ function leaveForbiddenCall() {
   if (!channel || may(channel, 'voice')) return;
   voice.leave();
   notify(
-    channel.archived
+    timedOut(guildOf(channel), me.value?.id)
+      ? 'You left the call because you are timed out'
+      : channel.archived
       ? `The call ended because ${channel.name} was archived`
       : `You are no longer allowed to join calls in ${channel.name}`,
   );
@@ -867,6 +951,7 @@ async function resync() {
   void attempt(loadPeople);
   void loadLater();
   const worked = await attempt(async () => {
+    await loadBlocked();
     const [allGuilds, allChannels] = await Promise.all([api.guilds(), api.channels()]);
     batch(() => {
       guilds.value = allGuilds;

@@ -1,14 +1,17 @@
 // The list of guilds, and everything that is about a guild as a whole.
 
 import { signal, useSignal } from '@preact/signals';
+import type { ComponentChildren } from 'preact';
 import { useEffect, useRef } from 'preact/hooks';
-import { api, type Guild, type Role, type User } from './api';
+import { api, type Guild, type User } from './api';
+import { Section } from './confirm';
 import { DirectButton } from './direct';
 import { GuildEmoji } from './emoji';
-import { canRemove, GroupNames, Groups } from './groups';
+import { GroupNames, Groups } from './groups';
 import { Icon } from './icons';
 import { LaterButton } from './later';
 import { PingCount } from './mention';
+import { Bans, DeleteGuild, Log, MemberActions, NicknameForm, powersOver, TimedOut } from './moderation';
 import { Avatar, hueOf } from './profile';
 import { ManageChannels } from './sections';
 import { StatusSigns } from './status';
@@ -174,6 +177,8 @@ export function GuildHeader({ guild }: { guild: Guild }) {
   const invites = useSignal(0);
   /** The member whose actions are showing. */
   const chosen = useSignal<string | null>(null);
+  /** The title of the section that is open. */
+  const openSection = useSignal<string | null>(null);
   const error = useSignal('');
   const me = store.me.value!.id;
   const role = store.roleIn(guild, me);
@@ -196,6 +201,7 @@ export function GuildHeader({ guild }: { guild: Guild }) {
 
   function open() {
     chosen.value = null;
+    openSection.value = null;
     dialog.current?.showModal();
     void run(load);
   }
@@ -206,11 +212,6 @@ export function GuildHeader({ guild }: { guild: Guild }) {
     void run(() => api.updateGuild(guild.id, { name }));
   }
 
-  function setRole(member: User, next: Role) {
-    if (next === 'owner' && !confirm(`Make ${member.name} the owner? You become an admin.`)) return;
-    void run(() => api.setRole(guild.id, member.id, next));
-  }
-
   function write(member: User) {
     void run(async () => {
       await store.openChat([member.id]);
@@ -218,13 +219,15 @@ export function GuildHeader({ guild }: { guild: Guild }) {
     });
   }
 
-  function remove(member: User) {
-    if (!confirm(`Remove ${member.name} from ${guild.name}?`)) return;
-    void run(async () => {
-      await api.removeMember(guild.id, member.id);
-      await load();
-    });
-  }
+  const section = (title: string, content: () => ComponentChildren) => (
+    <Section
+      title={title}
+      open={openSection.value === title}
+      onToggle={(on) => (openSection.value = on ? title : null)}
+    >
+      {content}
+    </Section>
+  );
 
   async function leave() {
     const alone = members.value.length === 1;
@@ -233,7 +236,7 @@ export function GuildHeader({ guild }: { guild: Guild }) {
       return;
     }
     const warning = alone
-      ? `You are the only one in ${guild.name}. If you leave, nobody can open it any more. Leave?`
+      ? `You are the only one in ${guild.name}. If you leave, nobody can open it any more, but its messages stay on the server. To delete them too, delete the guild instead. Leave?`
       : `Leave ${guild.name}? You need a new invite to come back.`;
     if (!confirm(warning)) return;
     dialog.current?.close();
@@ -287,11 +290,17 @@ export function GuildHeader({ guild }: { guild: Guild }) {
             <ul class="members">
               {members.value.map((m) => {
                 const theirs = store.roleIn(guild, m.id);
-                const canChange = canRemove(guild, m.id);
+                const powers = powersOver(guild, m.id);
+                const canChange = Object.values(powers).some(Boolean);
+                const called = store.calledIn(guild, m.id, m.name);
                 return (
                   <li key={m.id}>
                     <Avatar name={m.name} presence />
-                    <span class="name">{m.name}</span>
+                    <span class="name" title={m.name}>
+                      {called}
+                      {called !== m.name && <small> {m.name}</small>}
+                    </span>
+                    <TimedOut guild={guild} member={m.id} />
                     <StatusSigns name={m.name} text />
                     <GroupNames guild={guild} member={m.id} />
                     {theirs !== 'member' && <small>{theirs === 'owner' ? 'Owner' : 'Admin'}</small>}
@@ -311,24 +320,7 @@ export function GuildHeader({ guild }: { guild: Guild }) {
                       </button>
                     )}
                     {canChange && chosen.value === m.id && (
-                      <div class="member-actions">
-                        {role === 'owner' && (
-                          <>
-                            <button
-                              class="link"
-                              onClick={() => setRole(m, theirs === 'admin' ? 'member' : 'admin')}
-                            >
-                              {theirs === 'admin' ? 'Remove as admin' : 'Make admin'}
-                            </button>
-                            <button class="link" onClick={() => setRole(m, 'owner')}>
-                              Make owner
-                            </button>
-                          </>
-                        )}
-                        <button class="link error" onClick={() => remove(m)}>
-                          Remove from guild
-                        </button>
-                      </div>
+                      <MemberActions guild={guild} member={m} powers={powers} run={run} reload={load} />
                     )}
                   </li>
                 );
@@ -338,6 +330,23 @@ export function GuildHeader({ guild }: { guild: Guild }) {
           <ManageChannels guild={guild} run={run} onAdded={() => dialog.current?.close()} />
           <GuildEmoji guild={guild} run={run} />
           {managing && <Groups guild={guild} members={members.value} run={run} />}
+          <div class="account-settings">
+            {section('Your nickname here', () => (
+              <NicknameForm guild={guild} member={store.me.value!} run={run} />
+            ))}
+            {store.allows(guild, me, 'ban_people') &&
+              section('Banned people', () => (
+                <Bans guild={guild} run={run} />
+              ))}
+            {managing &&
+              section('Log', () => (
+                <Log guild={guild} run={run} />
+              ))}
+            {role === 'owner' &&
+              section('Delete guild', () => (
+                <DeleteGuild guild={guild} onDone={() => dialog.current?.close()} />
+              ))}
+          </div>
           {error.value && (
             <p class="error" role="alert">
               {error.value}

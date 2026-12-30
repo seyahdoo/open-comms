@@ -16,6 +16,8 @@ const MAX_SHOWN = 6;
 
 interface Suggestion {
   name: string;
+  /** What this person is called here instead. */
+  nickname?: string;
   /** Who that is, unless it is one person. */
   many?: string;
   /** Set for emoji, which have a colon on both sides. */
@@ -38,7 +40,9 @@ export function useSuggestions(input: RefObject<HTMLTextAreaElement | null>, cha
     typed.value === null
       ? []
       : (names.value ?? [])
-          .filter(({ name }) => name.toLowerCase().startsWith(typed.value!.toLowerCase()))
+          .filter(({ name, nickname }) =>
+            [name, nickname].some((n) => n?.toLowerCase().startsWith(typed.value!.toLowerCase())),
+          )
           .slice(0, MAX_SHOWN);
 
   async function load() {
@@ -50,7 +54,10 @@ export function useSuggestions(input: RefObject<HTMLTextAreaElement | null>, cha
     const people = await api.members(channel).catch(() => []);
     if (isEmoji.current) return;
     const others = people.filter((p) => p.id !== store.me.value?.id);
-    names.value = others.map(({ name }) => ({ name }));
+    names.value = others.map(({ id, name }) => {
+      const nickname = store.calledAt(channel.id, id, name);
+      return nickname === name ? { name } : { name, nickname };
+    });
     if (!store.may(channel, 'mention_everyone')) return;
     const groups = store.guilds.value.find((g) => g.id === channel.guild_id)?.groups ?? [];
     names.value = [
@@ -120,7 +127,7 @@ export function useSuggestions(input: RefObject<HTMLTextAreaElement | null>, cha
                 <Avatar name={name} />
               )}
               <span class="name">{emoji ? `:${name}:` : name}</span>
-              {many && <small>{many}</small>}
+              {(many ?? suggestion.nickname) && <small>{many ?? suggestion.nickname}</small>}
             </button>
           </li>
         );

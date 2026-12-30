@@ -43,7 +43,9 @@ function PresenceDot({ presence }: { presence: Presence }) {
 
 /** Below the input, in a place that is always there so that nothing moves. */
 export function Typing({ channel }: { channel: string }) {
-  const names = [...(store.typing.value.get(channel) ?? [])];
+  const names = [...(store.typing.value.get(channel) ?? [])].map((name) =>
+    store.calledAt(channel, store.people.value.get(name)?.id ?? '', name),
+  );
   let text = '';
   if (names.length === 1) text = `${names[0]} is typing…`;
   else if (names.length === 2) text = `${names[0]} and ${names[1]} are typing…`;

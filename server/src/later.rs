@@ -454,6 +454,12 @@ async fn send_one(app: &App, scheduled: ScheduledDoc) -> mongodb::error::Result<
             warn!("cannot send a scheduled message yet: {e:#}");
             return Ok(());
         }
+        // Slow mode: they wrote there a moment ago. It can be changed again until the next try.
+        Err(Error::TooMany(_)) => {
+            all.update_one(this, doc! { "$set": { "message_id": null } })
+                .await?;
+            return Ok(());
+        }
         Err(e) => e.reason(),
     };
     all.update_one(
@@ -478,6 +484,14 @@ pub async fn forget_message(db: &Database, message: ObjectId) -> mongodb::error:
     all_saved(db)
         .delete_many(doc! { "message_id": message })
         .await?;
+    Ok(())
+}
+
+/// For an account that is being deleted.
+pub async fn forget_person(db: &Database, user: ObjectId) -> mongodb::error::Result<()> {
+    let own = doc! { "user_id": user };
+    all_saved(db).delete_many(own.clone()).await?;
+    all_scheduled(db).delete_many(own).await?;
     Ok(())
 }
 

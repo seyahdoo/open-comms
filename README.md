@@ -143,11 +143,13 @@ the guild above the channels to see its members or leave it, and to manage it.
 | Invite people | if allowed | yes | yes |
 | Delete other people's messages | if allowed | yes | yes |
 | Add, change, archive and delete channels, and sort them into sections | if allowed | yes | yes |
-| Remove people | if allowed, but nobody who may do so too | only members | yes |
+| Remove people, ban them, time them out | if allowed, but nobody who may do any of these too | only members | yes |
+| Change other people's nicknames | | yes | yes |
+| Read the log | | yes | yes |
 | Add and delete emoji | if allowed | yes | yes |
 | Rename the guild, cancel open invites | if allowed | yes | yes |
 | Choose permissions and groups | | yes | yes |
-| Appoint admins, hand the guild over | | | yes |
+| Appoint admins, hand the guild over, delete it | | | yes |
 
 What members may do is chosen under "Permissions" in the guild's window. "Everyone" holds what all members may
 do. Groups, such as "Moderators", allow the people in them more. Someone in several groups may do what any
@@ -170,7 +172,10 @@ bottom, where everyone who saw it can still read and search it, but not write, r
 manages channels can bring it back. Its name is free for a new channel in the meantime.
 
 Whoever creates a guild owns it. Removing someone also cancels the invites they made. Deleting a channel
-deletes its messages for good.
+deletes its messages for good, and deleting a guild deletes everything in it, for everyone.
+
+In the guild's window, everyone can choose a nickname, which replaces their name in that guild only. It cannot be the
+name or nickname of someone else there.
 
 The same settings choose who sees the channel: everyone in the guild, or only some groups. Others cannot find
 out that it exists. The people in the groups can read what was written before. The owner and admins see it
@@ -189,6 +194,39 @@ server can choose someone else in the guild:
 ```
 docker compose exec app open-comms make-owner NAME
 ```
+
+### Keeping order
+
+Whoever may remove people, ban them or time them out finds that in the guild's window, behind "Manage" next to a
+member. All three can come with a reason, which the person does not get to see.
+
+- **Remove:** they can come back with a new invite.
+- **Ban:** no invite lets them back in until the ban is lifted, under "Banned people". It is the account that is
+  banned, so who can get an invite for a new account could still return.
+- **Time out:** for between 5 minutes and 4 weeks they can read, but not write, react, pin or join calls in this guild. Leaving
+  and coming back does not end it. Everyone in the guild can see it. Admins cannot be timed out.
+
+Slow mode, in the settings of a text channel, lets people write there only once in a time between 5 seconds and 6
+hours. It does not hold for those who manage channels or may delete messages there. A scheduled message waits until it is
+its turn.
+
+The "Log" in the guild's window tells what was done in the last 90 days, by whom and why: people who were removed, banned, timed
+out or renamed, messages of others that were deleted, and changes to channels, permissions, groups, emoji and the guild
+itself. Only the owner and admins see it. What happened in a channel that an admin could not see is left out for them.
+
+### Blocking someone
+
+The menu of a message and the button on top of a direct conversation block a person. The two can then no longer write to each other
+alone or put each other in a group chat. In guilds and group chats their messages are folded away, and nothing they do
+notifies you or shows as unread. They are not told, but can notice that they cannot write to you. In a call you still hear each
+other. "Blocked people" in the account window lists them.
+
+### Deleting an account
+
+At the bottom of the account window. It removes the name, password, picture, devices and memberships for good, and
+guilds that only this person was in. Messages stay, as written by "Deleted user"; who wants them gone has to delete
+them first. Guilds with other people in them have to be handed over or deleted before. Whoever runs the server can only
+delete their account after making someone else the one who does, see [Forgotten password](#forgotten-password).
 
 ### Direct messages
 
@@ -320,7 +358,12 @@ docker compose -p open-comms-test down -v
 | `server/src/devices.rs` | The devices that an account is signed in on |
 | `server/src/recovery.rs` | Reset links and recovery codes, for people who forgot their password |
 | `server/src/second_factor.rs` | Codes from authenticator apps |
+| `server/src/account.rs` | Deleting an account |
+| `server/src/block.rs` | Who has blocked whom |
 | `server/src/guild.rs` | Guilds and who is in them |
+| `server/src/guild/moderation.rs` | Bans, timeouts and nicknames |
+| `server/src/guild/deletion.rs` | Deleting a guild with all that is in it |
+| `server/src/log.rs` | The log of what the owner, admins and moderators did |
 | `server/src/chat.rs` | Channels, messages, replies, reactions |
 | `server/src/direct.rs` | Direct messages and group chats, which are channels without a guild |
 | `server/src/mention.rs` | Finds who a message mentions |
@@ -339,6 +382,9 @@ docker compose -p open-comms-test down -v
 | `web/src/sign-in.tsx` | Signing in, making an account and choosing a new password |
 | `web/src/account.tsx` | The window for the own account |
 | `web/src/guilds.tsx` | The list of guilds, their settings and invites |
+| `web/src/moderation.tsx` | Bans, timeouts, slow mode, nicknames and the log |
+| `web/src/block.tsx` | Blocking people |
+| `web/src/confirm.tsx` | Asks for the password before something important |
 | `web/src/groups.tsx` | What everyone and the groups in a guild may do |
 | `web/src/channel.tsx` | The settings, members and pinned messages of a channel |
 | `web/src/forward.tsx` | Links to messages, and forwarding them |
@@ -371,5 +417,5 @@ conflicting offers to untangle. All media uses a single UDP port.
 - There is no TURN server, so voice fails on networks that block UDP.
 - After 10 wrong passwords a name is locked for 15 minutes. Someone could use that to keep another
   person from signing in, though not to sign them out, and a recovery code or reset link still works.
-- Guilds cannot be deleted. When the last member leaves a guild, its messages stay in the database, but
-  nobody can open it any more.
+- When the last member leaves a guild instead of deleting it, its messages stay in the database, but nobody can
+  open it any more.

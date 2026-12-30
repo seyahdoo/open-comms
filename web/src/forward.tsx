@@ -35,9 +35,10 @@ interface Place {
 function placesFor(people: User[]): Place[] {
   const channels = store.channels.value.filter((c) => c.kind !== 'voice' && store.may(c, 'write'));
   const known = new Set(channels.flatMap((c) => (c.kind === 'direct' ? c.members.map((m) => m.id) : [])));
+  const others = people.filter((p) => !known.has(p.id) && !store.blocked.value.has(p.id));
   return [
     ...channels.map((c) => ({ id: c.id, name: store.placeOf(c.id), person: false })),
-    ...people.filter((p) => !known.has(p.id)).map((p) => ({ id: p.id, name: p.name, person: true })),
+    ...others.map((p) => ({ id: p.id, name: p.name, person: true })),
   ];
 }
 

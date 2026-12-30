@@ -26,19 +26,18 @@ use tokio::sync::Mutex;
 use crate::{
     App,
     auth::User,
-    direct,
+    block, direct,
     emoji::{self, Emoji, EmojiJson},
     error::{Error, Result, is_duplicate},
     events::{ServerMsg, To},
     files::{self, Attachment},
     guild::{self, Crowd, Member, Permission, Rule},
-    later,
+    later, log,
     mention::{self, Mention},
     preview::{self, Preview},
-    push::{KEEP_MESSAGE, Notification, shorten},
+    push::{self, KEEP_MESSAGE, Notification, shorten},
     section,
     sfu::Command,
-    status,
 };
 
 const PAGE: usize = 50;
@@ -46,6 +45,8 @@ const MAX_REPLIES: i64 = 1000;
 const MAX_BODY: usize = 4000;
 const MAX_TOPIC: usize = 250;
 const MAX_PINS: u64 = 100;
+/// Six hours.
+const MAX_SLOW: i64 = 6 * 60 * 60;
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -93,6 +94,9 @@ pub struct ChannelDoc {
     /// Kept to read, but nothing can be added.
     #[serde(default)]
     pub archived: bool,
+    /// Slow mode: how long everyone but moderators has to wait between two messages. 0 is off.
+    #[serde(default)]
+    pub slow_seconds: i64,
     /// The newest message, including replies.
     #[serde(default)]
     pub last_message: Option<ObjectId>,
@@ -146,6 +150,9 @@ struct MarkDoc {
     read: Option<ObjectId>,
     #[serde(default)]
     level: Level,
+    /// When they last wrote something here in slow mode.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    wrote_at: Option<DateTime>,
 }
 
 /// What someone wants to be notified of in a channel.
@@ -262,6 +269,7 @@ pub struct Channel {
     rules: Vec<ChannelRule>,
     section_id: Option<String>,
     archived: bool,
+    slow_seconds: i64,
 }
 
 /// See `Rule`.
@@ -292,6 +300,9 @@ pub struct OwnChannel {
     last_message: Option<String>,
     /// Newer messages than this one are unread.
     read: String,
+    /// In slow mode, how many seconds are left until they can write again. Does not take into
+    /// account whether it holds for them.
+    slow_left: i64,
 }
 
 #[derive(Clone, Serialize)]
@@ -360,6 +371,7 @@ impl Channel {
                 .collect(),
             section_id: doc.section_id.map(|id| id.to_hex()),
             archived: doc.archived,
+            slow_seconds: doc.slow_seconds,
         }
     }
 }
@@ -623,6 +635,7 @@ fn new_channel(guild_id: ObjectId, name: &str, kind: ChannelKind) -> ChannelDoc 
         opened_by: Vec::new(),
         section_id: None,
         archived: false,
+        slow_seconds: 0,
         last_message: None,
         created_at: DateTime::now(),
     }
@@ -682,10 +695,7 @@ async fn check_allowed(
     if adds {
         check_not_archived(channel)?;
     }
-    if guild::allows(&app.db, guild, &channel.rules, &[person], what).await? {
-        return Ok(());
-    }
-    Err(what.refusal())
+    guild::check_in(&app.db, guild, &channel.rules, person, what).await
 }
 
 fn check_not_archived(channel: &ChannelDoc) -> Result<()> {
@@ -752,25 +762,63 @@ pub async fn list_channels(State(app): State<App>, user: User) -> Result<Json<Ve
     let seen = |c: &ChannelDoc| marks.get(&c._id).and_then(|m| m.read).unwrap_or(user.id);
     let unread =
         |c: &ChannelDoc| level(c) != Level::None && c.last_message.is_some_and(|m| m > seen(c));
-    let news = all.iter().filter(|c| unread(c)).map(|c| (c, seen(c)));
-    let pings = count_pings(&app.db, user.id, news).await?;
+    let mut news: Vec<&ChannelDoc> = all.iter().filter(|c| unread(c)).collect();
+    let blocked = block::blocked_by(&app.db, user.id).await?;
+    if !blocked.is_empty() {
+        // What blocked people write is not news.
+        let since = news.iter().map(|c| (c._id, seen(c)));
+        let by_others = with_news(&app.db, &blocked, since).await?;
+        news.retain(|c| by_others.contains(&c._id));
+    }
+    let since = news.iter().map(|c| (*c, seen(c)));
+    let pings = count_pings(&app.db, user.id, &blocked, since).await?;
+    let news: HashSet<ObjectId> = news.iter().map(|c| c._id).collect();
     let people: HashSet<ObjectId> = all.iter().flat_map(|c| c.members.clone()).collect();
     let names = guild::names(&app.db, people).await?;
     let own = all.iter().map(|c| OwnChannel {
         channel: Channel::new(c, &names),
-        unread: unread(c),
+        unread: news.contains(&c._id),
         pings: pings.get(&c._id).copied().unwrap_or_default(),
         level: level(c),
         last_message: c.last_message.map(|id| id.to_hex()),
         read: seen(c).to_hex(),
+        slow_left: marks
+            .get(&c._id)
+            .and_then(|m| m.wrote_at)
+            .map_or(0, |at| slow_left(at, c.slow_seconds)),
     });
     Ok(Json(own.collect()))
 }
 
-/// Counts what is meant for this user, by channel, in messages newer than the given ones.
+/// The seconds until someone can write again in slow mode, rounded up.
+fn slow_left(wrote_at: DateTime, slow_seconds: i64) -> i64 {
+    let passed = DateTime::now().timestamp_millis() - wrote_at.timestamp_millis();
+    ((slow_seconds * 1000 - passed).max(0) + 999) / 1000
+}
+
+/// Which of these channels have messages by others than these people, newer than the given ones.
+async fn with_news(
+    db: &Database,
+    without: &[ObjectId],
+    since: impl Iterator<Item = (ObjectId, ObjectId)>,
+) -> mongodb::error::Result<HashSet<ObjectId>> {
+    let any: Vec<Document> = since
+        .map(|(channel, seen)| doc! { "channel_id": channel, "_id": { "$gt": seen } })
+        .collect();
+    if any.is_empty() {
+        return Ok(HashSet::new());
+    }
+    let filter = doc! { "$or": any, "author_id": { "$nin": without } };
+    let found = messages(db).distinct("channel_id", filter).await?;
+    Ok(found.iter().filter_map(Bson::as_object_id).collect())
+}
+
+/// Counts what is meant for this user, by channel, in messages newer than the given ones and not
+/// by people they blocked.
 async fn count_pings(
     db: &Database,
     user: ObjectId,
+    blocked: &[ObjectId],
     since: impl Iterator<Item = (&ChannelDoc, ObjectId)>,
 ) -> mongodb::error::Result<HashMap<ObjectId, usize>> {
     let any: Vec<Document> = since
@@ -788,6 +836,8 @@ async fn count_pings(
             new
         })
         .collect();
+    let mut not_by = blocked.to_vec();
+    not_by.push(user);
     let mut count = HashMap::new();
     if any.is_empty() {
         return Ok(count);
@@ -798,7 +848,7 @@ async fn count_pings(
     }
     let mut found = db
         .collection::<Found>("messages")
-        .find(doc! { "$or": any, "author_id": { "$ne": user }, "deleted": { "$ne": true } })
+        .find(doc! { "$or": any, "author_id": { "$nin": not_by }, "deleted": { "$ne": true } })
         .projection(doc! { "channel_id": 1 })
         .limit(1000)
         .await?;
@@ -893,7 +943,9 @@ pub async fn mark_unread(
         )
         .upsert(true)
         .await?;
-    let pings = count_pings(&app.db, user.id, [(&channel, read)].into_iter()).await?;
+    let blocked = block::blocked_by(&app.db, user.id).await?;
+    let since = [(&channel, read)].into_iter();
+    let pings = count_pings(&app.db, user.id, &blocked, since).await?;
     let message = ServerMsg::ChannelUnread {
         channel_id: channel._id.to_hex(),
         message_id: read.to_hex(),
@@ -984,6 +1036,8 @@ pub async fn create_channel(
     channel.section_id = section_in(&app, guild_id, &input.section_id).await?;
     let added = channels(&app.db).insert_one(&channel).await;
     added.map_err(name_taken)?;
+    let what = format!("added the channel {}", channel.name);
+    log::note_channel(&app, &channel, &user, what).await;
     let to = channel.audience();
     let channel = Channel::load(&app.db, &channel).await?;
     let message = ServerMsg::ChannelCreated {
@@ -1045,6 +1099,8 @@ pub struct ChannelSettings {
     topic: Option<String>,
     /// Empty for none.
     section_id: Option<String>,
+    /// 0 turns slow mode off.
+    slow_seconds: Option<i64>,
 }
 
 pub async fn update_channel(
@@ -1078,6 +1134,15 @@ pub async fn update_channel(
         };
         change.insert("section_id", section_in(&app, guild, section).await?);
     }
+    if let Some(seconds) = input.slow_seconds {
+        if channel.kind != ChannelKind::Text {
+            return Err(Error::Invalid("Only text channels have a slow mode"));
+        }
+        if !(0..=MAX_SLOW).contains(&seconds) {
+            return Err(Error::Invalid("Slow mode goes up to 6 hours"));
+        }
+        change.insert("slow_seconds", seconds);
+    }
     if change.is_empty() {
         return Err(Error::Invalid("There is nothing to change"));
     }
@@ -1086,10 +1151,38 @@ pub async fn update_channel(
         .return_document(ReturnDocument::After)
         .await
         .map_err(name_taken)?;
-    if let Some(channel) = changed {
-        show_changed(&app, &channel).await?;
+    if let Some(after) = changed {
+        show_changed(&app, &after).await?;
+        for what in changes(&channel, &after) {
+            log::note_channel(&app, &after, &user, what).await;
+        }
     }
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// What is different about a channel, for the log.
+fn changes(before: &ChannelDoc, after: &ChannelDoc) -> Vec<String> {
+    let name = &after.name;
+    let mut all = Vec::new();
+    if before.name != *name {
+        all.push(format!("renamed the channel {} to {name}", before.name));
+    }
+    if before.topic != after.topic {
+        all.push(format!("changed the topic of {name}"));
+    }
+    if before.section_id != after.section_id {
+        all.push(format!("moved {name} to another section"));
+    }
+    if before.slow_seconds != after.slow_seconds {
+        all.push(match after.slow_seconds {
+            0 => format!("turned slow mode off in {name}"),
+            1 => format!("set slow mode in {name} to 1 second"),
+            n if n % 3600 == 0 => format!("set slow mode in {name} to {} h", n / 3600),
+            n if n % 60 == 0 => format!("set slow mode in {name} to {} min", n / 60),
+            n => format!("set slow mode in {name} to {n} seconds"),
+        });
+    }
+    all
 }
 
 /// Chooses who may do what in a channel, where that differs from its guild. Only the owner and
@@ -1183,6 +1276,8 @@ pub async fn set_rules(
         show_audience(&app, before, &after).await?;
         // Someone may have changed the groups in the meantime.
         update_audiences(&app, guild).await?;
+        let what = format!("changed the permissions of {}", after.name);
+        log::note_channel(&app, &after, &user, what).await;
     }
     Ok(StatusCode::NO_CONTENT)
 }
@@ -1252,6 +1347,8 @@ pub async fn archive(
     check_not_last(&app.db, &channel).await?;
     let set = doc! { "archived": true, "name_key": private_key(channel._id) };
     set_archived(&app, &channel, set).await?;
+    let what = format!("archived the channel {}", channel.name);
+    log::note_channel(&app, &channel, &user, what).await;
     app.sfu.send(Command::Close {
         channel_id: channel._id.to_hex(),
     });
@@ -1271,6 +1368,8 @@ pub async fn unarchive(
             channel.name.to_lowercase()
         };
         set_archived(&app, &channel, doc! { "archived": false, "name_key": key }).await?;
+        let what = format!("brought back the channel {}", channel.name);
+        log::note_channel(&app, &channel, &user, what).await;
     }
     Ok(StatusCode::NO_CONTENT)
 }
@@ -1342,6 +1441,8 @@ pub async fn delete_channel(
     });
     let message = ServerMsg::ChannelDeleted { channel_id };
     app.bus.send(channel.audience(), &message);
+    let what = format!("deleted the channel {}", channel.name);
+    log::note_channel(&app, &channel, &user, what).await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -1354,6 +1455,63 @@ async fn check_not_last(db: &Database, channel: &ChannelDoc) -> Result<()> {
             "A guild needs at least one channel that everyone sees",
         ));
     }
+    Ok(())
+}
+
+/// The ids of all channels of a guild.
+pub async fn ids_in(db: &Database, guild: ObjectId) -> mongodb::error::Result<Vec<ObjectId>> {
+    let found = channels(db).find(doc! { "guild_id": guild }).await?;
+    found.map_ok(|channel| channel._id).try_collect().await
+}
+
+/// Takes someone whose account is being deleted out of all group chats. Conversations with one
+/// other person stay for that person, and are returned.
+pub async fn leave_conversations(app: &App, user: ObjectId) -> Result<Vec<ChannelDoc>> {
+    let all: Vec<ChannelDoc> = channels(&app.db)
+        .find(doc! { "guild_id": null, "members": user })
+        .await?
+        .try_collect()
+        .await?;
+    let mut stay = Vec::new();
+    for channel in all {
+        if channel.kind == ChannelKind::Direct {
+            if channel.last_message.is_some() {
+                stay.push(channel);
+            } else {
+                erase(&app.db, channel._id).await?;
+            }
+            continue;
+        }
+        let left = drop_person(app, channel._id, user).await?;
+        if left.is_some_and(|left| left.members.is_empty()) {
+            erase(&app.db, channel._id).await?;
+        }
+    }
+    Ok(stay)
+}
+
+/// Replaces the name of someone whose account is being deleted on all they wrote, and deletes
+/// what is stored about them in channels.
+pub async fn forget_author(
+    db: &Database,
+    user: ObjectId,
+    name: &str,
+    instead: &str,
+) -> mongodb::error::Result<()> {
+    messages(db)
+        .update_many(
+            doc! { "author_id": user },
+            doc! { "$set": { "author_name": instead } },
+        )
+        .await?;
+    // Copies do not say whose they are, but nobody else has ever had this name.
+    messages(db)
+        .update_many(
+            doc! { "forwarded.author_name": name },
+            doc! { "$set": { "forwarded.author_name": instead } },
+        )
+        .await?;
+    marks(db).delete_many(doc! { "user_id": user }).await?;
     Ok(())
 }
 
@@ -1602,7 +1760,7 @@ pub async fn forward(
 pub async fn check_can_write(app: &App, channel: &ChannelDoc, person: ObjectId) -> Result<()> {
     match channel.kind {
         ChannelKind::Voice => Err(Error::Invalid("Voice channels have no messages")),
-        ChannelKind::Direct => direct::check_can_write(app, channel).await,
+        ChannelKind::Direct => direct::check_can_write(app, channel, person).await,
         ChannelKind::Text => check_allowed(app, channel, person, Permission::Write).await,
         ChannelKind::Group => Ok(()),
     }
@@ -1618,6 +1776,73 @@ pub async fn create(
 ) -> Result<Message> {
     let channel = open_channel_as(app, user.id, channel).await?;
     check_can_write(app, &channel, user.id).await?;
+    if channel.slow_seconds == 0 || is_never_slow(app, &channel, user.id).await? {
+        return write(app, user, channel, id, input).await;
+    }
+    let author = user.id;
+    let before = take_turn(&app.db, &channel, author).await?;
+    let channel_id = channel._id;
+    let written = write(app, user, channel, id, input).await;
+    if written.is_err() {
+        // They did not write anything, so they do not have to wait.
+        marks(&app.db)
+            .update_one(
+                doc! { "user_id": author, "channel_id": channel_id },
+                doc! { "$set": { "wrote_at": before } },
+            )
+            .await?;
+    }
+    written
+}
+
+/// Slow mode does not hold for those who keep order in a channel.
+async fn is_never_slow(app: &App, channel: &ChannelDoc, person: ObjectId) -> Result<bool> {
+    let Some(guild) = channel.guild_id else {
+        return Ok(true);
+    };
+    for what in [Permission::DeleteMessages, Permission::ManageChannels] {
+        if guild::allows(&app.db, guild, &channel.rules, &[person], what).await? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Notes that someone writes in slow mode, unless it is too soon. Returns when they did so
+/// before. This is atomic, so that two messages at the same moment do not both get through.
+async fn take_turn(
+    db: &Database,
+    channel: &ChannelDoc,
+    person: ObjectId,
+) -> Result<Option<DateTime>> {
+    let now = DateTime::now();
+    let latest = DateTime::from_millis(now.timestamp_millis() - channel.slow_seconds * 1000);
+    let filter = doc! {
+        "user_id": person,
+        "channel_id": channel._id,
+        "wrote_at": { "$not": { "$gt": latest } },
+    };
+    let turn = marks(db)
+        .find_one_and_update(filter, doc! { "$set": { "wrote_at": now } })
+        .upsert(true)
+        .await;
+    match turn {
+        Ok(before) => Ok(before.and_then(|mark| mark.wrote_at)),
+        // There is a mark that does not fit the filter, so another one cannot be added.
+        Err(e) if is_duplicate(&e) => Err(Error::TooMany(
+            "Slow mode is on here. Wait a moment before you write again",
+        )),
+        Err(e) => Err(e.into()),
+    }
+}
+
+async fn write(
+    app: &App,
+    user: Author,
+    channel: ChannelDoc,
+    id: ObjectId,
+    input: NewMessage,
+) -> Result<Message> {
     let (to, channel_id) = (channel.audience(), channel._id);
     let has_more = !input.files.is_empty() || input.forward.is_some();
     let body = valid_body(&input.body, has_more)?;
@@ -1870,7 +2095,9 @@ async fn try_notify(
         place = format!(" in #{}{place}", channel.name);
     }
     to.remove(&message.author_id);
-    status::keep_reachable(&app.db, &mut to).await?;
+    let nicknames = push::notifiable(&app.db, message.author_id, channel, &mut to).await?;
+    let author = nicknames.get(&message.author_id);
+    let author = author.unwrap_or(&message.author_name);
     let marks: Vec<MarkDoc> = marks(&app.db)
         .find(doc! { "channel_id": channel._id, "level": { "$in": ["mentions", "none"] } })
         .await?
@@ -1911,7 +2138,7 @@ async fn try_notify(
             continue;
         }
         let notification = Notification {
-            title: format!("{}{action}{place}", message.author_name),
+            title: format!("{author}{action}{place}"),
             body: body.clone(),
             channel_id: channel._id.to_hex(),
             tag: channel._id.to_hex(),
@@ -1950,6 +2177,7 @@ pub async fn edit_message(
     let id = parse_id(&id)?;
     let channel = channel_of(&app, &user, id).await?;
     check_allowed(&app, &channel, user.id, Permission::Write).await?;
+    block::check_in(&app.db, &channel, user.id).await?;
     let before = messages(&app.db).find_one(doc! { "_id": id }).await?;
     let has_more = |m: &MessageDoc| !m.files.is_empty() || m.forwarded.is_some();
     let body = valid_body(&input.body, before.as_ref().is_some_and(has_more))?;
@@ -2000,6 +2228,13 @@ pub async fn delete_message(
     };
     let author = (!moderates).then_some(user.id);
     let message = change_message(&app, id, author, change).await?;
+    if message.author_id != user.id {
+        let what = format!(
+            "deleted a message by {} in {}",
+            message.author_name, channel.name
+        );
+        log::note_channel(&app, &channel, &user, what).await;
+    }
     preview::forget_message(&app.db, id).await?;
     files::forget_message(&app.db, id).await?;
     later::forget_message(&app.db, id).await?;
@@ -2074,6 +2309,10 @@ async fn change_reaction(
     let id = parse_id(&id)?;
     let channel = channel_of(&app, &user, id).await?;
     check_not_archived(&channel)?;
+    block::check_in(&app.db, &channel, user.id).await?;
+    if let Some(guild) = channel.guild_id {
+        guild::check_active(&app.db, guild, user.id).await?;
+    }
     // Reactions that are there can be joined and taken back in any case, also when the emoji is
     // from a guild that this person is not in, or gone.
     if custom {
