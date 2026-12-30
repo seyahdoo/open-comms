@@ -4340,7 +4340,7 @@ test('the app for Android can ring, hang up and turn on notifications', async ({
   });
   const phone = await context.newPage();
   const received = (type: string) =>
-    phone.evaluate((type) => (window as any).received.filter((m: any) => m.type === type), type);
+    phone.evaluate((type) => (window as any).received.filter((m: any) => new RegExp(`^${type}$`).test(m.type)), type);
   const tell = (message: object) => phone.evaluate((m) => (window as any).tell(m), message);
   const name = `bob-${unique()}`;
   const invite = await newInvite(browser);
@@ -4371,12 +4371,15 @@ test('the app for Android can ring, hang up and turn on notifications', async ({
   await call.click();
   await expect(phone.getByRole('alertdialog')).toBeVisible();
   await tell({ type: 'answer', channel: id });
+  await expect(phone.locator('.voice-status strong')).toHaveText('Connected');
   await expect.poll(() => received('call')).toEqual([
     { type: 'call', name: ada.name, microphone: true, earpiece: false },
   ]);
   await tell({ type: 'hang_up' });
   await expect(phone.locator('.voice-status')).toHaveCount(0);
-  await expect.poll(async () => (await received('call_ended')).length).toBeGreaterThan(1);
+  // Ending a call that has only just started could make Android end the whole app.
+  const calls = async () => (await received('call(_ended)?')).map((m: any) => m.type);
+  await expect.poll(calls).toEqual(['call_ended', 'call', 'call_ended']);
   await tell({ type: 'open', channel: channels.find((c: any) => c.name === 'general').id });
   await expect(phone.getByRole('heading', { name: 'general' })).toBeVisible();
 });
