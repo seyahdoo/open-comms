@@ -92,6 +92,15 @@ jobs:
         run: |
           npm ci --no-audit --no-fund
           node apps/desktop.mjs
+      - name: Temporary pictures
+        if: always()
+        working-directory: e2e/results
+        run: |
+          for f in desktop-ringing desktop-screen desktop-picker; do
+            sips -Z 1300 -s format jpeg -s formatOptions 60 $f.png --out $f.jpg > /dev/null || continue
+            echo "PIC $f $(base64 -i $f.jpg | tr -d '\n')" | fold -w 4000
+            echo PICEND
+          done
       - name: Try an update
         if: success() || failure()
         working-directory: e2e
