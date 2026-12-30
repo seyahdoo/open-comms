@@ -1,7 +1,7 @@
 import { useSignal } from '@preact/signals';
 import type { ComponentChildren } from 'preact';
 import { useEffect, useLayoutEffect, useMemo, useRef } from 'preact/hooks';
-import type { Channel, Message } from './api';
+import type { Channel, Message, SentFile } from './api';
 import { ClipButton } from './clip';
 import { ReactionPicker, reactionName, ReactionSign } from './emoji';
 import { AttachButton, DropArea, Files, useUploads } from './files';
@@ -392,7 +392,7 @@ interface ComposerProps {
   main?: boolean;
   /** The message that is being changed. */
   editing?: Message;
-  onSend: (body: string, files: string[]) => Promise<boolean>;
+  onSend: (body: string, files: SentFile[]) => Promise<boolean>;
   onCancel?: () => void;
 }
 

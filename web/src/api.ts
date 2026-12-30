@@ -179,6 +179,14 @@ export interface Attachment {
   /** Of pictures, if the browser that sent them could tell. */
   width: number | null;
   height: number | null;
+  /** Whether it is hidden until someone wants to see it. */
+  spoiler: boolean;
+}
+
+/** A file that goes with a new message. */
+export interface SentFile {
+  id: string;
+  spoiler: boolean;
 }
 
 /** What a message was like when it was forwarded. */
@@ -221,6 +229,30 @@ export interface Message {
   everyone: boolean;
   /** Who wrote the message that this one replies to. */
   reply_to: string | null;
+}
+
+/** What to search for. Messages have to fit all of it. */
+export interface Search {
+  text: string;
+  guild?: string;
+  channel?: string;
+  /** Id of a message that all found ones have to be older than. */
+  before?: string;
+  /** Id of a person. */
+  author?: string;
+  /** In milliseconds. The end is not included. */
+  since?: number;
+  until?: number;
+  has?: 'file' | 'picture' | 'link' | 'poll';
+}
+
+export interface NewMessage {
+  body: string;
+  parent_id?: string;
+  /** Ids of files that were uploaded before. */
+  files?: string[];
+  /** Those of them that are spoilers. */
+  spoilers?: string[];
 }
 
 export interface Page {
@@ -524,15 +556,18 @@ export const api = {
   /** The newest messages of a channel, or those next to the one with this id. */
   messages: (channel: string, side?: 'before' | 'after' | 'around', id?: string) =>
     call<Page>('GET', `/channels/${channel}/messages${side ? `?${side}=${id}` : ''}`),
-  /** The newest messages with all of the words, in what we can see. */
-  search: (search: { text: string; guild?: string; channel?: string; before?: string }) =>
-    call<{ messages: Message[]; has_more: boolean }>('GET', `/search?${new URLSearchParams(search)}`),
+  /** The newest messages that fit, in what we can see. */
+  search: (search: Search) =>
+    call<{ messages: Message[]; has_more: boolean }>(
+      'GET',
+      `/search?${new URLSearchParams(Object.entries(search).map(([name, value]) => [name, String(value)]))}`,
+    ),
   pins: (channel: string) => call<Message[]>('GET', `/channels/${channel}/pins`),
   pin: (message: string, on: boolean) =>
     call<void>(on ? 'PUT' : 'DELETE', `/messages/${message}/pin`),
   replies: (root: string) => call<Message[]>('GET', `/messages/${root}/replies`),
-  post: (channel: string, body: string, files: string[], parent?: string) =>
-    call<Message>('POST', `/channels/${channel}/messages`, { body, files, parent_id: parent }),
+  post: (channel: string, message: NewMessage) =>
+    call<Message>('POST', `/channels/${channel}/messages`, message),
   message: (id: string) => call<Message>('GET', `/messages/${id}`),
   forward: (channel: string, message: string, body: string) =>
     call<Message>('POST', `/channels/${channel}/forwards`, { message_id: message, body }),

@@ -34,7 +34,7 @@ use crate::{
     guild::{self, Crowd, Member, Permission, Rule},
     later,
     mention::{self, Mention},
-    preview::{self, Preview},
+    preview::{self, Preview, hide_spoilers},
     push::{KEEP_MESSAGE, Notification, shorten},
     section,
     sfu::Command,
@@ -113,10 +113,11 @@ impl MessageDoc {
     /// What to say about it in a notification.
     pub fn summary(&self) -> String {
         if !self.body.is_empty() {
-            return self.body.clone();
+            return hide_spoilers(&self.body);
         }
         if let Some(forwarded) = self.forwarded.as_ref().filter(|f| !f.body.is_empty()) {
-            return format!("{}: {}", forwarded.author_name, forwarded.body);
+            let body = hide_spoilers(&forwarded.body);
+            return format!("{}: {body}", forwarded.author_name);
         }
         let names: Vec<&str> = self.files.iter().map(|f| f.name.as_str()).collect();
         names.join(", ")
@@ -1539,6 +1540,9 @@ pub struct NewMessage {
     /// Ids of files that were uploaded before.
     #[serde(default)]
     files: Vec<String>,
+    /// Those of them that are hidden until someone wants to see them.
+    #[serde(default)]
+    spoilers: Vec<String>,
     /// Chosen by the server, see `forward`.
     #[serde(skip)]
     forward: Option<MessageDoc>,
@@ -1550,6 +1554,7 @@ impl NewMessage {
             body,
             parent_id: None,
             files: Vec::new(),
+            spoilers: Vec::new(),
             forward: None,
         }
     }
@@ -1679,6 +1684,9 @@ pub async fn create(
     } else {
         let files = &input.files;
         message.files = files::attach(&app.db, user.id, channel_id, message._id, files).await?;
+        for file in &mut message.files {
+            file.spoiler = input.spoilers.contains(&file.id);
+        }
     }
 
     let mut root_reply_count = None;

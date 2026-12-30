@@ -1188,6 +1188,84 @@ div.body {
   white-space: pre;
 }
 
+/* The colours of code. Names that are not here look like the rest of the text. */
+.hljs-comment,
+.hljs-quote,
+.hljs-meta {
+  color: var(--dim);
+  font-style: italic;
+}
+
+.hljs-keyword,
+.hljs-selector-tag,
+.hljs-deletion {
+  color: light-dark(#a3246b, #f38bc0);
+}
+
+.hljs-string,
+.hljs-regexp,
+.hljs-addition,
+.hljs-selector-attr {
+  color: light-dark(#2c6e1f, #9fd48a);
+}
+
+.hljs-number,
+.hljs-literal,
+.hljs-symbol,
+.hljs-variable,
+.hljs-template-variable {
+  color: light-dark(#9a4a00, #f0b072);
+}
+
+.hljs-title,
+.hljs-section,
+.hljs-selector-id,
+.hljs-selector-class {
+  color: light-dark(#1d56b8, #8ab8ff);
+}
+
+.hljs-type,
+.hljs-built_in,
+.hljs-name,
+.hljs-attr,
+.hljs-attribute,
+.hljs-property {
+  color: light-dark(#6b3fb0, #c4a7f5);
+}
+
+.spoiler:not(.shown, li) {
+  border-radius: 4px;
+  background: light-dark(#3a4543, #aab4b1);
+  cursor: pointer;
+}
+
+.spoiler > [inert] {
+  visibility: hidden;
+}
+
+.spoiler:not(.shown, li):hover {
+  background: light-dark(#55625f, #c3ccc9);
+}
+
+.spoiler.shown:not(li) {
+  border-radius: 4px;
+  background: var(--hover);
+}
+
+.spoiler.block:not(.shown) {
+  display: grid;
+  place-items: center;
+  width: min(100%, 240px);
+  height: 140px;
+  border-radius: 10px;
+  color: var(--bg);
+  font-weight: 600;
+}
+
+div.spoiler.shown {
+  display: contents;
+}
+
 .body blockquote {
   display: grid;
   gap: 4px;
@@ -1476,6 +1554,10 @@ p.gone {
   flex: 1;
 }
 
+.pending .spoiler img {
+  filter: blur(6px);
+}
+
 .pending progress {
   position: absolute;
   right: 8px;
@@ -1614,6 +1696,28 @@ dialog.search {
   max-width: 40%;
 }
 
+.search-form .on {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+.search-filters {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+
+.search-filters select,
+.search-filters input {
+  width: 100%;
+  min-width: 0;
+}
+
+.search-filters .link {
+  grid-column: 1 / -1;
+  justify-self: start;
+}
+
 .later {
   padding: 4px 0 8px;
 }
@@ -1730,6 +1834,10 @@ dialog.search {
 
 .format-bar .strikethrough {
   text-decoration: line-through;
+}
+
+.format-bar .spoiler {
+  background: none;
 }
 
 .format-bar .code {

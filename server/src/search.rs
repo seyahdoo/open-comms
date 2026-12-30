@@ -1,4 +1,4 @@
-//! Finds messages by the words in them and the names of their files.
+//! Finds messages by the words in them, the names of their files, and what else is known of them.
 
 use std::time::Duration;
 
@@ -6,7 +6,7 @@ use axum::{
     Json,
     extract::{Query, State},
 };
-use bson::{Document, doc, oid::ObjectId};
+use bson::{DateTime, Document, doc, oid::ObjectId};
 use futures_util::TryStreamExt;
 use serde::{Deserialize, Serialize};
 
@@ -24,6 +24,8 @@ const MAX_TIME: Duration = Duration::from_secs(10);
 
 #[derive(Deserialize)]
 pub struct Search {
+    /// May be empty when something else is chosen.
+    #[serde(default)]
     text: String,
     /// Only in this guild.
     guild: Option<String>,
@@ -31,6 +33,35 @@ pub struct Search {
     channel: Option<String>,
     /// Only messages older than this one.
     before: Option<String>,
+    /// Only by this person.
+    author: Option<String>,
+    /// Only written at this time or later, in milliseconds.
+    since: Option<i64>,
+    /// Only written before this time.
+    until: Option<i64>,
+    /// Only messages with this in them.
+    has: Option<Has>,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Has {
+    File,
+    Picture,
+    Link,
+    Poll,
+}
+
+impl Has {
+    fn filter(self) -> Document {
+        let link = doc! { "$regex": "https?://", "$options": "i" };
+        match self {
+            Self::File => doc! { "files.0": { "$exists": true } },
+            Self::Picture => doc! { "files.kind": { "$regex": "^image/" } },
+            Self::Link => doc! { "$or": [{ "body": link.clone() }, { "forwarded.body": link }] },
+            Self::Poll => doc! { "poll": { "$ne": null } },
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -48,7 +79,18 @@ pub async fn search(
     Query(input): Query<Search>,
 ) -> Result<Json<Found>> {
     let words: Vec<String> = input.text.split_whitespace().map(pattern).collect();
-    if words.is_empty() || words.len() > MAX_WORDS || input.text.chars().count() > 200 {
+    let mut wanted: Vec<Document> = words.iter().map(|word| has_word(word)).collect();
+    if let Some(author) = &input.author {
+        wanted.push(doc! { "author_id": parse_id(author)? });
+    }
+    if let Some(since) = input.since {
+        wanted.push(doc! { "created_at": { "$gte": DateTime::from_millis(since) } });
+    }
+    if let Some(until) = input.until {
+        wanted.push(doc! { "created_at": { "$lt": DateTime::from_millis(until) } });
+    }
+    wanted.extend(input.has.map(Has::filter));
+    if wanted.is_empty() || words.len() > MAX_WORDS || input.text.chars().count() > 200 {
         return Err(Error::Invalid("Search for 1 to 10 words"));
     }
     let guild = input.guild.as_deref().map(parse_id).transpose()?;
@@ -65,7 +107,7 @@ pub async fn search(
     let mut filter = doc! {
         "channel_id": { "$in": channels },
         "deleted": { "$ne": true },
-        "$and": words.iter().map(|word| has_word(word)).collect::<Vec<_>>(),
+        "$and": wanted,
     };
     if let Some(before) = &input.before {
         filter.insert("_id", doc! { "$lt": parse_id(before)? });

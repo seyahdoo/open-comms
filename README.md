@@ -37,7 +37,8 @@ the address you have the app open at, so make it at an address that the other pe
 | --- | --- |
 | `**bold**`, `*italic*` or `_italic_`, `~~strikethrough~~` | what they say; Ctrl+B and Ctrl+I work too |
 | `` `code` `` | code, in which nothing else counts as formatting |
-| ```` ``` ```` on the lines before and after | several lines of code |
+| `\|\|spoiler\|\|` | text that stays hidden until someone clicks it |
+| ```` ``` ```` on the lines before and after | several lines of code, coloured with the language after the first marks, such as ```` ```python ```` |
 | `> ` at the start of a line | a quote |
 | `- ` or `1. ` at the start of a line | a list |
 
@@ -74,8 +75,9 @@ deleted. It says who wrote the message, and where only to people who can see tha
 ### Files
 
 A message can have up to 10 files, from the button next to the input, by pasting, or by dropping them on the
-page. Pictures, videos and sound show up in the message, everything else can be downloaded. Only people who
-can see the message can get its files, and they are deleted with it.
+page. Pictures, videos and sound show up in the message, everything else can be downloaded. The eye next to a
+file hides it until someone clicks it. Only people who can see the message can get its files, and they are
+deleted with it.
 
 Files are stored in the database, so whatever backs up the `mongo` volume covers them too. It grows by their
 size, so keep an eye on the free space. One file can have 50 MB, which `MAX_UPLOAD_MB` in `.env` changes. A
@@ -127,6 +129,9 @@ Who has lost both needs a reset link, see [Forgotten password](#forgotten-passwo
 The magnifying glass on top, or Ctrl+K, finds messages in everything you can see. A message has to contain all
 of the words, in any order; parts of words count too, and so do the names of files. Accents and big letters
 make no difference, so `isik` also finds `IŞIK` and `ışık`.
+
+It can be limited to a guild, a channel or a conversation. The button next to that has more filters: who wrote
+it, on which days, and whether it has files, pictures, links or a poll. With a filter, no words are needed.
 
 ### Guilds
 

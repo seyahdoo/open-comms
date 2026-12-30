@@ -11,11 +11,13 @@ import {
   type Me,
   type Message,
   type NewChannel,
+  type NewMessage,
   type OwnChannel,
   type Participant,
   type Permission,
   type Person,
   type Role,
+  type SentFile,
   type ServerMsg,
 } from './api';
 import * as device from './device';
@@ -569,12 +571,22 @@ export function closeThread(root: string) {
 export async function post(
   channel: string,
   body: string,
-  files: string[],
+  files: SentFile[],
   parent?: Message,
 ): Promise<boolean> {
+  return postMessage(channel, {
+    body,
+    files: files.map((f) => f.id),
+    spoilers: files.filter((f) => f.spoiler).map((f) => f.id),
+    parent_id: parent?.id,
+  });
+}
+
+/** Writes a message, which may be more than text, and shows it. */
+export async function postMessage(channel: string, input: NewMessage): Promise<boolean> {
   return attempt(async () => {
     toldTyping.at = 0; // For the others, sending ends the writing.
-    const message = await api.post(channel, body, files, parent?.id);
+    const message = await api.post(channel, input);
     const root = message.root_id;
     if (!root) return hasNewer.value ? showNewest() : addMessage(message);
     // Show a reply right away, together with the rest of its thread.
