@@ -242,10 +242,10 @@ try {
     await sleep(500);
     const loud = await energy();
     press(false);
-    await sleep(1000);
-    const after = await energy();
-    console.log(`     ${silent} before, ${loud} while held, ${after} after`);
-    assert.ok(silent < QUIET && loud > QUIET && after < QUIET);
+    console.log(`     ${silent} before, ${loud} while held`);
+    assert.ok(silent < QUIET && loud > QUIET);
+    // The end of a beep can still be on its way to the friend.
+    await until('silence', async () => (await energy()) < QUIET, 5);
     await page.evaluate(() => {
       document.querySelectorAll('input[name=mode]')[0].click();
       document.querySelector('dialog[open]').close();
