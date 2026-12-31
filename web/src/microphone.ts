@@ -18,6 +18,8 @@ export interface Microphone {
   readonly deviceId: string | undefined;
   /** Whether our own filter was started for it. */
   readonly filtered: boolean;
+  /** Whether the system took it away. */
+  readonly lost: boolean;
   enable(on: boolean): void;
   stop(): void;
 }
@@ -52,10 +54,14 @@ export function updateFilter() {
   tell(wanted());
 }
 
-/** Fails like `getUserMedia`. `changed` is called when there is another track to send. */
+/**
+ * Fails like `getUserMedia`. `changed` is called when there is another track to send, and `lost` when
+ * the system takes the microphone away.
+ */
 export async function openMicrophone(
   deviceId: ConstrainDOMString | undefined,
   changed: () => void,
+  lost: () => void,
 ): Promise<Microphone> {
   const { noise, echo, gain } = settings.value;
   const constraints = {
@@ -67,6 +73,7 @@ export async function openMicrophone(
   };
   const stream = await navigator.mediaDevices.getUserMedia({ audio: constraints });
   const raw = stream.getAudioTracks()[0]!;
+  raw.addEventListener('ended', lost); // Not when we stop it ourselves.
   const { deviceId: device } = raw.getSettings();
   filterFailed.value = false;
   if (!needsFilter()) {
@@ -74,6 +81,9 @@ export async function openMicrophone(
       track: raw,
       deviceId: device,
       filtered: false,
+      get lost() {
+        return raw.readyState === 'ended';
+      },
       enable: (on) => (raw.enabled = on),
       stop: () => raw.stop(),
     };
@@ -115,6 +125,9 @@ export async function openMicrophone(
     },
     deviceId: device,
     filtered: true,
+    get lost() {
+      return raw.readyState === 'ended';
+    },
     enable(on) {
       raw.enabled = on;
       if (filter) filter.track.enabled = on;

@@ -195,6 +195,7 @@ export async function join(id: string) {
   if (current !== generation) return opened?.stop();
   microphone = opened;
   updateMicrophone();
+  void recoverMicrophone();
   listenOnly.value = !opened;
   void updateOutputs();
   attempts = 0;
@@ -346,7 +347,10 @@ export async function turnCamera() {
   await startCamera();
 }
 
-navigator.mediaDevices?.addEventListener('devicechange', updateOutputs);
+navigator.mediaDevices?.addEventListener('devicechange', () => {
+  void recoverMicrophone();
+  void updateOutputs();
+});
 
 /** Keeps the choice of outputs up to date, as headsets come and go. */
 async function updateOutputs() {
@@ -380,7 +384,7 @@ let replacement = 0;
 async function replaceMicrophone(deviceId: ConstrainDOMString | undefined) {
   const current = generation;
   const mine = ++replacement;
-  const opened = await openMicrophone(deviceId, sendMicrophone);
+  const opened = await openMicrophone(deviceId, sendMicrophone, recoverMicrophone);
   if (current !== generation || mine !== replacement) return opened.stop();
   const old = microphone;
   microphone = opened;
@@ -389,6 +393,32 @@ async function replaceMicrophone(deviceId: ConstrainDOMString | undefined) {
   await sendMicrophone();
   old?.stop();
 }
+
+/** The choice from the call before. Without it the browser takes its default. */
+const chosenMicrophone = () => (sound.byMicrophone && sound.output.value ? sound.output.value : undefined);
+
+let recovered = 0;
+
+/**
+ * Opens the microphone again after the system took it away. That happens when a headset is unplugged,
+ * for example, or while the app is not on screen.
+ */
+async function recoverMicrophone() {
+  // One that is taken away again and again has to wait for something to change.
+  if (!microphone?.lost || Date.now() - recovered < 5000) return;
+  recovered = Date.now();
+  try {
+    await replaceMicrophone(chosenMicrophone());
+  } catch (e) {
+    console.warn('Could not open the microphone again:', e);
+  }
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) return;
+  recovered = 0;
+  void recoverMicrophone();
+});
 
 async function sendMicrophone() {
   await slots?.mic.sender.replaceTrack(microphone?.track ?? null);
@@ -439,9 +469,7 @@ async function startMicrophone(): Promise<Microphone | null> {
     return null;
   }
   try {
-    // The choice from the call before. Without it the browser takes its default.
-    const chosen = sound.byMicrophone && sound.output.value ? sound.output.value : undefined;
-    return await openMicrophone(chosen, sendMicrophone);
+    return await openMicrophone(chosenMicrophone(), sendMicrophone, recoverMicrophone);
   } catch (e) {
     const blocked = (e as DOMException).name === 'NotAllowedError';
     notify(

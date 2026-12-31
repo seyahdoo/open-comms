@@ -367,6 +367,27 @@ services of the phone. Google sees when something is sent, but not what.
 The interface comes from the server, so it is always up to date. The app itself only has to be installed again when
 something in `apps/android/` changes.
 
+### The app for iPhones
+
+It shows the same app as the browser. Calls go on while it is in the background or the screen is off, and the screen turns
+off while the phone is at the ear. It has no notifications and does not ring while it is in the background, because Apple
+only allows that with a paid developer account. The web app on the Home Screen can (see
+[below](#as-an-app-with-notifications)), and can stay installed next to this one.
+
+It is not in the store. The newest one, for iOS 17 or later, is always
+[open-comms.ipa](https://github.com/seyahdoo/open-comms/releases/download/apps/open-comms.ipa). Installing it takes a
+computer and an Apple account, which can be a free one:
+
+1. Install [Sideloadly](https://sideloadly.io) and, on Windows, iTunes from Apple's website, not the one from the
+   Microsoft Store.
+2. Connect the iPhone with a cable, drop the `.ipa` on Sideloadly, enter the Apple account and start.
+3. On the iPhone, trust the account under Settings > General > VPN & Device Management, and turn on Settings >
+   Privacy & Security > Developer Mode.
+
+With a free account, Apple lets the app work for 7 days. Sideloadly can renew it by itself while the computer is on and the
+iPhone is in the same Wi-Fi. The interface comes from the server, so it is always up to date. The app itself only has to be
+installed again when something in `apps/ios/` changes.
+
 ### The app for Windows
 
 It shows the same app as the browser and adds what browsers do not let pages do:
@@ -569,6 +590,18 @@ base64 -w0 open-comms.keystore
 Put the output of the last line into a repository secret named `ANDROID_KEYSTORE` (Settings > Secrets and variables >
 Actions on GitHub) and the password into `ANDROID_KEYSTORE_PASSWORD`. Keep the file and the password somewhere safe.
 
+### The app for iPhones
+
+GitHub builds it for every pull request that changes it, tries it on a simulated iPhone, and publishes it from `main`. That
+cannot show whether others hear you while the app is in the background, because simulators do not let pages use the
+microphone there. To build it yourself, on a Mac with Xcode and [XcodeGen](https://github.com/yonaskolb/XcodeGen):
+
+```
+cd apps/ios && xcodegen    # then open OpenComms.xcodeproj
+```
+
+For another server, change `SERVER_URL` in `apps/ios/project.yml`.
+
 ### The apps for Windows, Macs and Linux
 
 They are the same program, made with [Electron](https://www.electronjs.org). GitHub builds them for every pull request that
@@ -637,8 +670,9 @@ For another server, change `src/server.ts`, or set `OPEN_COMMS_SERVER` to its ad
 | `web/src/forward.tsx` | Links to messages, and forwarding them |
 | `web/src/direct.tsx` | Direct messages and group chats |
 | `web/src/device.ts` | Installing the app, and turning on notifications |
-| `web/src/native.ts` | What the page and the app for Android tell each other |
+| `web/src/native.ts` | What the page and our own apps tell each other |
 | `apps/android/` | The app for Android, which shows the page |
+| `apps/ios/` | The app for iPhones, which shows the page |
 | `apps/desktop/` | The app for Windows, Macs and Linux, which shows the page |
 | `web/public/sw.js` | Shows the notifications, also while the app is closed |
 | `web/src/voice.ts` | The client's side of voice and video |
@@ -647,7 +681,7 @@ For another server, change `src/server.ts`, or set `OPEN_COMMS_SERVER` to its ad
 | `web/src/soundboard.tsx` | Playing and adding sounds |
 | `web/src/microphone.ts`, `microphone-filter.ts` | Takes noise out of the microphone with [RNNoise](https://github.com/xiph/rnnoise), and notices when someone speaks |
 | `web/src/sound.ts` | Plays the call, on the loudspeaker or the earpiece |
-| `e2e/` | Browser tests, and in `e2e/apps/` those of the apps for Android, Windows, Macs and Linux |
+| `e2e/` | Browser tests, and in `e2e/apps/` those of our own apps |
 
 Voice uses two WebRTC connections per person: one to send, which only the browser offers, and one to
 receive, which only the server offers. Because neither can be offered from both ends, there are no
@@ -669,7 +703,7 @@ conflicting offers to untangle. All media uses a single UDP port.
 - Files are passed on as they are. Photos can contain the place where they were taken.
 - Clips are sent the way the browser recorded them. Most record MP4, which plays everywhere. Firefox records
   WebM, which old iPhones cannot play.
-- In phone browsers and web apps, voice can cut out in the background. The app for Android keeps it going.
+- In phone browsers and web apps, voice can cut out in the background. The apps for Android and iPhones keep it going.
 - There is no TURN server, so voice fails on networks that block UDP.
 - After 10 wrong passwords a name is locked for 15 minutes. Someone could use that to keep another
   person from signing in, though not to sign them out, and a recovery code or reset link still works.

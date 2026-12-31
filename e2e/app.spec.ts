@@ -3822,6 +3822,45 @@ test('three people hear each other, and mute works', async ({ browser }) => {
   expect([...bob.errors, ...cem.errors]).toEqual([]);
 });
 
+test('a microphone that the system took away is turned on again', async ({ browser }) => {
+  const [ada, bob] = await Promise.all([newUser(browser, 'ada'), newUser(browser, 'bob')]);
+  await ada.context.addInitScript(() => {
+    const original = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+    navigator.mediaDevices.getUserMedia = async (constraints) => {
+      const stream = await original(constraints);
+      (window as any).lastTrack = stream.getAudioTracks()[0];
+      return stream;
+    };
+  });
+  await ada.page.reload();
+  await Promise.all([joinVoice(ada.page), joinVoice(bob.page)]);
+  await expectNewSound(bob.page, 1);
+  const takeAway = () =>
+    ada.page.evaluate(() => {
+      const track = (window as any).lastTrack as MediaStreamTrack;
+      track.stop();
+      track.dispatchEvent(new Event('ended'));
+    });
+  await takeAway();
+  await expectNewSound(bob.page, 1);
+  // Not at once when that happens again right away, but when the app is back on screen.
+  await takeAway();
+  await bob.page.waitForTimeout(1000);
+  const before = await heard(bob.page);
+  await bob.page.waitForTimeout(1500);
+  expect(await heard(bob.page)).toEqual(before);
+  await ada.page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await expectNewSound(bob.page, 1);
+  // Who was muted stays muted.
+  await ada.page.getByRole('main').getByRole('button', { name: 'Mute' }).click();
+  await ada.page.waitForTimeout(5000);
+  await takeAway();
+  await ada.page.waitForTimeout(1500);
+  expect(await ada.page.evaluate(() => (window as any).lastTrack.enabled)).toBe(false);
+  expect(await ada.page.evaluate(() => (window as any).lastTrack.readyState)).toBe('live');
+  expect([...ada.errors, ...bob.errors]).toEqual([]);
+});
+
 const speakerOf = (page: Page, person: string) => page.locator('.people li', { hasText: person });
 
 async function options(page: Page, person: string) {
@@ -4425,6 +4464,33 @@ test('the app for Android can ring, hang up and turn on notifications', async ({
   await expect.poll(calls).toEqual(['call_ended', 'call', 'call_ended']);
   await tell({ type: 'open', channel: channels.find((c: any) => c.name === 'general').id });
   await expect(phone.getByRole('heading', { name: 'general' })).toBeVisible();
+});
+
+test('the app for iPhones offers no notifications, and does not ask to install itself', async ({ browser }) => {
+  const context = await browser.newContext({
+    userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) OpenComms/1.0',
+  });
+  contexts.push(context);
+  await context.addInitScript(() => {
+    Object.assign(navigator, { standalone: false });
+    const w = window as any;
+    w.received = [];
+    w.openCommsApp = { onmessage: null, postMessage: (text: string) => w.received.push(JSON.parse(text)) };
+  });
+  const page = await context.newPage();
+  const errors: string[] = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  const name = `ada-${unique()}`;
+  await context.request.post('/api/register', { data: { name, password: PASSWORD, invite: await newInvite(browser) } });
+  await page.goto('/');
+  await joinVoice(page);
+  const call = { type: 'call', name: 'Lounge', microphone: true, earpiece: false };
+  await expect.poll(() => page.evaluate(() => (window as any).received)).toContainEqual(call);
+  await expect(page.getByRole('button', { name: /notification/i })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: /install/i })).toHaveCount(0);
+  await page.getByRole('button', { name: 'Sign out' }).click();
+  await expect(page.getByRole('button', { name: 'Sign in' })).toBeVisible();
+  expect(errors).toEqual([]);
 });
 
 test('a guild has sounds that everyone in a call hears', async ({ browser }) => {
