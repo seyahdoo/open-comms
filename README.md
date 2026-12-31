@@ -251,6 +251,9 @@ it, on which days, and whether it has files, pictures, links or a poll. With a f
 The bar on the left lists your guilds, and "+" there creates one or joins one by invite. Click the name of
 the guild above the channels to see its members or leave it, and to manage it.
 
+A guild shows its initials until it has an icon, which is chosen in the guild's window. The app cuts a square out of
+the middle of the picture. Transparent parts stay transparent, and animations stand still.
+
 | | Member | Admin | Owner |
 | --- | --- | --- | --- |
 | Read, react | yes | yes | yes |
@@ -266,7 +269,7 @@ the guild above the channels to see its members or leave it, and to manage it.
 | Read the log | | yes | yes |
 | Add and delete emoji, stickers and sounds | if allowed | yes | yes |
 | Mute, move and disconnect people in calls | if allowed, but no other moderator | only members | yes |
-| Rename the guild, cancel open invites, change and cancel other people's events | if allowed | yes | yes |
+| Rename the guild, choose its icon, cancel open invites, change and cancel other people's events | if allowed | yes | yes |
 | Choose permissions and groups | | yes | yes |
 | Appoint admins, hand the guild over, delete it | | | yes |
 
@@ -641,7 +644,7 @@ For another server, change `src/server.ts`, or set `OPEN_COMMS_SERVER` to its ad
 | `server/src/chat/forum.rs` | The posts of a forum, and their tags |
 | `server/src/direct.rs` | Direct messages and group chats, which are channels without a guild |
 | `server/src/mention.rs` | Finds who a message mentions |
-| `server/src/emoji.rs` | The emoji and stickers that guilds have added |
+| `server/src/emoji.rs` | The emoji, stickers and icons of guilds |
 | `server/src/sound.rs` | The soundboards of guilds |
 | `server/src/poll.rs` | Polls in messages |
 | `server/src/gif.rs` | Checks GIFs, which the app gets from KLIPY itself |

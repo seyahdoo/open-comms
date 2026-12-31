@@ -13,7 +13,7 @@ import { InboxButton } from './inbox';
 import { PingCount } from './mention';
 import { Bans, DeleteGuild, Log, MemberActions, NicknameForm, powersOver, TimedOut } from './moderation';
 import { showPerson } from './person';
-import { Avatar, hueOf } from './profile';
+import { Avatar, hueOf, makeSquare } from './profile';
 import { ManageChannels } from './sections';
 import { GuildSounds } from './soundboard';
 import { StatusSigns } from './status';
@@ -50,7 +50,7 @@ export function GuildRail() {
                 aria-current={g.id === store.guild.value?.id ? 'true' : undefined}
                 onClick={() => store.selectGuild(g.id)}
               >
-                {initials(g.name)}
+                <GuildIcon guild={g} />
                 <PingCount count={pings} />
               </button>
             </li>
@@ -68,6 +68,12 @@ export function GuildRail() {
       <AddGuild />
     </nav>
   );
+}
+
+/** The icon of a guild, or its initials. The name is always next to it or on the button. */
+function GuildIcon({ guild }: { guild: Guild }) {
+  if (!guild.icon) return <span aria-hidden="true">{initials(guild.name)}</span>;
+  return <img class="guild-icon" src={`/api/emoji/${guild.icon}`} alt="" draggable={false} />;
 }
 
 function initials(name: string): string {
@@ -172,6 +178,48 @@ export function NoGuild() {
   );
 }
 
+interface IconChoiceProps {
+  guild: Guild;
+  run: (action: () => Promise<void>) => Promise<void>;
+}
+
+/** Lets those who may change the guild choose its icon. */
+function IconChoice({ guild, run }: IconChoiceProps) {
+  const input = useRef<HTMLInputElement>(null);
+  const busy = useSignal(false);
+
+  async function change(action: () => Promise<void>) {
+    busy.value = true;
+    await run(action);
+    busy.value = false;
+  }
+
+  return (
+    <div class="row">
+      <button class="link" disabled={busy.value} onClick={() => input.current?.click()}>
+        {guild.icon ? 'Change icon' : 'Add an icon'}
+      </button>
+      {guild.icon && (
+        <button class="link" disabled={busy.value} onClick={() => change(() => api.removeGuildIcon(guild.id))}>
+          Remove icon
+        </button>
+      )}
+      <input
+        ref={input}
+        type="file"
+        accept="image/*"
+        aria-label="Icon of the guild"
+        hidden
+        onChange={(e) => {
+          const file = e.currentTarget.files![0];
+          e.currentTarget.value = '';
+          if (file) void change(async () => api.setGuildIcon(guild.id, await makeSquare(file, 192, 'image/png')));
+        }}
+      />
+    </div>
+  );
+}
+
 /** The name of the open guild. Opens its members and settings. */
 export function GuildHeader({ guild }: { guild: Guild }) {
   const dialog = useRef<HTMLDialogElement>(null);
@@ -253,7 +301,15 @@ export function GuildHeader({ guild }: { guild: Guild }) {
       </button>
       <dialog ref={dialog} aria-label="Guild">
         <div class="forms guild-settings">
-          <h1>{guild.name}</h1>
+          <section class="picture-choice">
+            <span class="guild-sign">
+              <GuildIcon guild={guild} />
+            </span>
+            <div>
+              <h1>{guild.name}</h1>
+              {canRename && <IconChoice guild={guild} run={run} />}
+            </div>
+          </section>
           {canRename && (
             <form onSubmit={rename}>
               <label>

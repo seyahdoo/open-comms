@@ -46,6 +46,8 @@ export type SignedIn = Me | CodeNeeded;
 export interface Guild {
   id: string;
   name: string;
+  /** Id of the picture. */
+  icon: string | null;
   owner_id: string | null;
   /** May still list the owner, whose own role counts. */
   admin_ids: string[];
@@ -690,6 +692,8 @@ export const api = {
   joinGuild: (invite: string) => call<Guild>('POST', '/guilds/join', { invite }),
   updateGuild: (guild: string, change: { name?: string; everyone?: Permission[] }) =>
     call<void>('PATCH', `/guilds/${guild}`, change),
+  setGuildIcon: (guild: string, picture: Blob) => call<void>('PUT', `/guilds/${guild}/icon`, picture),
+  removeGuildIcon: (guild: string) => call<void>('DELETE', `/guilds/${guild}/icon`),
   createGroup: (guild: string, name: string) =>
     call<{ id: string }>('POST', `/guilds/${guild}/groups`, { name }),
   updateGroup: (

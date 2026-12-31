@@ -2324,6 +2324,64 @@ test('messages can be found again, but only by who can see them', async ({ brows
   expect([...ada.errors, ...bob.errors]).toEqual([]);
 });
 
+test('a guild has an icon, which those who may change the guild choose', async ({ browser }) => {
+  const { people, guild, name } = await newCrew(browser, 'ada', 'bob');
+  const [ada, bob] = people as [Person, Person];
+  const button = bob.page.getByRole('button', { name, exact: true });
+  const icon = button.locator('img');
+  await expect(button).toHaveText(/^\S{1,2}$/);
+
+  // Everyone sees it at once, cut to a small square that is still transparent.
+  const window = await openGuild(ada.page, name);
+  const picker = window.getByLabel('Icon of the guild');
+  await picker.setInputFiles({ name: 'no.png', mimeType: 'image/png', buffer: Buffer.from('no') });
+  await expect(window.getByRole('alert')).toHaveText('Your browser cannot read that picture');
+  await picker.setInputFiles(await picture(ada.page, 'icon.png', 900, 400));
+  await expect(window.getByRole('alert')).toHaveCount(0);
+  await expect.poll(() => icon.evaluate((i: HTMLImageElement) => i.naturalWidth)).toBe(192);
+  const alpha = await icon.evaluate((i: HTMLImageElement) => {
+    const context = document.createElement('canvas').getContext('2d')!;
+    context.drawImage(i, 0, 0);
+    return [context.getImageData(9, 9, 1, 1).data[3], context.getImageData(9, 140, 1, 1).data[3]];
+  });
+  expect(alpha).toEqual([255, 0]);
+  const first = (await icon.getAttribute('src'))!;
+  if (process.env.SHOTS) await ada.page.screenshot({ path: `${process.env.SHOTS}/guild-icon.png` });
+
+  // The one before is deleted.
+  await picker.setInputFiles(await picture(ada.page, 'new.png', 300, 300));
+  await expect(icon).not.toHaveAttribute('src', first);
+  expect((await bob.context.request.get(first)).status()).toBe(404);
+
+  // Others see it in the window, but cannot change it unless they are allowed to.
+  const seen = await openGuild(bob.page, name);
+  await expect(seen.locator('.guild-sign img')).toBeVisible();
+  await expect(seen.getByRole('button', { name: 'Change icon' })).toHaveCount(0);
+  const url = `/api/guilds/${guild}/icon`;
+  const png = (await picture(ada.page, 'x.png', 8, 8)).buffer;
+  const set = async (who: Person, data: Buffer) => (await who.context.request.put(url, { data })).status();
+  const eve = await newUser(browser, 'eve');
+  expect(await set(bob, png)).toBe(403);
+  expect((await bob.context.request.delete(url)).status()).toBe(403);
+  expect(await set(eve, png)).toBe(404);
+  expect(await set(ada, Buffer.from('<svg/>'))).toBe(400);
+  expect(await set(ada, Buffer.concat([png, Buffer.alloc(300_000)]))).toBe(413);
+  await ada.context.request.patch(`/api/guilds/${guild}`, { data: { everyone: ['write', 'manage_guild'] } });
+  await seen.getByRole('button', { name: 'Remove icon' }).click();
+  await expect(ada.page.getByRole('button', { name, exact: true }).locator('img')).toHaveCount(0);
+  await expect(button).toHaveText(/^\S{1,2}$/);
+
+  // It is still there after a reload, and goes away with the guild.
+  expect(await set(bob, png)).toBe(204);
+  await bob.page.reload();
+  await expect(icon).toBeVisible();
+  const last = (await icon.getAttribute('src'))!;
+  await ada.context.request.post(`/api/guilds/${guild}/delete`, { data: { password: PASSWORD } });
+  await expect(button).toHaveCount(0);
+  expect((await bob.context.request.get(last)).status()).toBe(404);
+  expect([...ada.errors, ...bob.errors, ...eve.errors]).toEqual([]);
+});
+
 test('people see pictures, who is there and who is writing', async ({ browser }) => {
   const { people, guild } = await newCrew(browser, 'ada', 'bob');
   const [ada, bob] = people as [Person, Person];
