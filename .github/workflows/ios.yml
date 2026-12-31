@@ -68,15 +68,15 @@ jobs:
           cat /tmp/friend.log /tmp/server.log && exit 1
       - name: Try it
         run: |
-          # Without an introduction to the keyboard in front of it.
-          xcrun simctl spawn booted defaults write com.apple.keyboard.preferences DidShowContinuousPathIntroduction -bool true
           cd apps/ios
           set -o pipefail
           xcodebuild test-without-building -project OpenComms.xcodeproj -scheme OpenComms \
             -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath build \
-            -resultBundlePath ../../e2e/results/ios.xcresult 2>&1 | grep -vE '^\s*$' | tail -80
+            -resultBundlePath ../../e2e/results/ios.xcresult 2>&1 | tee /tmp/test.log | grep -vE '^\s*$' | tail -80
       - if: failure()
-        run: tail -40 /tmp/friend.log /tmp/server.log
+        run: |
+          tail -40 /tmp/friend.log /tmp/server.log
+          grep ' error: ' /tmp/test.log
       - if: always()
         run: cd e2e/results && xcrun xcresulttool export attachments --path ios.xcresult --output-path ios && rm -rf ios.xcresult
       - if: always()

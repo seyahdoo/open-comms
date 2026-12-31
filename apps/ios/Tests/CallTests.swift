@@ -1,12 +1,14 @@
 import XCTest
 
-/// Needs a server at localhost:8080 and the friend from e2e/apps/friend.mjs, who is in a call.
+/// Needs a server at localhost:8080 and the friend from e2e/apps/iphone-friend.mjs, who is in a call.
 final class CallTests: XCTestCase {
     private struct Heard: Decodable {
         /// How many are in the call.
         let people: Int
         let packets: Double
         let energy: Double
+        /// Signs the phone in.
+        let session: String
     }
 
     /// What the friend has heard of us so far.
@@ -48,43 +50,13 @@ final class CallTests: XCTestCase {
         throw Missing(what: what)
     }
 
-    /// The keyboard of a simulator that has just started moves the page, explains itself and loses
-    /// letters. So this starts over until everything is where it belongs.
-    @MainActor
-    private func signIn(_ app: XCUIApplication) throws {
-        let page = app.webViews.firstMatch
-        let password = "correct horse battery"
-        for attempt in 1...5 {
-            app.launch()
-            let name = try find(page.textFields["Name"], "name")
-            if attempt == 1 { keep("sign-in") }
-            name.tap()
-            let explained = app.buttons["Continue"]
-            if explained.waitForExistence(timeout: 5) { explained.tap() }
-            name.typeText("phone")
-            let secret = try find(page.secureTextFields["Password"], "password")
-            secret.tap()
-            sleep(2)
-            secret.typeText(password)
-            keep("filled in")
-            guard name.value as? String == "phone", (secret.value as? String)?.count == password.count else { continue }
-            secret.typeText("\n")
-            if page.buttons["Channels"].waitForExistence(timeout: 60) { return }
-        }
-        throw Missing(what: "sign-in")
-    }
-
     @MainActor
     func testCallGoesOnInTheBackground() async throws {
         let app = XCUIApplication()
         app.launchEnvironment["TEST_MICROPHONE"] = "1"
-        try signIn(app)
+        app.launchEnvironment["TEST_SESSION"] = try await heard().session
+        app.launch()
         let page = app.webViews.firstMatch
-        // iPhones may offer to keep the password.
-        for place in [XCUIApplication(bundleIdentifier: "com.apple.springboard"), app] {
-            let later = place.buttons["Not Now"]
-            if later.waitForExistence(timeout: 5) { later.tap() }
-        }
         try find(page.buttons["Channels"], "menu").tap()
         try find(page.buttons["Lounge"].firstMatch, "channel").tap()
         try find(page.buttons["Join voice"].firstMatch, "button to join").tap()

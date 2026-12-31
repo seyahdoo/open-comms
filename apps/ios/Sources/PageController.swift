@@ -65,7 +65,16 @@ final class PageController: UIViewController {
     }
 
     private func load() {
-        web.load(URLRequest(url: server))
+        let request = URLRequest(url: server)
+        #if DEBUG
+        // Typing a password into a simulator in tests goes wrong too often.
+        if let session = ProcessInfo.processInfo.environment["TEST_SESSION"],
+           let cookie = HTTPCookie.cookies(withResponseHeaderFields: ["Set-Cookie": session], for: server).first {
+            web.configuration.websiteDataStore.httpCookieStore.setCookie(cookie) { [web] in _ = web?.load(request) }
+            return
+        }
+        #endif
+        web.load(request)
     }
 
     override var preferredStatusBarStyle: UIStatusBarStyle {
