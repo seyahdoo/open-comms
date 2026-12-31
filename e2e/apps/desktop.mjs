@@ -155,6 +155,15 @@ const press = (down) => {
     Add-Type -Name Keys -Namespace Native -MemberDefinition '[DllImport("user32.dll")] public static extern void keybd_event(byte key, byte scan, uint flags, UIntPtr extra); [DllImport("user32.dll")] public static extern uint MapVirtualKeyW(uint code, uint kind);'
     [Native.Keys]::keybd_event([Native.Keys]::MapVirtualKeyW(0x29, 3), 0x29, ${down ? 0 : 2}, [UIntPtr]::Zero)`);
 };
+/** Uses a button of the window that asks what to share, which closes it. */
+const choose = (picker, name) =>
+  Promise.all([
+    picker.waitForEvent('close'),
+    // The window can be gone before Playwright is done with the click.
+    picker.getByRole('button', { name }).click().catch((e) => {
+      if (!/has been closed/.test(e.message)) throw e;
+    }),
+  ]);
 /** The test microphone beeps once a second. Everything below is as good as silent. */
 const QUIET = 0.0001;
 /** How loud the app is for the friend. */
@@ -195,7 +204,7 @@ try {
     // Computers without a sound card, such as those of GitHub, have nothing to listen to.
     if (linux) assert.equal(await picker.locator('#sound').isVisible(), false);
     else if (!process.env.SOUND) await picker.locator('#sound').uncheck();
-    await picker.getByRole('button', { name: 'Share' }).click();
+    await choose(picker, 'Share');
     await page.getByRole('button', { name: 'Stop sharing' }).first().waitFor();
     const video = friend.page.getByLabel(/phone.*screen/i).first();
     await video.waitFor();
@@ -209,7 +218,7 @@ try {
     await page.getByRole('button', { name: 'Share screen' }).first().click();
     const picker = await opened;
     await picker.locator('section label').first().waitFor();
-    await picker.getByRole('button', { name: 'Cancel' }).click();
+    await choose(picker, 'Cancel');
     await sleep(500);
     assert.equal(await page.getByRole('button', { name: 'Stop sharing' }).count(), 0);
   });
