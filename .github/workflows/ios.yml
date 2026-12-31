@@ -1,0 +1,89 @@
+# Builds the app for iPhones, tries it on a simulated one, and publishes what is on `main`.
+name: iPhone app
+
+on:
+  pull_request:
+    paths: &paths
+      - apps/ios/**
+      - e2e/apps/friend.mjs
+      - web/src/native.ts
+      - .github/workflows/ios.yml
+  push:
+    branches: [main]
+    paths: *paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# So that an older version is never published after a newer one.
+concurrency:
+  group: ios-${{ github.event_name == 'pull_request' && github.run_id || github.ref }}
+
+jobs:
+  ios-try:
+    runs-on: macos-26
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        test: [testCallGoesOnInTheBackground, testWithoutSilence, testZRealMicrophone]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+      # From the workflow of the app for Macs, which also saves it.
+      - uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: mac-${{ hashFiles('Cargo.lock') }}
+      - name: Install
+        run: |
+          brew install --quiet xcodegen
+          # The Mac has nothing to play sound on.
+          brew install --quiet --cask blackhole-2ch
+          sudo killall coreaudiod
+          mkdir /tmp/mongo
+          curl -sSf https://fastdl.mongodb.org/osx/mongodb-macos-arm64-7.0.14.tgz | tar -xz -C /tmp/mongo --strip-components 1
+      - name: Build
+        run: |
+          (xcrun simctl boot 'iPhone 17' && xcrun simctl bootstatus 'iPhone 17' > /dev/null) &
+          cargo build --locked &
+          (npm --prefix web ci && npm --prefix web run build && npm --prefix e2e ci) &
+          (cd apps/ios && xcodegen && xcodebuild -quiet build-for-testing -project OpenComms.xcodeproj \
+            -scheme OpenComms -destination 'generic/platform=iOS Simulator' -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO SERVER_URL='http:/$()/localhost:8080') &
+          for job in $(jobs -p); do wait "$job"; done
+      - name: Start a server and a friend
+        run: |
+          mkdir -p /tmp/db e2e/results
+          /tmp/mongo/bin/mongod --dbpath /tmp/db > /tmp/mongo.log &
+          sleep 5
+          export MEDIA_HOST=$(ipconfig getifaddr en0)
+          target/debug/open-comms > /tmp/server.log 2>&1 &
+          sleep 5
+          export INVITE=$(target/debug/open-comms invite | grep -oE '[0-9a-f]{32}')
+          (cd e2e && BROWSER_CHANNEL=chrome node apps/friend.mjs > /tmp/friend.log 2>&1) &
+          for i in $(seq 60); do curl -sf localhost:9000 && exit; sleep 1; done
+          cat /tmp/friend.log /tmp/server.log && exit 1
+      - name: Try it
+        run: |
+          xcrun simctl install booted apps/ios/build/Build/Products/Debug-iphonesimulator/OpenComms.app
+          xcrun simctl privacy booted grant microphone com.seyahdoo.opencomms
+          # Written as it happens, because searching the whole log afterwards takes long.
+          xcrun simctl spawn booted log stream --style compact --level info --predicate \
+            'eventMessage CONTAINS "TESTLOG" OR ((process BEGINSWITH "com.apple.WebKit" OR process == "OpenComms") AND subsystem == "com.apple.WebKit") OR (process == "runningboardd" AND eventMessage CONTAINS "opencomms")' > /tmp/sim.log &
+          cd apps/ios
+          set -o pipefail
+          xcodebuild test-without-building -project OpenComms.xcodeproj -scheme OpenComms \
+            -only-testing:Tests/CallTests/${{ matrix.test }} \
+            -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath build \
+            -resultBundlePath ../../e2e/results/ios.xcresult 2>&1 | grep -vE '^\s*$' | tail -80
+      - if: always() # TEMPORARY
+        run: |
+          cat /tmp/friend.log; tail -30 /tmp/server.log
+          grep TESTLOG /tmp/sim.log | cut -c 1-600 || true
+          echo =====; grep -v TESTLOG /tmp/sim.log | grep -i -E "mute|interrupt|background|suspend|AudioSession|capture|freez" | cut -c1-330 | awk '!s[substr($0,40)]++' | tail -1200 || true
