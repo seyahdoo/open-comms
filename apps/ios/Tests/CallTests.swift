@@ -48,34 +48,38 @@ final class CallTests: XCTestCase {
         throw Missing(what: what)
     }
 
+    /// The keyboard of a simulator that has just started moves the page, explains itself and loses
+    /// letters. So this starts over until everything is where it belongs.
     @MainActor
-    private func signIn(_ page: XCUIElement) throws {
-        let name = try find(page.textFields["Name"], "name")
-        keep("sign-in")
-        // The keyboard of a simulator that has just started can lose letters.
-        for _ in 1...3 {
-            enter("phone", into: name)
-            enter("correct horse battery", into: try find(page.secureTextFields["Password"], "password"))
-            page.buttons["Sign in"].firstMatch.tap()
-            if page.buttons["Channels"].waitForExistence(timeout: 40) { return }
-            keep("not signed in")
+    private func signIn(_ app: XCUIApplication) throws {
+        let page = app.webViews.firstMatch
+        let password = "correct horse battery"
+        for attempt in 1...5 {
+            app.launch()
+            let name = try find(page.textFields["Name"], "name")
+            if attempt == 1 { keep("sign-in") }
+            name.tap()
+            let explained = app.buttons["Continue"]
+            if explained.waitForExistence(timeout: 5) { explained.tap() }
+            name.typeText("phone")
+            let secret = try find(page.secureTextFields["Password"], "password")
+            secret.tap()
+            sleep(2)
+            secret.typeText(password)
+            keep("filled in")
+            guard name.value as? String == "phone", (secret.value as? String)?.count == password.count else { continue }
+            secret.typeText("\n")
+            if page.buttons["Channels"].waitForExistence(timeout: 60) { return }
         }
-    }
-
-    @MainActor
-    private func enter(_ text: String, into field: XCUIElement) {
-        field.tap()
-        let old = (field.value as? String)?.count ?? 0
-        field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: old) + text)
+        throw Missing(what: "sign-in")
     }
 
     @MainActor
     func testCallGoesOnInTheBackground() async throws {
         let app = XCUIApplication()
         app.launchEnvironment["TEST_MICROPHONE"] = "1"
-        app.launch()
+        try signIn(app)
         let page = app.webViews.firstMatch
-        try signIn(page)
         // iPhones may offer to keep the password.
         for place in [XCUIApplication(bundleIdentifier: "com.apple.springboard"), app] {
             let later = place.buttons["Not Now"]
