@@ -5,6 +5,7 @@ on:
   pull_request:
     paths: &paths
       - apps/ios/**
+      - e2e/apps/iphone-friend.mjs
       - e2e/apps/friend.mjs
       - web/src/native.ts
       - .github/workflows/ios.yml
@@ -66,7 +67,7 @@ jobs:
           target/debug/open-comms > /tmp/server.log 2>&1 &
           sleep 5
           export INVITE=$(target/debug/open-comms invite | grep -oE '[0-9a-f]{32}')
-          (cd e2e && BROWSER_CHANNEL=chrome node apps/friend.mjs > /tmp/friend.log 2>&1) &
+          (cd e2e && BROWSER_CHANNEL=chrome node apps/iphone-friend.mjs > /tmp/friend.log 2>&1) &
           for i in $(seq 60); do curl -sf localhost:9000 && exit; sleep 1; done
           cat /tmp/friend.log /tmp/server.log && exit 1
       - name: Try it
