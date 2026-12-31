@@ -323,7 +323,7 @@ function NewCodes({ codes }: { codes: string[] }) {
         <button class="primary" onClick={() => copy(codes.join('\n'), 'Recovery codes copied')}>
           Copy
         </button>
-        {/* Our own app for Android cannot save files that the page makes itself. */}
+        {/* Our own apps for phones cannot save files that the page makes itself. */}
         {(!inApp || onDesktop) && (
           <button class="link" onClick={download}>
             Download

@@ -6,5 +6,8 @@ import { meet } from './friend.mjs';
 
 const friend = await meet();
 await friend.join();
-createServer(async (_, response) => response.end(JSON.stringify(await friend.heard()))).listen(9000);
+createServer(async (_, response) => {
+  const people = await friend.page.locator('.people li').count();
+  response.end(JSON.stringify({ people, ...(await friend.heard()) }));
+}).listen(9000);
 console.log('waiting for the phone');

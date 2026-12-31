@@ -13,7 +13,13 @@ const installPrompt = signal<InstallPrompt | null>(null);
 
 /** Only iPhones and iPads have this. There, people add the app by hand, in the Share menu. */
 const homeScreen = (navigator as { standalone?: boolean }).standalone;
-const addByHand = homeScreen === false;
+const addByHand = homeScreen === false && !native.inApp;
+
+/**
+ * Whether our own app shows notifications. The one for iPhones cannot: Apple only allows that with a
+ * paid developer account.
+ */
+const appNotifies = native.onDesktop || (native.inApp && /Android/.test(navigator.userAgent));
 
 /** Whether an install button makes sense: not when installed, or when the browser cannot. */
 export const canInstall = () => installPrompt.value !== null || addByHand;
@@ -63,7 +69,7 @@ export function prepare(openChannel: (id: string) => void) {
  * address again, because it forgets it at the end of a login and browsers can change it.
  */
 export async function restore() {
-  if (native.inApp) {
+  if (appNotifies) {
     const chosen = localStorage.getItem(IN_APP);
     // The app for Windows, Macs and Linux needs no permission here, and people expect them from it.
     const active = native.onDesktop ? chosen !== 'off' : chosen === 'on';
@@ -83,7 +89,7 @@ export async function restore() {
 }
 
 export async function turnOn() {
-  if (native.inApp) {
+  if (appNotifies) {
     await subscribeApp();
     localStorage.setItem(IN_APP, 'on');
     notifications.value = 'on';
@@ -101,7 +107,7 @@ export async function setVoiceJoins(on: boolean) {
   const before = voiceJoins.value;
   voiceJoins.value = on;
   try {
-    if (native.inApp) await subscribeApp();
+    if (appNotifies) await subscribeApp();
     else await subscribe((await worker!).pushManager);
   } catch (e) {
     voiceJoins.value = before;
@@ -118,7 +124,8 @@ export async function turnOff() {
 
 /** For signing out, after which the server no longer has the address either. */
 export async function dropSubscription() {
-  if (native.inApp) {
+  if (native.inApp && !appNotifies) return;
+  if (appNotifies) {
     notifications.value = 'off';
     localStorage.removeItem(IN_APP);
     native.unsubscribe();

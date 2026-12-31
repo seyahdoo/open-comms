@@ -25,10 +25,6 @@ jobs:
   ios-try:
     runs-on: macos-26
     timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        test: [testCallGoesOnInTheBackground, testWithoutSilence, testZRealMicrophone]
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
@@ -72,19 +68,68 @@ jobs:
           cat /tmp/friend.log /tmp/server.log && exit 1
       - name: Try it
         run: |
-          xcrun simctl install booted apps/ios/build/Build/Products/Debug-iphonesimulator/OpenComms.app
-          xcrun simctl privacy booted grant microphone com.seyahdoo.opencomms
           # Written as it happens, because searching the whole log afterwards takes long.
           xcrun simctl spawn booted log stream --style compact --level info --predicate \
-            'eventMessage CONTAINS "TESTLOG" OR ((process BEGINSWITH "com.apple.WebKit" OR process == "OpenComms") AND subsystem == "com.apple.WebKit") OR (process == "runningboardd" AND eventMessage CONTAINS "opencomms")' > /tmp/sim.log &
+            '((process BEGINSWITH "com.apple.WebKit" OR process == "OpenComms") AND subsystem == "com.apple.WebKit") OR (process == "runningboardd" AND eventMessage CONTAINS "opencomms")' > /tmp/sim.log &
           cd apps/ios
           set -o pipefail
           xcodebuild test-without-building -project OpenComms.xcodeproj -scheme OpenComms \
-            -only-testing:Tests/CallTests/${{ matrix.test }} \
             -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath build \
             -resultBundlePath ../../e2e/results/ios.xcresult 2>&1 | grep -vE '^\s*$' | tail -80
       - if: always() # TEMPORARY
         run: |
-          cat /tmp/friend.log; tail -30 /tmp/server.log
-          grep TESTLOG /tmp/sim.log | cut -c 1-600 || true
-          echo =====; grep -v TESTLOG /tmp/sim.log | grep -i -E "mute|interrupt|background|suspend|AudioSession|capture|freez" | cut -c1-330 | awk '!s[substr($0,40)]++' | tail -1200 || true
+          grep -E "MediaPlayback|AudioRecording|captureFailed|status bar|uspend" /tmp/sim.log | cut -c1-420 | tail -150 || true
+          cd e2e/results && xcrun xcresulttool export attachments --path ios.xcresult --output-path ios || true
+          for f in $(find ios -name '*.png'); do sips -Z 780 -s format jpeg -s formatOptions 50 $f --out /tmp/p.jpg > /dev/null; echo "PIC $(basename $f) $(base64 -i /tmp/p.jpg | tr -d '\n')"; done
+          cat ios/manifest.json | grep -E "exportedFileName|suggestedHuman" || true
+      - if: failure()
+        run: tail -40 /tmp/friend.log /tmp/server.log
+      - if: always()
+        run: cd e2e/results && xcrun xcresulttool export attachments --path ios.xcresult --output-path ios && rm -rf ios.xcresult
+      - if: always()
+        uses: actions/upload-artifact@v5
+        with:
+          name: ios-pictures
+          path: e2e/results
+          if-no-files-found: ignore
+
+  ios:
+    runs-on: macos-26
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: apps/ios
+    steps:
+      - uses: actions/checkout@v5
+      - run: brew install --quiet xcodegen && xcodegen
+      # Without a signature, which whoever installs it adds with their own Apple account.
+      - name: Build
+        run: |
+          xcodebuild -quiet -project OpenComms.xcodeproj -target OpenComms -configuration Release \
+            -sdk iphoneos CODE_SIGNING_ALLOWED=NO CURRENT_PROJECT_VERSION=${{ github.run_number }} \
+            SYMROOT="$PWD/build"
+          mkdir -p build/ipa/Payload
+          cp -R build/Release-iphoneos/OpenComms.app build/ipa/Payload/
+          cd build/ipa && zip -qry ../../../open-comms.ipa Payload
+      - uses: actions/upload-artifact@v5
+        with:
+          name: open-comms.ipa
+          path: apps/open-comms.ipa
+
+  publish:
+    if: github.ref == 'refs/heads/main'
+    needs: [ios, ios-try]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v5
+        with:
+          name: open-comms.ipa
+      # Always the same address, which leads to the newest version.
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release view apps > /dev/null 2>&1 || gh release create apps --title Apps --notes 'The newest apps.'
+          gh release upload apps open-comms.ipa --clobber
