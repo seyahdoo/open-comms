@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'preact/hooks';
 import { useSignal } from '@preact/signals';
 import type { Channel, Participant } from './api';
+import { HoldButton } from './hold';
 import { Icon } from './icons';
 import { whyNot } from './moderation';
 import { Avatar } from './profile';
@@ -43,6 +44,7 @@ export function VoiceChannel({ channel, inside }: { channel: Channel; inside?: b
           ))}
         </div>
       )}
+      {joined && !inside && !screens.length && <CallTime />}
       {people.length > 0 ? (
         <ul class="people">
           {people.map((p) => {
@@ -100,10 +102,31 @@ export function VoiceChannel({ channel, inside }: { channel: Channel; inside?: b
       ) : !store.may(channel, 'voice') ? (
         <p class="empty">{whyNot(channel, 'You are not allowed to join calls here.')}</p>
       ) : (
-        <button class="primary join" onClick={() => (inside ? store.call(channel) : voice.join(channel.id))}>
-          {inside ? 'Join call' : 'Join voice'}
-        </button>
+        <HoldButton
+          label={inside ? 'Join call' : 'Join voice'}
+          onDone={() => void (inside ? store.call(channel) : voice.join(channel.id))}
+        />
       )}
+    </div>
+  );
+}
+
+/** How long we have been in the call. */
+function CallTime() {
+  const now = useSignal(Date.now());
+  useEffect(() => {
+    const timer = setInterval(() => (now.value = Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, []);
+  const since = voice.joinedAt.value;
+  if (since === null) return null;
+  const seconds = Math.max(0, Math.floor((now.value - since) / 1000));
+  const two = (n: number) => String(n).padStart(2, '0');
+  const [hours, minutes] = [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60];
+  const text = `${hours ? `${hours}:${two(minutes)}` : minutes}:${two(seconds % 60)}`;
+  return (
+    <div class="giant" role="timer" aria-label="Time in the call" style={{ '--length': text.length }}>
+      {text}
     </div>
   );
 }

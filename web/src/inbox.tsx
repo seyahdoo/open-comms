@@ -1,41 +1,92 @@
-// One page with everything that is new, and with all that was meant for us.
+// One page with everything that waits for us: what is new, what was meant for us, what we saved,
+// and reminders.
 
 import { useSignal } from '@preact/signals';
 import { useEffect } from 'preact/hooks';
 import { api, type Message, type Unread } from './api';
 import { FoundMessages } from './found';
-import { Icon } from './icons';
+import { Icon, type IconName } from './icons';
+import { Reminders, SavedMessages, savedOnly, timed } from './later';
 import { PingCount } from './mention';
 import * as store from './store';
+
+type Kind = 'unread' | 'mentions' | 'saved' | 'reminders';
+const KINDS: { kind: Kind; name: string; icon: IconName }[] = [
+  { kind: 'unread', name: 'Unread', icon: 'inbox' },
+  { kind: 'mentions', name: 'Mentions', icon: 'at' },
+  { kind: 'saved', name: 'Saved', icon: 'bookmark' },
+  { kind: 'reminders', name: 'Reminders', icon: 'clock' },
+];
+
+const sum = (numbers: Iterable<number>) => [...numbers].reduce((a, b) => a + b, 0);
+const unreadCount = () => sum(store.unread.value.values());
+
+/** In conversations everything is meant for us, so only guilds count here. */
+const mentionCount = () =>
+  sum(store.channels.value.map((c) => (c.guild_id ? (store.pings.value.get(c.id) ?? 0) : 0)));
 
 /** In the list of guilds. */
 export function InboxButton() {
   return (
     <button
-      class={`guild direct ${store.unread.value.size ? 'unread' : ''}`}
+      class="guild direct"
       aria-label="Inbox"
-      title="Inbox: everything unread"
+      title="Inbox: unread, mentions, saved messages and reminders"
       aria-current={store.inboxOpen.value ? 'true' : undefined}
       onClick={store.openInbox}
     >
       <Icon name="inbox" />
+      <Count count={unreadCount() + store.waiting.value} />
     </button>
   );
 }
 
+function Count({ count }: { count: number }) {
+  if (!count) return null;
+  return (
+    <span class="news" aria-hidden="true">
+      {count > 99 ? '99+' : count}
+    </span>
+  );
+}
+
 export function Inbox() {
-  const mentions = useSignal(false);
+  const kind = useSignal<Kind>('unread');
+  // Messages may have been changed since.
+  useEffect(() => void store.loadLater(), []);
+
+  const { count, what } = {
+    unread: () => ({ count: unreadCount(), what: 'unread' }),
+    mentions: () => ({ count: mentionCount(), what: 'new mentions' }),
+    saved: () => ({ count: savedOnly().length, what: 'saved' }),
+    reminders: () => ({ count: timed().length, what: 'reminders' }),
+  }[kind.value]();
+  /** What waits behind the buttons. Saved messages are in no hurry. */
+  const news = { unread: unreadCount(), mentions: mentionCount(), saved: 0, reminders: store.waiting.value };
+  const shown = count > 999 ? '999+' : String(count);
+
   return (
     <div class="inbox">
-      <div class="tabs">
-        <button aria-pressed={!mentions.value} onClick={() => (mentions.value = false)}>
-          Unread
-        </button>
-        <button aria-pressed={mentions.value} onClick={() => (mentions.value = true)}>
-          Mentions
-        </button>
+      <div class="kinds" role="group" aria-label="What to show">
+        {KINDS.map(({ kind: k, name, icon }) => (
+          <button key={k} aria-label={name} title={name} aria-pressed={k === kind.value} onClick={() => (kind.value = k)}>
+            <Icon name={icon} />
+            {k !== kind.value && <Count count={news[k]} />}
+          </button>
+        ))}
       </div>
-      {mentions.value ? <Mentions /> : <UnreadChannels />}
+      <div class="total" role="status">
+        <span class="giant" style={{ '--length': shown.length }}>
+          {shown}
+        </span>{' '}
+        {what}
+      </div>
+      <div class="listed">
+        {kind.value === 'unread' && <UnreadChannels />}
+        {kind.value === 'mentions' && <Mentions />}
+        {kind.value === 'saved' && <SavedMessages />}
+        {kind.value === 'reminders' && <Reminders />}
+      </div>
     </div>
   );
 }
@@ -50,18 +101,18 @@ function UnreadChannels() {
   // What was read since the list was loaded goes away at once.
   const shown = store.inbox.value?.filter((u) => store.unread.value.has(u.channel_id));
   if (!shown) return null;
-  if (!shown.length) return <p class="empty">You have read everything.</p>;
+  if (!shown.length) return <p>You have read everything.</p>;
   return (
     <>
+      {shown.map((u) => (
+        <UnreadChannel key={u.channel_id} unread={u} />
+      ))}
       <button
-        class="link all-read"
+        class="primary"
         onClick={() => shown.forEach((u) => store.markChannelRead(u.channel_id))}
       >
         Mark all as read
       </button>
-      {shown.map((u) => (
-        <UnreadChannel key={u.channel_id} unread={u} />
-      ))}
     </>
   );
 }
@@ -76,8 +127,8 @@ function UnreadChannel({ unread }: { unread: Unread }) {
           <button onClick={() => store.select(id)}>{place}</button>
         </h2>
         <PingCount count={store.pings.value.get(id) ?? 0} />
-        <button class="link" aria-label={`Mark ${place} as read`} onClick={() => store.markChannelRead(id)}>
-          Mark as read
+        <button class="small-key" aria-label={`Mark ${place} as read`} onClick={() => store.markChannelRead(id)}>
+          Read
         </button>
       </div>
       {hasMore && (

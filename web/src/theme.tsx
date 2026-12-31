@@ -3,11 +3,17 @@
 
 import { signal } from '@preact/signals';
 import { showColor } from './native';
+import { notesOn, setNotes } from './notes';
 
 const THEME = 'theme';
 
 const THEMES = [
   ['system', 'Like the system'],
+  ['plaster', 'Plaster'],
+  ['night', 'Night'],
+  ['brass', 'Brass'],
+  ['wire', 'Wireframe'],
+  ['gum', 'Gum'],
   ['light', 'Light'],
   ['dark', 'Dark'],
   ['sand', 'Sand'],
@@ -58,6 +64,10 @@ export function ThemeChoice() {
           </label>
         ))}
       </div>
+      <label class="choice">
+        <input type="checkbox" checked={notesOn.value} onChange={(e) => setNotes(e.currentTarget.checked)} />
+        Buttons play notes, except during calls
+      </label>
     </>
   );
 }

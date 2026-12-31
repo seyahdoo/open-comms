@@ -6,7 +6,7 @@ import { api, type Channel, type Guild, type GuildChannelKind, type Participant 
 import { EventsButton } from './calendar';
 import { ChannelIcon } from './channel';
 import { Icon } from './icons';
-import { PingCount } from './mention';
+import { NewsCount } from './mention';
 import { Avatar } from './profile';
 import * as store from './store';
 
@@ -105,7 +105,7 @@ function Entries({ channels }: { channels: Channel[] }) {
             <ChannelIcon channel={c} />
             <span class="name">{c.name}</span>
             {c.private && c.kind === 'voice' && <Icon name="lock" />}
-            <PingCount count={store.pings.value.get(c.id) ?? 0} />
+            <NewsCount channel={c.id} />
           </button>
           {c.kind === 'voice' && <Occupants channel={c.id} people={store.rooms.value.get(c.id) ?? []} />}
         </li>

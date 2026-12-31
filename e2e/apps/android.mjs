@@ -112,7 +112,7 @@ try {
   await step('joins a call', async () => {
     if (await menu.isVisible()) await menu.click();
     await phone.getByRole('button', { name: 'Lounge', exact: true }).first().click();
-    await phone.getByRole('button', { name: 'Join voice' }).click();
+    await phone.getByRole('button', { name: 'Join voice' }).click({ delay: 800 });
     await until('sound', async () => (await friend.heard()).packets > 0);
     await expectSound(friend, 5);
     await shot('call');

@@ -10,7 +10,6 @@ import { GuildEmoji, GuildStickers } from './emoji';
 import { GroupNames, Groups } from './groups';
 import { Icon } from './icons';
 import { InboxButton } from './inbox';
-import { LaterButton } from './later';
 import { PingCount } from './mention';
 import { Bans, DeleteGuild, Log, MemberActions, NicknameForm, powersOver, TimedOut } from './moderation';
 import { showPerson } from './person';
@@ -36,7 +35,6 @@ export function GuildRail() {
     <nav class="guilds" aria-label="Guilds">
       <InboxButton />
       <DirectButton />
-      <LaterButton />
       <ul>
         {store.guilds.value.map((g) => {
           const own = channels.filter((c) => c.guild_id === g.id);

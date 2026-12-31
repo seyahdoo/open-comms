@@ -3,6 +3,8 @@ import { createHmac } from 'node:crypto';
 import { type Browser, type BrowserContext, chromium, expect, type Locator, type Page, test } from '@playwright/test';
 
 const PASSWORD = 'correct horse battery';
+/** For buttons that have to be held. */
+const HELD = { delay: 800 };
 const unique = () => Math.random().toString(36).slice(2, 8);
 
 // Playwright leaves these open, and then their users would stay in the voice channel.
@@ -174,7 +176,7 @@ async function expectNewSound(page: Page, tracks: number) {
 
 async function joinVoice(page: Page, channel = 'Lounge') {
   await page.getByRole('button', { name: channel, exact: true }).first().click();
-  await page.getByRole('button', { name: 'Join voice' }).click();
+  await page.getByRole('button', { name: 'Join voice' }).click(HELD);
   await expect(page.locator('.voice-status strong')).toHaveText('Connected');
 }
 
@@ -2451,7 +2453,7 @@ test('channels are sorted into sections and can be archived', async ({ browser }
 
   // Archiving ends the call and leaves only reading.
   await section.getByRole('button', { name: 'studio' }).click();
-  await bob.page.getByRole('button', { name: /^Join/ }).click();
+  await bob.page.getByRole('button', { name: /^Join/ }).click(HELD);
   await expect(bob.page.getByRole('button', { name: 'Leave' }).first()).toBeVisible();
   const archive = () => settings.getByRole('button', { name: 'Archive', exact: true }).click();
   await change('studio', archive);
@@ -3105,6 +3107,9 @@ test('the inbox lists what is unread everywhere, and all mentions', async ({ bro
   const mention = await post(general, `hey @${bob.name} ${id}`);
   await expect(section('general')).toContainText(`hey @${bob.name} ${id}`);
   await expect(bob.page.getByRole('region').first()).toContainText('general');
+  const total = bob.page.locator('.total');
+  await expect(total).toHaveText('2 unread');
+  await expect(inbox.locator('.news')).toHaveText('2');
   await expect(section('quiet')).toHaveCount(0);
   if (process.env.SHOTS) await bob.page.screenshot({ path: `${process.env.SHOTS}/inbox.png` });
 
@@ -3115,6 +3120,10 @@ test('the inbox lists what is unread everywhere, and all mentions', async ({ bro
   await expect(section('news')).toContainText(`mistake ${id}`);
   await ada.context.request.delete(`/api/messages/${gone}`);
   await expect(section('news')).not.toContainText(`mistake ${id}`);
+  await expect(total).toHaveText('2 unread');
+  // The server counts the same.
+  const listed = await (await bob.context.request.get('/api/channels')).json();
+  expect(listed.find((c: any) => c.id === news)).toMatchObject({ unread: true, news: 1, pings: 0 });
 
   // Reading one of them, without going there and by going there.
   await bob.page.getByRole('button', { name: `Mark #news · ${name} as read` }).click();
@@ -3394,7 +3403,9 @@ test('a theme is chosen for each device', async ({ browser }) => {
   await account.getByRole('button', { name: 'Theme' }).click();
   await expect(account.getByRole('radio', { name: 'Ocean' })).toBeChecked();
   await account.getByText('Like the system').click();
-  await expect.poll(background).toBe('rgb(255, 255, 255)');
+  await expect.poll(background).toBe('rgb(230, 230, 230)');
+  await account.getByText('Brass').click();
+  await expect.poll(background).toBe('rgb(219, 164, 28)');
   expect(errors).toEqual([]);
 });
 
@@ -3523,7 +3534,7 @@ test('people can set a status, and times when they do not want to be disturbed',
 });
 
 test('messages can be kept for later, with a reminder, or be sent later', async ({ browser }) => {
-  const { people, guild } = await newCrew(browser, 'ada', 'bob');
+  const { people, guild, name } = await newCrew(browser, 'ada', 'bob');
   const [ada, bob] = people as [Person, Person];
   const id = unique();
   await say(ada.page, `keep ${id}`);
@@ -3534,12 +3545,14 @@ test('messages can be kept for later, with a reminder, or be sent later', async 
     await own.getByRole('button', { name: 'More', exact: true }).click();
     await bob.page.locator('.menu-list').getByRole('button', { name: item }).click();
   };
-  const button = bob.page.getByRole('button', { name: 'Later', exact: true });
-  const later = bob.page.getByRole('dialog', { name: 'Later' });
+  const button = bob.page.getByRole('button', { name: 'Inbox', exact: true });
+  const later = bob.page.locator('.inbox');
   const saved = later.locator('.later').filter({ hasText: `keep ${id}` });
 
   await more(`keep ${id}`, 'Save for later');
   await button.click();
+  await later.getByRole('button', { name: 'Saved' }).click();
+  await expect(later.locator('.total')).toHaveText('1 saved');
   await expect(saved).toBeVisible();
   await expect(saved).toContainText('#general · Crew');
 
@@ -3551,6 +3564,8 @@ test('messages can be kept for later, with a reminder, or be sent later', async 
   await expect(times.getByRole('alert')).toHaveText('That time has passed');
   if (process.env.SHOTS) await bob.page.screenshot({ path: `${process.env.SHOTS}/time.png` });
   await times.getByRole('button', { name: 'Tomorrow at 9:00' }).click();
+  await expect(saved).toHaveCount(0);
+  await later.getByRole('button', { name: 'Reminders' }).click();
   await expect(saved).toContainText('Reminder tomorrow at');
   const channels = await (await bob.context.request.get('/api/channels')).json();
   const channel = channels.find((c: any) => c.guild_id === guild && c.kind === 'text').id;
@@ -3560,12 +3575,12 @@ test('messages can be kept for later, with a reminder, or be sent later', async 
     who.context.request.put(`/api/messages/${kept}/saved`, { data: { remind_at: at } });
   expect((await remind(bob, Date.now() + 1500)).status()).toBe(204);
   await expect(bob.page.getByText(`Reminder: ${ada.name}: keep ${id}`)).toBeVisible();
-  await expect(button.locator('.pings')).toHaveText('1');
+  await expect(button.locator('.news')).toHaveText('1');
   if (process.env.SHOTS) await bob.page.screenshot({ path: `${process.env.SHOTS}/later.png` });
   await saved.getByRole('button', { name: 'Done' }).click();
   await expect(saved).toHaveCount(0);
-  await expect(button.locator('.pings')).toHaveCount(0);
-  await later.getByRole('button', { name: 'Close' }).click();
+  await expect(button.locator('.news')).toHaveCount(0);
+  await bob.page.getByRole('button', { name, exact: true }).click();
 
   // What was saved goes away with the message.
   await more(`other ${id}`, 'Save for later');
@@ -3581,8 +3596,9 @@ test('messages can be kept for later, with a reminder, or be sent later', async 
   await ada.page.getByRole('button', { name: 'Schedule' }).click();
   await ada.page.getByRole('dialog', { name: 'Send later' }).getByRole('button', { name: 'In 3 hours' }).click();
   await expect(input).toHaveValue('');
-  await ada.page.getByRole('button', { name: 'Later', exact: true }).click();
-  const waiting = ada.page.getByRole('dialog', { name: 'Later' }).locator('.later');
+  await ada.page.getByRole('button', { name: 'Inbox', exact: true }).click();
+  await ada.page.locator('.inbox').getByRole('button', { name: 'Reminders' }).click();
+  const waiting = ada.page.locator('.inbox .later');
   await expect(waiting).toContainText(`tomorrow ${id}`);
   await expect(bob.page.getByText(`tomorrow ${id}`)).toHaveCount(0);
   if (process.env.SHOTS) await ada.page.screenshot({ path: `${process.env.SHOTS}/scheduled.png` });
@@ -3610,8 +3626,9 @@ test('messages can be kept for later, with a reminder, or be sent later', async 
   const users = await (await ada.context.request.get(`/api/guilds/${guild}/members`)).json();
   const bobId = users.find((u: any) => u.name === bob.name).id;
   expect((await ada.context.request.delete(`/api/guilds/${guild}/members/${bobId}`)).ok()).toBe(true);
-  await expect(button.locator('.pings')).toHaveText('1', { timeout: 10_000 });
+  await expect(button.locator('.news')).toHaveText('1', { timeout: 10_000 });
   await button.click();
+  await later.getByRole('button', { name: 'Reminders' }).click();
   const failed = later.locator('.later').filter({ hasText: `never ${id}` });
   await expect(failed).toContainText('Not sent: That channel does not exist');
   await failed.getByRole('button', { name: 'Delete' }).click();
@@ -3858,6 +3875,35 @@ test('a microphone that the system took away is turned on again', async ({ brows
   await ada.page.waitForTimeout(1500);
   expect(await ada.page.evaluate(() => (window as any).lastTrack.enabled)).toBe(false);
   expect(await ada.page.evaluate(() => (window as any).lastTrack.readyState)).toBe('live');
+  expect([...ada.errors, ...bob.errors]).toEqual([]);
+});
+
+test('joining a call takes a held button, also when it moves meanwhile', async ({ browser }) => {
+  const [ada, bob] = await Promise.all([newUser(browser, 'ada'), newUser(browser, 'bob')]);
+  await ada.page.getByRole('button', { name: 'Lounge', exact: true }).first().click();
+  const button = ada.page.getByRole('button', { name: 'Join voice' });
+  const status = ada.page.locator('.voice-status strong');
+  const press = async () => {
+    const box = (await button.boundingBox())!;
+    await ada.page.mouse.move(box.x + box.width / 2, box.y + 5);
+    await ada.page.mouse.down();
+    await expect(button).toHaveText('Let go');
+    return box;
+  };
+
+  // Moving away from it is a change of mind.
+  const box = await press();
+  await ada.page.mouse.move(box.x + box.width / 2, box.y - 200);
+  await expect(button).toHaveText('Hold to join');
+  await ada.page.mouse.up();
+  await expect(status).toHaveCount(0);
+
+  const before = await press();
+  await joinVoice(bob.page);
+  await expect(speakerOf(ada.page, bob.name)).toBeVisible();
+  expect((await button.boundingBox())!.y).not.toBe(before.y);
+  await ada.page.mouse.up();
+  await expect(status).toHaveText('Connected');
   expect([...ada.errors, ...bob.errors]).toEqual([]);
 });
 
@@ -5066,7 +5112,11 @@ test('works on a phone-sized touch screen', async ({ browser }) => {
   if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/phone-menu.png` });
   await page.getByRole('button', { name: 'Lounge' }).tap();
   await expect(page.getByRole('button', { name: 'Guild: Open Comms' })).not.toBeInViewport();
-  await page.getByRole('button', { name: 'Join voice' }).tap();
+  const join = page.getByRole('button', { name: 'Join voice' });
+  // A tap alone is not enough, so that nobody joins by accident.
+  await join.tap();
+  await expect(join).toHaveText('Hold, or tap again');
+  await join.tap();
   await expect(page.getByRole('main').getByRole('button', { name: 'Leave voice' })).toBeInViewport();
 });
 

@@ -211,6 +211,8 @@ export type Level = 'all' | 'mentions' | 'none';
 /** A channel as the list of channels has it. */
 export interface OwnChannel extends Channel {
   unread: boolean;
+  /** How many messages are unread, up to 1000. */
+  news: number;
   /** How many unread messages are meant for us. In conversations that is all of them. */
   pings: number;
   level: Level;
@@ -473,7 +475,7 @@ export type ServerMsg =
   | { type: 'channel_changed'; channel: Channel }
   | { type: 'channel_deleted'; channel_id: string }
   | { type: 'channel_read'; channel_id: string; message_id: string }
-  | { type: 'channel_unread'; channel_id: string; message_id: string; pings: number }
+  | { type: 'channel_unread'; channel_id: string; message_id: string; news: number; pings: number }
   | { type: 'channel_level'; channel_id: string; level: Level }
   | { type: 'message_created'; message: Message; root_reply_count: number | null }
   | { type: 'message_changed'; message: Message; root_reply_count: number | null }

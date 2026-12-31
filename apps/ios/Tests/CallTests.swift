@@ -57,9 +57,17 @@ final class CallTests: XCTestCase {
         app.launchEnvironment["TEST_SESSION"] = try await heard().session
         app.launch()
         let page = app.webViews.firstMatch
-        try find(page.buttons["Channels"], "menu").tap()
-        try find(page.buttons["Lounge"].firstMatch, "channel").tap()
-        try find(page.buttons["Join voice"].firstMatch, "button to join").tap()
+        let menu = try find(page.buttons["Channels"], "menu")
+        menu.tap()
+        let channel = page.buttons["Lounge"].firstMatch
+        if !channel.waitForExistence(timeout: 30) {
+            // Slow simulators can lose a tap, as they lose letters. This shows whether it was that.
+            keep("after the first tap")
+            print("The menu did not open: \(app.debugDescription)")
+            menu.tap()
+        }
+        try find(channel, "channel").tap()
+        try find(page.buttons["Join voice"].firstMatch, "button to join").press(forDuration: 1)
         try await pause(10)
         keep("call")
         try await expectSound("on screen")

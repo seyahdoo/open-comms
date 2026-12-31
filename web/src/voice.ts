@@ -17,6 +17,8 @@ export type Status = 'idle' | 'connecting' | 'connected' | 'reconnecting';
 
 export const status = signal<Status>('idle');
 export const channelId = signal<string | null>(null);
+/** When we joined, in milliseconds. */
+export const joinedAt = signal<number | null>(null);
 export const session = signal<number | null>(null);
 export const muted = signal(false);
 /** Hears nothing. That also mutes us, because others would expect an answer. */
@@ -187,6 +189,7 @@ export async function join(id: string) {
   const current = ++generation;
   watching ??= effect(noticeVoices);
   channelId.value = id;
+  joinedAt.value = Date.now();
   status.value = 'connecting';
   muted.value = false;
   deafened.value = false;
@@ -217,6 +220,7 @@ export function leave() {
   ownScreen.value = null;
   answered();
   channelId.value = null;
+  joinedAt.value = null;
   status.value = 'idle';
 }
 

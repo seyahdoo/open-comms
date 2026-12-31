@@ -7,6 +7,7 @@
     "build": "tsc --noEmit && vite build"
   },
   "dependencies": {
+    "@fontsource-variable/rubik": "^6.0.1",
     "@preact/signals": "^2.12.0",
     "@sapphi-red/web-noise-suppressor": "^0.4.2",
     "lowlight": "^3.3.0",

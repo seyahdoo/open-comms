@@ -10,13 +10,11 @@ use bson::{doc, oid::ObjectId};
 use futures_util::{StreamExt, TryStreamExt, stream};
 use serde::{Deserialize, Serialize};
 
-use super::{ChannelKind, Message, Overview, meant_for, messages, parse_id, visible};
+use super::{AT_ONCE, ChannelKind, Message, Overview, meant_for, messages, parse_id, visible};
 use crate::{App, auth::User, block, error::Result};
 
 /// How many messages of each channel are listed.
 const PER_CHANNEL: usize = 15;
-/// How many channels are looked into at the same time.
-const AT_ONCE: usize = 8;
 const PAGE: usize = 30;
 /// Finding mentions goes through all messages, like a search.
 const MAX_TIME: Duration = Duration::from_secs(10);
@@ -38,7 +36,7 @@ pub async fn unread(State(app): State<App>, user: User) -> Result<Json<Vec<Unrea
     let mut news: Vec<_> = all
         .channels
         .iter()
-        .filter(|c| all.unread.contains(&c._id))
+        .filter(|c| all.unread.contains_key(&c._id))
         .collect();
     news.sort_by_key(|c| (!all.pings.contains_key(&c._id), Reverse(c.last_message)));
 

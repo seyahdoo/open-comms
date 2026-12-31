@@ -91,10 +91,17 @@ mentions and replies to you, or nothing. With "Nothing" it does not show up as u
 
 ### Inbox
 
-The inbox, on top of the bar on the left, has everything you have not read in all guilds and conversations on one
-page, those with mentions first. It shows the newest 15 messages of each channel. A click on one leads to it, and
-"Mark as read" is for what you do not want to open. Channels set to "Nothing" are left out. "Mentions" lists
-everything that mentioned you or replied to you, also after you have read it.
+The inbox, on top of the bar on the left, has everything that waits for you, behind four buttons. The big number says
+how much there is behind the one you chose.
+
+- Unread: what you have not read in all guilds and conversations, those with mentions first. It shows the newest 15
+  messages of each channel. A click on one leads to it, and "Read" is for what you do not want to open. Channels set to
+  "Nothing" are left out.
+- Mentions: everything that mentioned you or replied to you, also after you have read it. The number only counts new ones.
+- Saved: the messages you saved for later.
+- Reminders: your reminders and scheduled messages, see [Later](#later).
+
+The number on the inbox itself counts unread messages, and reminders and scheduled messages that need you.
 
 ### Going to a channel
 
@@ -191,7 +198,7 @@ who may join calls.
 ### Later
 
 The menu of a message can save it for later or remind you of it, and the clock next to the input sends a
-message at a time you choose. All of that is behind the bookmark on the left, where the number counts reminders
+message at a time you choose. All of that is in the inbox. The number there also counts reminders
 whose time has come and messages that could not be sent. Reminders also arrive as notifications on devices
 that have them turned on. If the server was off at the time, everything happens as soon as it is back.
 Scheduled messages can only have text, no files.
@@ -206,8 +213,9 @@ The same window sets a status, such as "In a meeting", which can go away by itse
 about you. Others see them when they click your name in a message or in the list of members, together with your
 groups in that guild.
 
-"Theme" there chooses the colours of the app: light, dark, one of seven others, or whatever the system uses. The choice
-is for one device, so a phone and a computer can look different.
+"Theme" there chooses the colours of the app from fourteen themes. "Like the system" is Plaster, or Night when the device
+uses dark colours. The choice is for one device, so a phone and a computer can look different. Buttons play short notes,
+which can be turned off there and are always silent during a call.
 
 "Do not disturb" there stops the notifications on all your devices, once until a time you choose, or every day
 between two times. The hours follow the time zone of the device you set them on. Others see a moon next to your
@@ -664,6 +672,7 @@ For another server, change `src/server.ts`, or set `OPEN_COMMS_SERVER` to its ad
 | `web/src/inbox.tsx` | The page with everything unread and all mentions |
 | `web/src/jump.tsx` | Going to a channel or person by name |
 | `web/src/person.tsx` | What others see of someone when they click the name |
+| `web/src/notes.ts`, `web/src/hold.tsx` | The notes that buttons play, and the button that has to be held to join a call |
 | `web/src/theme.tsx`, `web/public/theme.js` | Choosing the colours of the app, and applying them before it shows up |
 | `web/src/calendar.tsx` | The events of a guild |
 | `web/src/stickers.tsx` | Choosing stickers and GIFs |

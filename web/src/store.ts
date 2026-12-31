@@ -194,7 +194,8 @@ export function slowLeft(channel: Channel): number {
 
 /** On phones, whether the list of guilds and channels is showing. */
 export const menuOpen = signal(false);
-export const unread = signal<ReadonlySet<string>>(new Set());
+/** How many messages are new, by channel. Only has the channels with something new. */
+export const unread = signal<ReadonlyMap<string, number>>(new Map());
 /** How many unread messages are meant for us, by channel. In conversations that is all of them. */
 export const pings = signal<ReadonlyMap<string, number>>(new Map());
 /** What to be notified of, by channel, where that is not everything. */
@@ -242,7 +243,7 @@ function noteNews(message: Message) {
     if (id === selectedId.value && document.hidden && !unread.value.has(id)) {
       readUntil.value = lastRead.get(id) ?? null;
     }
-    unread.value = new Set(unread.value).add(id);
+    unread.value = new Map(unread.value).set(id, (unread.value.get(id) ?? 0) + 1);
     // A channel that we do not know yet is a conversation that someone just started.
     if (channels.value.find((c) => c.id === id)?.guild_id && !isForUs(message)) return;
     pings.value = new Map(pings.value).set(id, (pings.value.get(id) ?? 0) + 1);
@@ -254,7 +255,7 @@ function noteRead(id: string) {
   if (keptUnread === id) keptUnread = null;
   if (!unread.value.has(id)) return;
   batch(() => {
-    unread.value = without(unread.value, id);
+    unread.value = new Map([...unread.value].filter(([c]) => c !== id));
     pings.value = new Map([...pings.value].filter(([c]) => c !== id));
   });
 }
@@ -478,7 +479,7 @@ export function signedOut() {
     inbox.value = null;
     inDirect.value = false;
     menuOpen.value = false;
-    unread.value = new Set();
+    unread.value = new Map();
     readUntil.value = null;
     pings.value = new Map();
     levels.value = new Map();
@@ -597,6 +598,11 @@ function markRead() {
   void tellRead(id);
 }
 
+/** Reminders whose time has come, and scheduled messages that could not be sent. */
+export const waiting = computed(
+  () => later.value.saved.filter((s) => s.due).length + later.value.scheduled.filter((s) => s.failed).length,
+);
+
 /** Shows what is new in all channels. */
 export function openInbox() {
   batch(() => {
@@ -683,7 +689,7 @@ async function addNewChannels() {
 
 function noteState(list: OwnChannel[]) {
   for (const c of list) lastRead.set(c.id, c.read);
-  unread.value = new Set([...unread.value, ...list.filter((c) => c.unread).map((c) => c.id)]);
+  unread.value = new Map([...unread.value, ...list.filter((c) => c.unread).map((c) => [c.id, c.news] as const)]);
   pings.value = new Map([...pings.value, ...list.map((c) => [c.id, c.pings] as const)]);
   levels.value = new Map([...levels.value, ...list.map((c) => [c.id, c.level] as const)]);
   const wrote = (c: OwnChannel) => Date.now() - (c.slow_seconds - c.slow_left) * 1000;
@@ -711,7 +717,7 @@ function dropChannels(gone: ReadonlySet<string>) {
   if (gone.has(voice.channelId.value ?? '')) voice.leave();
   batch(() => {
     channels.value = channels.value.filter((c) => !gone.has(c.id));
-    unread.value = new Set([...unread.value].filter((c) => !gone.has(c)));
+    unread.value = new Map([...unread.value].filter(([c]) => !gone.has(c)));
     rooms.value = new Map([...rooms.value].filter(([c]) => !gone.has(c)));
   });
   if (!open || !gone.has(open.id)) return;
@@ -1073,7 +1079,7 @@ function onServerMessage(msg: ServerMsg) {
         // What they wrote is no longer news, or is again.
         const all = await api.channels();
         batch(() => {
-          unread.value = new Set();
+          unread.value = new Map();
           noteState(all);
         });
         leaveForbiddenCall();
@@ -1116,7 +1122,7 @@ function onServerMessage(msg: ServerMsg) {
       }
       if (levelOf(msg.channel_id) === 'none') break;
       batch(() => {
-        unread.value = new Set(unread.value).add(msg.channel_id);
+        unread.value = new Map(unread.value).set(msg.channel_id, msg.news);
         pings.value = new Map(pings.value).set(msg.channel_id, msg.pings);
       });
       break;
@@ -1160,6 +1166,7 @@ function onServerMessage(msg: ServerMsg) {
       const { message } = msg;
       const root = message.root_id;
       updateInbox(message);
+      if (message.deleted) forgetNews(message);
       if (!root) {
         messages.value = patch(messages.value, message.id, message);
         break;
@@ -1223,6 +1230,14 @@ function onServerMessage(msg: ServerMsg) {
   }
 }
 
+/** A message that was deleted is no longer new. */
+function forgetNews({ id, channel_id: channel, author_id: author }: Message) {
+  const count = unread.value.get(channel);
+  if (count === undefined || id <= (lastRead.get(channel) ?? '') || blocked.value.has(author)) return;
+  if (count > 1) unread.value = new Map(unread.value).set(channel, count - 1);
+  else noteRead(channel);
+}
+
 /** Shows a change of a message that is in the inbox, or takes it out when it was deleted. */
 function updateInbox(message: Message) {
   if (!inbox.value?.some((u) => u.messages.some((m) => m.id === message.id))) return;
@@ -1257,7 +1272,7 @@ async function resync() {
     batch(() => {
       guilds.value = allGuilds;
       channels.value = allChannels;
-      unread.value = new Set();
+      unread.value = new Map();
       noteState(allChannels);
       loaded.value = true;
     });
