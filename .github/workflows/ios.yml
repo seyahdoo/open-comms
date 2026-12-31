@@ -72,7 +72,7 @@ jobs:
           set -o pipefail
           xcodebuild test-without-building -project OpenComms.xcodeproj -scheme OpenComms \
             -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath build \
-            -resultBundlePath ../../e2e/results/ios.xcresult 2>&1 | tee /tmp/test.log | grep -vE '^\s*$' | tail -80
+            -resultBundlePath ../../e2e/results/ios.xcresult 2>&1 | tee /tmp/test.log | grep -vE '^\s*$|Checking |Capturing ' | tail -200
       - if: failure()
         run: |
           tail -40 /tmp/friend.log /tmp/server.log
