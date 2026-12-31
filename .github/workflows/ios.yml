@@ -70,20 +70,11 @@ jobs:
         run: |
           # Without an introduction to the keyboard in front of it.
           xcrun simctl spawn booted defaults write com.apple.keyboard.preferences DidShowContinuousPathIntroduction -bool true
-          # Written as it happens, because searching the whole log afterwards takes long.
-          xcrun simctl spawn booted log stream --style compact --level info --predicate \
-            '((process BEGINSWITH "com.apple.WebKit" OR process == "OpenComms") AND subsystem == "com.apple.WebKit") OR (process == "runningboardd" AND eventMessage CONTAINS "opencomms")' > /tmp/sim.log &
           cd apps/ios
           set -o pipefail
           xcodebuild test-without-building -project OpenComms.xcodeproj -scheme OpenComms \
             -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath build \
             -resultBundlePath ../../e2e/results/ios.xcresult 2>&1 | grep -vE '^\s*$' | tail -80
-      - if: always() # TEMPORARY
-        run: |
-          grep -E "MediaPlayback|AudioRecording|captureFailed|status bar|uspend" /tmp/sim.log | cut -c1-420 | tail -150 || true
-          cd e2e/results && xcrun xcresulttool export attachments --path ios.xcresult --output-path ios || true
-          for f in $(find ios -name '*.png'); do sips -Z 780 -s format jpeg -s formatOptions 50 $f --out /tmp/p.jpg > /dev/null; echo "PIC $(basename $f) $(base64 -i /tmp/p.jpg | tr -d '\n')"; done
-          grep -A1 "exportedFileName.*png" ios/manifest.json || true
       - if: failure()
         run: tail -40 /tmp/friend.log /tmp/server.log
       - if: always()
