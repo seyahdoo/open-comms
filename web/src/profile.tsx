@@ -58,10 +58,8 @@ export function Typing({ channel }: { channel: string }) {
   );
 }
 
-const SIZE = 256;
-
-/** Cuts a square out of the middle and makes it small. */
-async function makePicture(file: File): Promise<Blob> {
+/** Cuts a square out of the middle and makes it small. Only PNG keeps what is transparent. */
+export async function makeSquare(file: File, size: number, type: 'image/jpeg' | 'image/png'): Promise<Blob> {
   let image: ImageBitmap;
   try {
     image = await createImageBitmap(file);
@@ -69,20 +67,22 @@ async function makePicture(file: File): Promise<Blob> {
     throw new Error('Your browser cannot read that picture');
   }
   const canvas = document.createElement('canvas');
-  canvas.width = canvas.height = SIZE;
+  canvas.width = canvas.height = size;
   const context = canvas.getContext('2d')!;
-  context.fillStyle = '#fff'; // JPEG has no transparency.
-  context.fillRect(0, 0, SIZE, SIZE);
+  if (type === 'image/jpeg') {
+    context.fillStyle = '#fff';
+    context.fillRect(0, 0, size, size);
+  }
   context.imageSmoothingQuality = 'high';
   const side = Math.min(image.width, image.height);
   const left = (image.width - side) / 2;
   const top = (image.height - side) / 2;
-  context.drawImage(image, left, top, side, side, 0, 0, SIZE, SIZE);
+  context.drawImage(image, left, top, side, side, 0, 0, size, size);
   image.close();
   return new Promise((resolve, reject) => {
     canvas.toBlob(
       (blob) => (blob ? resolve(blob) : reject(new Error('That picture could not be changed'))),
-      'image/jpeg',
+      type,
       0.85,
     );
   });
@@ -136,7 +136,7 @@ export function PictureChoice() {
         onChange={(e) => {
           const file = e.currentTarget.files![0];
           e.currentTarget.value = '';
-          if (file) void run(async () => api.setPicture(await makePicture(file)));
+          if (file) void run(async () => api.setPicture(await makeSquare(file, 256, 'image/jpeg')));
         }}
       />
     </section>

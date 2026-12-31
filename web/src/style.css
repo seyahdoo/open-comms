@@ -1184,6 +1184,39 @@ dialog legend {
   background: var(--key);
 }
 
+.guild-icon {
+  width: 100%;
+  height: 100%;
+  border-radius: 10px;
+  object-fit: cover;
+}
+
+/* The colour that marks the open guild stays visible around its icon. */
+.guild[aria-current] .guild-icon {
+  width: calc(100% - 6px);
+  height: calc(100% - 6px);
+  border-radius: 7px;
+  background: var(--key);
+}
+
+/* In the window of the guild. */
+.guild-sign {
+  display: grid;
+  place-items: center;
+  width: 72px;
+  height: 72px;
+  flex: none;
+  border: 2px solid var(--rim);
+  border-radius: 16px;
+  background: var(--key);
+  font-size: 26px;
+  font-weight: 800;
+}
+
+.guild-sign .guild-icon {
+  border-radius: 14px;
+}
+
 .guild[aria-current] {
   --edge: var(--fill-edge);
   background: var(--fill);

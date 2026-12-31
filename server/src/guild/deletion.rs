@@ -88,8 +88,8 @@ async fn erase(db: &Database, guild: &GuildDoc) -> mongodb::error::Result<()> {
         chat::erase(db, channel).await?;
     }
     calendar::forget_guild(db, id).await?;
-    emoji::forget(db, &guild.emoji).await?;
-    emoji::forget(db, &guild.stickers).await?;
+    let emoji = guild.emoji.iter().chain(&guild.stickers).map(|e| e.id);
+    emoji::forget(db, emoji.chain(guild.icon)).await?;
     sound::forget(db, &guild.sounds).await?;
     log::forget(db, id).await?;
     guilds(db).delete_one(doc! { "_id": id }).await?;

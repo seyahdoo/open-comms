@@ -19,7 +19,7 @@ const PERMISSIONS: [Permission, string][] = [
   ['time_out', 'Time members out'],
   ['manage_emoji', 'Add and delete emoji, stickers and sounds'],
   ['manage_calls', 'Mute, move and disconnect people in calls'],
-  ['manage_guild', 'Rename the guild, cancel open invites'],
+  ['manage_guild', 'Rename the guild, choose its icon, cancel open invites'],
 ];
 
 interface Props {

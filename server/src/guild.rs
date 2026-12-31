@@ -68,7 +68,7 @@ pub enum Permission {
     BanPeople,
     /// Take everything but reading from someone for a while.
     TimeOut,
-    /// Rename the guild and cancel open invites.
+    /// Rename the guild, choose its icon and cancel open invites.
     ManageGuild,
     /// Add and delete emoji, stickers and sounds.
     ManageEmoji,
@@ -224,6 +224,9 @@ struct GuildDoc {
     timeouts: Vec<Timeout>,
     #[serde(default)]
     nicknames: Vec<Nickname>,
+    /// The id of its picture, which is stored with those of the emoji.
+    #[serde(default)]
+    icon: Option<ObjectId>,
     created_at: DateTime,
     /// The guild that holds everything from before there were guilds. Invites made on the
     /// command line lead to it.
@@ -352,6 +355,8 @@ struct MembershipDoc {
 pub struct Guild {
     id: String,
     name: String,
+    /// Id of the picture.
+    icon: Option<String>,
     owner_id: Option<String>,
     admin_ids: Vec<String>,
     /// What every member may do.
@@ -416,6 +421,7 @@ impl From<GuildDoc> for Guild {
             everyone: g.everyone(),
             id: g._id.to_hex(),
             name: g.name,
+            icon: g.icon.map(|id| id.to_hex()),
             owner_id: g.owner.map(|id| id.to_hex()),
             admin_ids: g.admins.iter().map(|id| id.to_hex()).collect(),
             groups: g.groups.into_iter().map(Group::from).collect(),
@@ -518,6 +524,7 @@ fn new_guild(name: &str, created_by: Option<ObjectId>) -> GuildDoc {
         bans: Vec::new(),
         timeouts: Vec::new(),
         nicknames: Vec::new(),
+        icon: None,
         created_at: DateTime::now(),
         original: false,
     }
@@ -614,6 +621,32 @@ pub async fn open_for_events(app: &App, user: &User, id: &str) -> Result<ObjectI
 pub async fn open_for_emoji(app: &App, user: &User, id: &str) -> Result<ObjectId> {
     let guild = open_to(app, user, id, Permission::ManageEmoji).await?;
     Ok(guild._id)
+}
+
+/// The guild and the icon it has, provided the user may change that.
+pub async fn open_for_icon(
+    app: &App,
+    user: &User,
+    id: &str,
+) -> Result<(ObjectId, Option<ObjectId>)> {
+    let guild = open_to(app, user, id, Permission::ManageGuild).await?;
+    Ok((guild._id, guild.icon))
+}
+
+/// Fails when someone else changed the icon meanwhile, so that no picture is left behind.
+pub async fn replace_icon(
+    app: &App,
+    id: ObjectId,
+    old: Option<ObjectId>,
+    new: Option<ObjectId>,
+) -> Result<()> {
+    // Null also finds guilds that never had one.
+    let filter = doc! { "_id": id, "icon": old };
+    let update = doc! { "$set": { "icon": new } };
+    change(app, filter, update).await?.ok_or(Error::Conflict(
+        "Someone else has just changed the icon. Try again",
+    ))?;
+    Ok(())
 }
 
 pub async fn add_emoji(app: &App, id: ObjectId, list: emoji::List, emoji: &Emoji) -> Result<()> {

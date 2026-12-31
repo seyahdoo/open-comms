@@ -237,6 +237,12 @@ async fn main() -> anyhow::Result<()> {
             put(guild::add_to_group).delete(guild::remove_from_group),
         )
         .route(
+            "/guilds/{id}/icon",
+            put(emoji::set_icon)
+                .delete(emoji::remove_icon)
+                .layer(DefaultBodyLimit::max(emoji::MAX_ICON + 1)),
+        )
+        .route(
             "/guilds/{id}/emoji",
             // One byte more, so that the answer says what the limit is.
             post(emoji::add).layer(DefaultBodyLimit::max(emoji::MAX_SIZE + 1)),

@@ -1,4 +1,4 @@
-//! Emoji and stickers that people add to their guild.
+//! Emoji and stickers that people add to their guild, and its icon.
 //!
 //! The guild has the list of names, and the pictures are stored on their own. Messages keep the
 //! ids of the emoji in them, so that they look the same wherever they are read.
@@ -26,6 +26,7 @@ use crate::{
 /// The largest sticker. Emoji can have half of that. The app makes pictures small before it
 /// sends them, except for animations.
 pub const MAX_SIZE: usize = 512 * 1024;
+pub const MAX_ICON: usize = 256 * 1024;
 
 /// What a picture is for. Emoji are written in messages, and a sticker is a message of its own.
 #[derive(Clone, Copy, PartialEq)]
@@ -182,12 +183,24 @@ async fn add_to(
             "Use a name of 2 to 32 letters from a to z, digits, _ and -",
         ));
     }
-    if data.len() > list.max_size() {
+    let id = store(&app.db, &data, list.max_size()).await?;
+    let emoji = Emoji { id, name };
+    if let Err(e) = guild::add_emoji(&app, guild, list, &emoji).await {
+        pictures(&app.db).delete_one(doc! { "_id": id }).await?;
+        return Err(e);
+    }
+    log::note(&app, guild, &user, list.done("added", &emoji)).await;
+    Ok((StatusCode::CREATED, Json((&emoji).into())))
+}
+
+/// Keeps a picture, and returns its new id.
+async fn store(db: &Database, data: &[u8], max_size: usize) -> Result<ObjectId> {
+    if data.len() > max_size {
         return Err(Error::TooLarge("That picture is too large"));
     }
-    let kind = kind_of(&data).ok_or(Error::Invalid("The picture has to be a PNG, GIF or WebP"))?;
+    let kind = kind_of(data).ok_or(Error::Invalid("The picture has to be a PNG, GIF or WebP"))?;
     let id = ObjectId::from_bytes(rand_id());
-    pictures(&app.db)
+    pictures(db)
         .insert_one(PictureDoc {
             _id: id,
             kind: kind.to_owned(),
@@ -197,13 +210,41 @@ async fn add_to(
             },
         })
         .await?;
-    let emoji = Emoji { id, name };
-    if let Err(e) = guild::add_emoji(&app, guild, list, &emoji).await {
+    Ok(id)
+}
+
+/// Gives a guild an icon, in place of the one it has. The body is the picture.
+pub async fn set_icon(
+    State(app): State<App>,
+    user: User,
+    Path(guild): Path<String>,
+    data: Bytes,
+) -> Result<StatusCode> {
+    let (guild, old) = guild::open_for_icon(&app, &user, &guild).await?;
+    let id = store(&app.db, &data, MAX_ICON).await?;
+    if let Err(e) = guild::replace_icon(&app, guild, old, Some(id)).await {
         pictures(&app.db).delete_one(doc! { "_id": id }).await?;
         return Err(e);
     }
-    log::note(&app, guild, &user, list.done("added", &emoji)).await;
-    Ok((StatusCode::CREATED, Json((&emoji).into())))
+    if let Some(old) = old {
+        pictures(&app.db).delete_one(doc! { "_id": old }).await?;
+    }
+    log::note(&app, guild, &user, "changed the icon of the guild").await;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn remove_icon(
+    State(app): State<App>,
+    user: User,
+    Path(guild): Path<String>,
+) -> Result<StatusCode> {
+    let (guild, old) = guild::open_for_icon(&app, &user, &guild).await?;
+    if let Some(old) = old {
+        guild::replace_icon(&app, guild, Some(old), None).await?;
+        pictures(&app.db).delete_one(doc! { "_id": old }).await?;
+        log::note(&app, guild, &user, "removed the icon of the guild").await;
+    }
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// Deletes an emoji. Where it was used, its name is left.
@@ -242,8 +283,11 @@ async fn remove_from(
 }
 
 /// Deletes the pictures of a guild that is gone.
-pub async fn forget(db: &Database, emoji: &[Emoji]) -> mongodb::error::Result<()> {
-    let ids: Vec<ObjectId> = emoji.iter().map(|e| e.id).collect();
+pub async fn forget(
+    db: &Database,
+    ids: impl IntoIterator<Item = ObjectId>,
+) -> mongodb::error::Result<()> {
+    let ids = Vec::from_iter(ids);
     pictures(db)
         .delete_many(doc! { "_id": { "$in": ids } })
         .await?;
