@@ -4,7 +4,7 @@ import { useSignal } from '@preact/signals';
 import { useRef } from 'preact/hooks';
 import { api, type User } from './api';
 import { Icon } from './icons';
-import { PingCount } from './mention';
+import { NewsCount, PingCount } from './mention';
 import { Avatar } from './profile';
 import { StatusSigns } from './status';
 import * as store from './store';
@@ -50,7 +50,7 @@ export function Conversations() {
                   <Icon name="phone" />
                 </span>
               )}
-              <PingCount count={store.pings.value.get(c.id) ?? 0} />
+              <NewsCount channel={c.id} />
             </button>
           </li>
         );

@@ -2,10 +2,10 @@
 
 import { signal, useSignal } from '@preact/signals';
 import { useEffect, useRef } from 'preact/hooks';
+import type { Later } from './api';
 import { plain } from './format';
 import { FoundMessage } from './found';
 import { Icon } from './icons';
-import { PingCount } from './mention';
 import * as store from './store';
 
 /** The question that is on screen. */
@@ -114,95 +114,97 @@ export function TimeDialog() {
   );
 }
 
-export function LaterButton() {
-  const dialog = useRef<HTMLDialogElement>(null);
+/** Messages that were saved without a time. */
+export const savedOnly = () => store.later.value.saved.filter((s) => s.remind_at === null);
+
+/** Reminders and scheduled messages: first what needs us now, then by time. */
+export function timed() {
   const { saved, scheduled } = store.later.value;
-  const waiting = saved.filter((s) => s.due).length + scheduled.filter((s) => s.failed).length;
-  const close = () => dialog.current?.close();
+  return [
+    ...saved.flatMap((s) => (s.remind_at === null ? [] : [{ at: s.remind_at, now: s.due, saved: s }])),
+    ...scheduled.map((s) => ({ at: s.send_at, now: !!s.failed, scheduled: s })),
+  ].sort((a, b) => Number(b.now) - Number(a.now) || a.at - b.at);
+}
 
-  function open() {
-    void store.loadLater(); // Messages may have been changed since.
-    dialog.current?.showModal();
-  }
-
+export function SavedMessages() {
+  const saved = savedOnly();
+  if (!saved.length) return <p>Save a message with “Save for later” in its menu, and it waits for you here.</p>;
   return (
-    <>
-      <button class="guild direct" aria-label="Later" title="Later" onClick={open}>
-        <Icon name="bookmark" />
-        <PingCount count={waiting} />
-      </button>
-      <dialog class="wide" ref={dialog} aria-label="Later">
-        <div class="forms">
-          <h1>Later</h1>
-          {scheduled.length > 0 && (
-            <section>
-              <h2>Scheduled messages</h2>
-              <ul class="found">
-                {scheduled.map((s) => (
-                  <li key={s.id} class="later">
-                    <small class={s.failed ? 'error' : ''}>
-                      {store.placeOf(s.channel_id)}
-                      {s.failed ? ` · Not sent: ${s.failed}` : ` · Will be sent ${when(new Date(s.send_at))}`}
-                    </small>
-                    <p class="body">{plain(s.body)}</p>
-                    <div class="row">
-                      <button class="link" onClick={() => store.reschedule(s.id, new Date())}>
-                        Send now
-                      </button>
-                      <button
-                        class="link"
-                        onClick={async () => {
-                          const at = await askTime('Send later');
-                          if (at) await store.reschedule(s.id, at);
-                        }}
-                      >
-                        Change time
-                      </button>
-                      <button
-                        class="link error"
-                        onClick={() => confirm('Delete this message without sending it?') && store.unschedule(s.id)}
-                      >
-                        Delete
-                      </button>
-                    </div>
-                  </li>
-                ))}
-              </ul>
-            </section>
-          )}
-          <section>
-            <h2>Saved messages</h2>
-            {saved.length > 0 ? (
-              <ul class="found">
-                {saved.map(({ message, remind_at, due }) => (
-                  <li key={message.id} class={`later ${due ? 'due' : ''}`}>
-                    {remind_at && (
-                      <small>
-                        <Icon name="clock" />
-                        Reminder {when(new Date(remind_at))}
-                      </small>
-                    )}
-                    <FoundMessage message={message} place onOpen={close} />
-                    <div class="row">
-                      <button class="link" onClick={() => store.unsave(message.id)}>
-                        Done
-                      </button>
-                      <button class="link" onClick={() => remind(message.id)}>
-                        {remind_at ? 'Change reminder' : 'Remind me'}
-                      </button>
-                    </div>
-                  </li>
-                ))}
-              </ul>
-            ) : (
-              <p>Save a message with “Save for later” in its menu, and it waits for you here.</p>
-            )}
-          </section>
-          <button class="link" onClick={close}>
-            Close
-          </button>
-        </div>
-      </dialog>
-    </>
+    <ul class="found">
+      {saved.map((s) => (
+        <SavedMessage key={s.message.id} saved={s} />
+      ))}
+    </ul>
+  );
+}
+
+export function Reminders() {
+  const all = timed();
+  if (!all.length) return <p>Reminders and messages that you schedule wait for you here.</p>;
+  return (
+    <ul class="found">
+      {all.map((entry) =>
+        'saved' in entry ? (
+          <SavedMessage key={entry.saved.message.id} saved={entry.saved} />
+        ) : (
+          <ScheduledMessage key={entry.scheduled.id} message={entry.scheduled} />
+        ),
+      )}
+    </ul>
+  );
+}
+
+function SavedMessage({ saved: { message, remind_at, due } }: { saved: Later['saved'][number] }) {
+  return (
+    <li class={`later ${due ? 'due' : ''}`}>
+      {remind_at !== null && (
+        <small>
+          <Icon name="clock" />
+          Reminder {when(new Date(remind_at))}
+          {due && <b>Now</b>}
+        </small>
+      )}
+      <FoundMessage message={message} place />
+      <div class="row">
+        <button class="small-key" onClick={() => store.unsave(message.id)}>
+          Done
+        </button>
+        <button class="link" onClick={() => remind(message.id)}>
+          {remind_at !== null ? 'Change reminder' : 'Remind me'}
+        </button>
+      </div>
+    </li>
+  );
+}
+
+function ScheduledMessage({ message: s }: { message: Later['scheduled'][number] }) {
+  return (
+    <li class="later">
+      <small class={s.failed ? 'error' : ''}>
+        {store.placeOf(s.channel_id)}
+        {s.failed ? ` · Not sent: ${s.failed}` : ` · Will be sent ${when(new Date(s.send_at))}`}
+      </small>
+      <p class="body">{plain(s.body)}</p>
+      <div class="row">
+        <button class="small-key" onClick={() => store.reschedule(s.id, new Date())}>
+          Send now
+        </button>
+        <button
+          class="link"
+          onClick={async () => {
+            const at = await askTime('Send later');
+            if (at) await store.reschedule(s.id, at);
+          }}
+        >
+          Change time
+        </button>
+        <button
+          class="link error"
+          onClick={() => confirm('Delete this message without sending it?') && store.unschedule(s.id)}
+        >
+          Delete
+        </button>
+      </div>
+    </li>
   );
 }

@@ -18,7 +18,7 @@ use axum::{
     http::StatusCode,
 };
 use bson::{Bson, DateTime, Document, doc, oid::ObjectId};
-use futures_util::TryStreamExt;
+use futures_util::{StreamExt, TryStreamExt, future, stream};
 use mongodb::{
     Collection, Database, IndexModel,
     options::{IndexOptions, ReturnDocument},
@@ -356,6 +356,8 @@ pub struct OwnChannel {
     #[serde(flatten)]
     channel: Channel,
     unread: bool,
+    /// How many messages are unread, up to `MAX_NEWS`.
+    news: u64,
     /// How many unread messages are meant for them. In conversations that is all of them.
     pings: usize,
     level: Level,
@@ -855,6 +857,11 @@ pub async fn visible(db: &Database, user: ObjectId) -> mongodb::error::Result<Ve
         .await
 }
 
+/// Counting what is new in a channel stops here.
+const MAX_NEWS: u64 = 1000;
+/// How many channels are looked into at the same time.
+const AT_ONCE: usize = 8;
+
 /// Everything that someone can see, and what is new to them in it.
 struct Overview {
     user: ObjectId,
@@ -862,8 +869,8 @@ struct Overview {
     marks: HashMap<ObjectId, MarkDoc>,
     /// Whom they have blocked. What those people write is not news.
     blocked: Vec<ObjectId>,
-    /// The channels with something new.
-    unread: HashSet<ObjectId>,
+    /// How many messages are new to them, in the channels with any.
+    unread: HashMap<ObjectId, u64>,
     /// How many new messages are meant for them, by channel.
     pings: HashMap<ObjectId, usize>,
 }
@@ -885,21 +892,19 @@ impl Overview {
             channels,
             marks: marks.into_iter().map(|m| (m.channel_id, m)).collect(),
             blocked: block::blocked_by(db, user).await?,
-            unread: HashSet::new(),
+            unread: HashMap::new(),
             pings: HashMap::new(),
         };
         let unread = |c: &&ChannelDoc| {
             all.level(c._id) != Level::None && c.last_message.is_some_and(|m| m > all.seen(c._id))
         };
         let mut news: Vec<&ChannelDoc> = all.channels.iter().filter(unread).collect();
-        if !all.blocked.is_empty() {
-            let since = news.iter().map(|c| (c._id, all.seen(c._id)));
-            let by_others = with_news(db, &all.blocked, since).await?;
-            news.retain(|c| by_others.contains(&c._id));
-        }
+        let since: Vec<_> = news.iter().map(|c| (c._id, all.seen(c._id))).collect();
+        let unread = count_news(db, &all.blocked, since.into_iter()).await?;
+        news.retain(|c| unread.contains_key(&c._id));
         let since = news.iter().map(|c| (*c, all.seen(c._id)));
         let pings = count_pings(db, user, &all.blocked, since).await?;
-        all.unread = news.iter().map(|c| c._id).collect();
+        all.unread = unread;
         all.pings = pings;
         Ok(all)
     }
@@ -928,7 +933,8 @@ pub async fn list_channels(State(app): State<App>, user: User) -> Result<Json<Ve
     let names = guild::names(&app.db, people).await?;
     let own = all.channels.iter().map(|c| OwnChannel {
         channel: Channel::new(c, &names),
-        unread: all.unread.contains(&c._id),
+        unread: all.unread.contains_key(&c._id),
+        news: all.unread.get(&c._id).copied().unwrap_or_default(),
         pings: all.pings.get(&c._id).copied().unwrap_or_default(),
         level: all.level(c._id),
         last_message: c.last_message.map(|id| id.to_hex()),
@@ -948,21 +954,28 @@ fn slow_left(wrote_at: DateTime, slow_seconds: i64) -> i64 {
     ((slow_seconds * 1000 - passed).max(0) + 999) / 1000
 }
 
-/// Which of these channels have messages by others than these people, newer than the given ones.
-async fn with_news(
+/// Counts the messages in each of these channels that are newer than the given ones and not by
+/// people they blocked. Channels without any are left out.
+async fn count_news(
     db: &Database,
-    without: &[ObjectId],
+    blocked: &[ObjectId],
     since: impl Iterator<Item = (ObjectId, ObjectId)>,
-) -> mongodb::error::Result<HashSet<ObjectId>> {
-    let any: Vec<Document> = since
-        .map(|(channel, seen)| doc! { "channel_id": channel, "_id": { "$gt": seen } })
-        .collect();
-    if any.is_empty() {
-        return Ok(HashSet::new());
-    }
-    let filter = doc! { "$or": any, "author_id": { "$nin": without } };
-    let found = messages(db).distinct("channel_id", filter).await?;
-    Ok(found.iter().filter_map(Bson::as_object_id).collect())
+) -> mongodb::error::Result<HashMap<ObjectId, u64>> {
+    let count = |(channel, seen): (ObjectId, ObjectId)| async move {
+        let new = doc! {
+            "channel_id": channel,
+            "_id": { "$gt": seen },
+            "author_id": { "$nin": blocked },
+            "deleted": { "$ne": true },
+        };
+        let count = messages(db).count_documents(new).limit(MAX_NEWS).await?;
+        Ok::<_, mongodb::error::Error>((channel, count))
+    };
+    stream::iter(since.map(count))
+        .buffered(AT_ONCE)
+        .try_filter(|(_, count)| future::ready(*count > 0))
+        .try_collect()
+        .await
 }
 
 /// What messages that are meant for someone have, of which one is enough.
@@ -1102,9 +1115,11 @@ pub async fn mark_unread(
     let blocked = block::blocked_by(&app.db, user.id).await?;
     let since = [(&channel, read)].into_iter();
     let pings = count_pings(&app.db, user.id, &blocked, since).await?;
+    let news = count_news(&app.db, &blocked, [(channel._id, read)].into_iter()).await?;
     let message = ServerMsg::ChannelUnread {
         channel_id: channel._id.to_hex(),
         message_id: read.to_hex(),
+        news: news.get(&channel._id).copied().unwrap_or_default(),
         pings: pings.get(&channel._id).copied().unwrap_or_default(),
     };
     app.bus.send(To::person(user.id), &message);

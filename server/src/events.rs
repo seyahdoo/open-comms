@@ -59,6 +59,8 @@ pub enum ServerMsg {
     ChannelUnread {
         channel_id: String,
         message_id: String,
+        /// How many messages that are.
+        news: u64,
         /// How much of it is meant for them.
         pings: usize,
     },

@@ -611,7 +611,7 @@ export function Composer({ channel, label, focus, main, allowEmpty, editing, onS
           <Icon name="clock" />
         </button>
       )}
-      <button class="icon-button" aria-label={editing ? 'Save' : 'Send'} disabled={busy.value}>
+      <button class="icon-button send" aria-label={editing ? 'Save' : 'Send'} disabled={busy.value}>
         <Icon name="send" />
       </button>
     </form>

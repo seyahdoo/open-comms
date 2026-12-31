@@ -54,7 +54,7 @@ export async function meet() {
     page,
     async join() {
       await page.getByRole('button', { name: 'Lounge', exact: true }).first().click();
-      await page.getByRole('button', { name: 'Join voice' }).click();
+      await page.getByRole('button', { name: 'Join voice' }).click({ delay: 800 });
       await page.locator('.voice-status strong', { hasText: /^Connected$/ }).waitFor();
     },
     write: (body) => context.request.post(`/api/channels/${general}/messages`, { data: { body } }),

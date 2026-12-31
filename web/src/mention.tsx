@@ -160,6 +160,19 @@ export function NotificationChoice({ channel }: { channel: Channel }) {
   );
 }
 
+/** How many messages are new in a channel, unless some are meant for us: then only those count. */
+export function NewsCount({ channel }: { channel: string }) {
+  const pings = store.pings.value.get(channel);
+  if (pings) return <PingCount count={pings} />;
+  const count = store.unread.value.get(channel);
+  if (!count) return null;
+  return (
+    <span class="news" aria-hidden="true" title={`${count} new`}>
+      {count > 99 ? '99+' : count}
+    </span>
+  );
+}
+
 /** How many messages are meant for us, next to a channel or on a guild. */
 export function PingCount({ count }: { count: number }) {
   if (!count) return null;

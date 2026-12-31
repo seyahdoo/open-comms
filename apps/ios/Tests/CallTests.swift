@@ -59,7 +59,7 @@ final class CallTests: XCTestCase {
         let page = app.webViews.firstMatch
         try find(page.buttons["Channels"], "menu").tap()
         try find(page.buttons["Lounge"].firstMatch, "channel").tap()
-        try find(page.buttons["Join voice"].firstMatch, "button to join").tap()
+        try find(page.buttons["Join voice"].firstMatch, "button to join").press(forDuration: 1)
         try await pause(10)
         keep("call")
         try await expectSound("on screen")

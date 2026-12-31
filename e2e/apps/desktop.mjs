@@ -181,7 +181,7 @@ try {
 
   await step('joins a call', async () => {
     await page.getByRole('button', { name: 'Lounge', exact: true }).first().click();
-    await page.getByRole('button', { name: 'Join voice' }).click();
+    await page.getByRole('button', { name: 'Join voice' }).click({ delay: 800 });
     await until('sound', async () => (await energy()) > QUIET);
   });
 

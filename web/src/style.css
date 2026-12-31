@@ -1,5 +1,7 @@
+@import '@fontsource-variable/rubik';
+
 :root {
-  font: 15px/1.45 system-ui, sans-serif;
+  font: 15px/1.45 'Rubik Variable', system-ui, sans-serif;
 }
 
 /* Also on elements inside the page, for the samples in the choice of themes. */
@@ -18,20 +20,133 @@
   --accent-soft: light-dark(#d9f0ec, #17393a);
   --danger: light-dark(#b42318, #ff8a7d);
   --speaking: #22c55e;
+  /* Keys are buttons with a side, on which they go down. The most important ones are filled. */
+  --key: var(--raised);
+  --edge: light-dark(color-mix(in srgb, var(--line), #000000 18%), #00000090);
+  --fill: var(--accent);
+  --on-fill: var(--on-accent);
+  --fill-edge: color-mix(in srgb, var(--fill), #000000 45%);
+  /* Around keys, in themes where they would not stand out. */
+  --rim: light-dark(var(--line), transparent);
+  /* The front and the side of giant numbers. */
+  --number: var(--text);
+  --number-side: color-mix(in srgb, var(--text), var(--bg) 60%);
 }
 
+[data-theme='plaster'],
+[data-theme='brass'],
+[data-theme='gum'],
 [data-theme='light'],
 [data-theme='sand'],
 [data-theme='rose'] {
   color-scheme: light;
 }
 
+[data-theme='night'],
+[data-theme='wire'],
 [data-theme='dark'],
 [data-theme='black'],
 [data-theme='ocean'],
 [data-theme='forest'],
 [data-theme='plum'] {
   color-scheme: dark;
+}
+
+/* Plaster by day and Night by night, unless one of them was chosen. */
+[data-theme='system'],
+[data-theme='plaster'],
+[data-theme='night'] {
+  --bg: light-dark(#e6e6e6, #19191c);
+  --side: light-dark(#dcdcdc, #111113);
+  --raised: light-dark(#ffffff, #2b2b30);
+  --hover: light-dark(#00000012, #ffffff14);
+  --line: light-dark(#c4c4c4, #3a3a41);
+  --text: light-dark(#111111, #ffffff);
+  --dim: light-dark(#555555, #adadb5);
+  --accent: light-dark(#a02806, #7cc6ff);
+  --on-accent: light-dark(#ffffff, #04121d);
+  --accent-soft: light-dark(#ffd3c7, #17384f);
+  --key: light-dark(#ffffff, #34343a);
+  --edge: light-dark(#b3b3b3, #050506);
+  --fill: light-dark(#ff5226, #5bb8ff);
+  --on-fill: light-dark(#111111, #04121d);
+  --fill-edge: light-dark(#a82a08, #17608f);
+  --number-side: light-dark(#8b8b8b, #5b5b66);
+  --rim: transparent;
+}
+
+[data-theme='brass'] {
+  --bg: #dba41c;
+  --side: #cf9816;
+  --raised: #f6cb4c;
+  --hover: #0000001a;
+  --line: #a87a0c;
+  --text: #241700;
+  --dim: #4c3400;
+  --accent: #5c1a00;
+  --on-accent: #ffffff;
+  --accent-soft: #f9dc85;
+  --danger: #6b0808;
+  --edge: #8d6206;
+  --fill: #241700;
+  --on-fill: #f9d566;
+  --fill-edge: #000000;
+  --number: #ffe089;
+  --rim: transparent;
+  --number-side: #8d6206;
+}
+
+/* Only lines. */
+[data-theme='wire'] {
+  --bg: #1234c9;
+  --side: #0f2cb0;
+  --raised: #1234c9;
+  --hover: #ffffff1f;
+  --line: #8ea3ff;
+  --text: #ffffff;
+  --dim: #cbd5ff;
+  --accent: #a9eaff;
+  --on-accent: #0a1f80;
+  --accent-soft: #0a1f80;
+  --danger: #ffc2cb;
+  --edge: #0a1f80;
+  --fill: #ffffff;
+  --on-fill: #1234c9;
+  --fill-edge: #8ea3ff;
+  --rim: #ffffff;
+  --number: #1234c9;
+  --number-side: #ffffff;
+}
+
+[data-theme='gum'] {
+  --bg: #ff9fc3;
+  --side: #fa92b8;
+  --raised: #ffd3e4;
+  --hover: #00000014;
+  --line: #d96a98;
+  --text: #3b0420;
+  --dim: #6a1a40;
+  --accent: #8a0a36;
+  --on-accent: #ffffff;
+  --accent-soft: #ffe6ef;
+  --danger: #8a1010;
+  --edge: #cf5487;
+  --fill: #c50f49;
+  --on-fill: #ffffff;
+  --fill-edge: #6d0426;
+  --number: #c50f49;
+  --rim: transparent;
+  --number-side: #6d0426;
+}
+
+/* The colours of groups are made for paler or darker backgrounds. */
+[data-theme='brass'] [class*='tint-'],
+[data-theme='gum'] [class*='tint-'] {
+  color: color-mix(in srgb, var(--tint), #000000 45%);
+}
+
+[data-theme='wire'] [class*='tint-'] {
+  color: color-mix(in srgb, var(--tint), #ffffff 45%);
 }
 
 [data-theme='sand'] {
@@ -63,6 +178,7 @@
   --raised: #121416;
   --line: #2a2e32;
   --accent-soft: #0f2f2f;
+  --rim: var(--line);
 }
 
 [data-theme='ocean'] {
@@ -113,6 +229,7 @@
   --on-accent: light-dark(#ffffff, #000000);
   --accent-soft: light-dark(#c9f2ec, #003d39);
   --danger: light-dark(#8f0f06, #ffb3aa);
+  --rim: var(--text);
 }
 
 /* The colours of groups, which have to be readable in all themes. */
@@ -186,6 +303,57 @@ button:disabled {
   opacity: 0.5;
 }
 
+.primary,
+.small-key,
+.guild,
+.kinds button,
+.tabs button,
+.times button,
+.outputs button,
+.clip-kinds button,
+.person section > button,
+.sounds button,
+.incoming button,
+.events .coming,
+.talk,
+.content > header .icon-button,
+.brand .icon-button,
+.voice > .voice-buttons .icon-button,
+.composer .icon-button.send {
+  --depth: 4px;
+  border: 2px solid var(--rim);
+  border-radius: 12px;
+  background: var(--key);
+  color: var(--text);
+  box-shadow: 0 var(--depth) var(--edge);
+  font-weight: 700;
+  transition: transform 0.07s, box-shadow 0.07s;
+  -webkit-tap-highlight-color: transparent;
+}
+
+:is(
+  .primary,
+  .small-key,
+  .guild,
+  .kinds button,
+  .tabs button,
+  .times button,
+  .outputs button,
+  .clip-kinds button,
+  .person section > button,
+  .sounds button,
+  .incoming button,
+  .events .coming,
+  .talk,
+  .content > header .icon-button,
+  .brand .icon-button,
+  .voice > .voice-buttons .icon-button,
+  .composer .icon-button.send
+):is(:active:enabled, [aria-pressed='true'], .down) {
+  box-shadow: 0 1px var(--edge);
+  transform: translateY(calc(var(--depth) - 1px));
+}
+
 :focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
@@ -206,7 +374,7 @@ a {
   flex: none;
   fill: none;
   stroke: currentColor;
-  stroke-width: 1.8;
+  stroke-width: 2.2;
   stroke-linecap: round;
   stroke-linejoin: round;
 }
@@ -227,27 +395,131 @@ a {
   color: var(--text);
 }
 
+/* Keys keep their colour. */
+:is(.content > header, .brand, .voice > .voice-buttons) .icon-button:hover:enabled,
+.composer .send:hover:enabled {
+  background: color-mix(in srgb, var(--key), var(--text) 8%);
+}
+
 .primary {
-  padding: 9px 16px;
-  border-radius: 8px;
-  background: var(--accent);
-  color: var(--on-accent);
-  font-weight: 600;
+  padding: 10px 18px;
+  border-radius: 14px;
+  background: var(--fill);
+  color: var(--on-fill);
+  font-weight: 800;
+  --edge: var(--fill-edge);
+}
+
+:is(.guild, .content > header .icon-button, .brand .icon-button) .icon {
+  width: 22px;
+  height: 22px;
+}
+
+.voice > .voice-buttons .icon {
+  width: 26px;
+  height: 26px;
 }
 
 .primary.danger {
   background: var(--danger);
   color: light-dark(#ffffff, #2a0a06);
+  --edge: color-mix(in srgb, var(--danger), #000000 45%);
+}
+
+.small-key {
+  flex: none;
+  min-height: 36px;
+  padding: 4px 14px;
+}
+
+/* A bar runs through it while it is held. */
+.hold {
+  position: relative;
+  --depth: 8px;
+  width: min(340px, 100%);
+  min-height: 76px;
+  flex: none;
+  margin-bottom: 8px;
+  overflow: hidden;
+  border-radius: 24px;
+  font-size: 22px;
+  font-weight: 900;
+  letter-spacing: -0.02em;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+
+.hold::before {
+  position: absolute;
+  inset: 0;
+  background: var(--on-fill);
+  content: '';
+  opacity: 0.25;
+  scale: 0 1;
+  transform-origin: left;
+}
+
+.hold:is(.holding, .full)::before {
+  scale: 1;
+  transition: scale 0.6s linear;
+}
+
+.hold span {
+  position: relative;
+}
+
+/* A solid number. `--length` is how many characters it has. */
+.giant {
+  --size: min(168px, 420px / var(--length, 1));
+  display: block;
+  padding: 0.06em 0 0.12em;
+  color: var(--number);
+  font-size: var(--size);
+  font-variant-numeric: tabular-nums;
+  font-weight: 900;
+  letter-spacing: -0.05em;
+  line-height: 0.9;
+  text-align: center;
+  text-shadow:
+    0.0022em 0.0066em var(--number-side),
+    0.0044em 0.0132em var(--number-side),
+    0.0066em 0.0198em var(--number-side),
+    0.0088em 0.0264em var(--number-side),
+    0.0110em 0.0330em var(--number-side),
+    0.0132em 0.0396em var(--number-side),
+    0.0154em 0.0462em var(--number-side),
+    0.0176em 0.0528em var(--number-side),
+    0.0198em 0.0594em var(--number-side),
+    0.0220em 0.0660em var(--number-side),
+    0.0242em 0.0726em var(--number-side),
+    0.0264em 0.0792em var(--number-side),
+    0.0286em 0.0858em var(--number-side),
+    0.0308em 0.0924em var(--number-side),
+    0.0330em 0.0990em var(--number-side),
+    0.0352em 0.1056em var(--number-side),
+    0.0374em 0.1122em var(--number-side),
+    0.0396em 0.1188em var(--number-side);
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+[data-theme='wire'] .giant {
+  -webkit-text-stroke: 3px #ffffff;
 }
 
 .link {
   padding: 4px;
   border-radius: 4px;
-  color: var(--accent);
+  color: var(--text);
+  font-weight: 600;
+  text-decoration: underline 2px var(--accent);
+  text-underline-offset: 3px;
 }
 
 .link:hover:enabled {
-  text-decoration: underline;
+  background: var(--hover);
 }
 
 .name {
@@ -273,17 +545,25 @@ a {
   width: 32px;
   height: 32px;
   flex: none;
-  border-radius: 50%;
-  background: hsl(var(--hue) 45% 40%);
-  color: #fff;
+  border-radius: 30%;
+  background: hsl(var(--hue) 72% 72%);
+  color: #111111;
   font-size: 14px;
-  font-weight: 600;
+  font-weight: 900;
+  box-shadow: inset 0 -0.18em #0003;
 }
 
 .avatar img {
   width: 100%;
   height: 100%;
-  border-radius: 50%;
+  border-radius: 30%;
+}
+
+[data-theme='wire'] .avatar:not(:has(img), .gone),
+[data-theme='wire'] .guild:not(.direct, .add, [aria-current]) {
+  background: var(--bg);
+  color: var(--text);
+  box-shadow: inset 0 0 0 2px var(--rim);
 }
 
 .presence {
@@ -390,11 +670,12 @@ dialog .presence {
   align-items: center;
   gap: 8px;
   padding: 8px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
+  border: 2px solid var(--rim);
+  border-radius: 14px;
   background: var(--bg);
   color: var(--text);
   cursor: pointer;
+  font-weight: 700;
 }
 
 .themes input {
@@ -417,16 +698,17 @@ dialog .presence {
   width: 26px;
   height: 26px;
   flex: none;
-  border: 1px solid var(--line);
-  border-radius: 50%;
-  background: var(--side);
+  border: 0;
+  border-radius: 9px;
+  background: var(--key);
+  box-shadow: 0 3px var(--edge);
 }
 
 .theme-sample span {
   width: 14px;
   height: 14px;
-  border-radius: 50%;
-  background: var(--accent);
+  border-radius: 4px;
+  background: var(--fill);
 }
 
 .colors {
@@ -490,28 +772,92 @@ button.tag[aria-pressed='true'] {
 }
 
 .inbox {
-  display: flex;
   flex: 1;
-  flex-direction: column;
-  gap: 16px;
   min-height: 0;
   overflow-y: auto;
   padding: 16px 16px calc(16px + env(safe-area-inset-bottom));
+  container-type: inline-size;
 }
 
 .inbox > * {
-  flex: none;
   width: min(100%, 720px);
   margin-inline: auto;
 }
 
-.inbox > .empty {
-  margin-block: auto;
+.kinds {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 10px;
 }
 
-.inbox .all-read {
-  width: auto;
-  margin-right: max(0px, (100% - 720px) / 2);
+.kinds button {
+  position: relative;
+  display: grid;
+  place-items: center;
+  height: 52px;
+}
+
+.kinds .icon {
+  width: 24px;
+  height: 24px;
+}
+
+.kinds .news {
+  position: absolute;
+  top: -8px;
+  right: -4px;
+}
+
+.total {
+  padding: 26px 0 22px;
+  font-size: 22px;
+  font-weight: 900;
+  letter-spacing: -0.02em;
+  text-align: center;
+}
+
+.listed {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+}
+
+.listed > p {
+  color: var(--dim);
+  text-align: center;
+}
+
+.listed > .primary {
+  width: 100%;
+  margin: 8px 0;
+}
+
+.listed > .link {
+  justify-self: center;
+}
+
+/* With enough room, the number stays next to the list. */
+@container (min-width: 900px) {
+  .kinds {
+    margin-bottom: 24px;
+  }
+
+  .total {
+    float: left;
+    width: 320px;
+    margin-left: max(0px, (100% - 1100px) / 2);
+  }
+
+  .listed {
+    width: auto;
+    max-width: 740px;
+    margin-left: calc(max(0px, (100% - 1100px) / 2) + 360px);
+  }
+
+  .listed > p {
+    padding-top: 60px;
+    text-align: left;
+  }
 }
 
 .inbox .found {
@@ -521,8 +867,15 @@ button.tag[aria-pressed='true'] {
 
 .inbox section {
   padding: 10px 12px;
-  border: 1px solid var(--line);
-  border-radius: 12px;
+  border: 0;
+  border-radius: 20px;
+  background: var(--raised);
+  --key: var(--bg);
+}
+
+[data-theme='wire'] .inbox section,
+[data-theme='wire'] .inbox .later {
+  box-shadow: inset 0 0 0 2px var(--line);
 }
 
 .inbox-head {
@@ -534,7 +887,9 @@ button.tag[aria-pressed='true'] {
 .inbox-head h2 {
   flex: 1;
   min-width: 0;
-  font-size: 15px;
+  font-size: 20px;
+  font-weight: 900;
+  letter-spacing: -0.02em;
 }
 
 .inbox-head h2 button {
@@ -663,25 +1018,37 @@ button.tag[aria-pressed='true'] {
 }
 
 .avatar.speaking {
-  box-shadow: 0 0 0 2px var(--side), 0 0 0 4px var(--speaking);
+  box-shadow: 0 0 0 2px var(--side), 0 0 0 5px var(--speaking);
 }
 
 select {
   padding: 8px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: var(--raised);
+  border: 2px solid var(--rim);
+  border-radius: 12px;
+  background: var(--key);
   color: inherit;
   font: inherit;
+  box-shadow: 0 3px var(--edge);
+  font-weight: 500;
 }
 
 input,
 textarea {
   width: 100%;
-  padding: 9px 12px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: var(--raised);
+  padding: 11px 12px 9px;
+  border: 2px solid var(--rim);
+  border-radius: 12px;
+  background: var(--key);
+  box-shadow: inset 0 3px var(--edge);
+}
+
+::placeholder {
+  color: var(--dim);
+  opacity: 1;
+}
+
+input:is([type='checkbox'], [type='radio'], [type='range']) {
+  box-shadow: none;
 }
 
 /* Sign in */
@@ -706,8 +1073,8 @@ dialog {
   width: min(360px, calc(100% - 32px));
   margin: auto;
   padding: 24px;
-  border: 1px solid var(--line);
-  border-radius: 12px;
+  border: 2px solid var(--rim);
+  border-radius: 28px;
   background: var(--bg);
   color: var(--text);
   /* Some are inside the list of channels, which phones hide. */
@@ -720,7 +1087,10 @@ dialog::backdrop {
 
 .sign-in h1,
 dialog h1 {
-  font-size: 22px;
+  font-size: 28px;
+  font-weight: 900;
+  letter-spacing: -0.03em;
+  line-height: 1.1;
 }
 
 .sign-in label,
@@ -774,50 +1144,50 @@ dialog legend {
 
 .layout {
   display: grid;
-  grid-template-columns: 324px minmax(0, 1fr);
+  grid-template-columns: 340px minmax(0, 1fr);
   height: 100%;
 }
 
 .sidebar {
   display: grid;
-  grid-template-columns: 64px minmax(0, 1fr);
+  grid-template-columns: 72px minmax(0, 1fr);
   min-height: 0;
   background: var(--side);
-  border-right: 1px solid var(--line);
+  border-right: 0;
 }
 
 .guilds {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 10px;
+  gap: 14px;
   min-height: 0;
   overflow-y: auto;
-  padding: calc(8px + env(safe-area-inset-top)) 0 calc(8px + env(safe-area-inset-bottom));
-  border-right: 1px solid var(--line);
+  padding: calc(14px + env(safe-area-inset-top)) 0 calc(14px + env(safe-area-inset-bottom));
+  border-right: 0;
 }
 
 .guilds ul {
   display: grid;
-  gap: 10px;
+  gap: 14px;
 }
 
 .guild {
   position: relative;
   display: grid;
   place-items: center;
-  width: 42px;
-  height: 42px;
+  width: 46px;
+  height: 46px;
   flex: none;
   padding: 0;
   border-radius: 12px;
-  background: hsl(var(--hue) 45% 40%);
-  color: #fff;
-  font-weight: 600;
+  background: var(--key);
 }
 
 .guild[aria-current] {
-  box-shadow: 0 0 0 2px var(--side), 0 0 0 4px var(--accent);
+  --edge: var(--fill-edge);
+  background: var(--fill);
+  color: var(--on-fill);
 }
 
 .guild.unread::after {
@@ -829,23 +1199,11 @@ dialog legend {
   height: 14px;
   border: 3px solid var(--side);
   border-radius: 50%;
-  background: var(--accent);
-}
-
-.guild.direct {
-  background: var(--accent-soft);
-  color: var(--accent);
+  background: var(--fill);
 }
 
 .guild.add {
-  border: 1px dashed var(--dim);
-  background: none;
   color: var(--dim);
-}
-
-.guild.add:hover {
-  background: var(--hover);
-  color: var(--text);
 }
 
 .guild-side {
@@ -864,6 +1222,8 @@ dialog legend {
   padding: 6px 8px;
   border-radius: 8px;
   text-align: left;
+  font-size: 22px;
+  letter-spacing: -0.03em;
 }
 
 .guild-name:hover {
@@ -881,7 +1241,8 @@ dialog legend {
 }
 
 dialog h2 {
-  font-size: 15px;
+  font-size: 17px;
+  font-weight: 800;
 }
 
 .members {
@@ -1152,7 +1513,7 @@ dialog h2 {
   display: flex;
   align-items: center;
   gap: 10px;
-  height: calc(52px + env(safe-area-inset-top));
+  height: calc(64px + env(safe-area-inset-top));
   padding: env(safe-area-inset-top) 12px 0 8px;
 }
 
@@ -1162,7 +1523,7 @@ dialog h2 {
 }
 
 .brand .name {
-  font-weight: 700;
+  font-weight: 900;
 }
 
 .brand .icon-button {
@@ -1173,7 +1534,7 @@ dialog h2 {
   flex: none;
   overflow: hidden;
   padding: 6px 16px;
-  border-bottom: 1px solid var(--line);
+  border-bottom: 0;
   color: var(--dim);
   font-size: 14px;
   text-align: left;
@@ -1200,8 +1561,8 @@ dialog h2 {
   min-width: 170px;
   margin-top: 4px;
   padding: 6px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
+  border: 2px solid var(--rim);
+  border-radius: 16px;
   background: var(--raised);
   box-shadow: 0 6px 24px #0003;
 }
@@ -1217,7 +1578,7 @@ dialog h2 {
   align-items: center;
   gap: 10px;
   padding: 8px 10px;
-  border-radius: 6px;
+  border-radius: 10px;
   text-align: left;
 }
 
@@ -1290,7 +1651,7 @@ dialog.wide {
   padding: 12px 0 2px 8px;
   color: var(--dim);
   font-size: 13px;
-  font-weight: 600;
+  font-weight: 700;
 }
 
 .new-channel {
@@ -1343,9 +1704,13 @@ dialog.wide {
   gap: 8px;
   width: 100%;
   padding: 7px 8px;
-  border-radius: 8px;
-  color: var(--dim);
+  border-radius: 12px;
+  color: var(--text);
   text-align: left;
+  font-size: 19px;
+  font-weight: 500;
+  letter-spacing: -0.02em;
+  line-height: 1.3;
 }
 
 .channel:hover {
@@ -1353,53 +1718,49 @@ dialog.wide {
 }
 
 .channel[aria-current] {
-  background: var(--accent-soft);
-  color: var(--text);
-  font-weight: 600;
+  background: var(--hover);
+  font-weight: 700;
 }
 
 .channel.unread {
-  color: var(--text);
-  font-weight: 700;
+  font-weight: 900;
 }
 
 .channel.muted {
   opacity: 0.6;
 }
 
-.pings {
-  min-width: 20px;
+.pings,
+.news {
+  min-width: 24px;
   margin-left: auto;
   padding: 0 6px;
-  border-radius: 99px;
+  border-radius: 8px;
   background: var(--danger);
   color: light-dark(#ffffff, #2a0a06);
-  font-size: 12px;
-  font-weight: 700;
-  line-height: 20px;
+  font-size: 13px;
+  font-weight: 800;
+  line-height: 24px;
   text-align: center;
+  letter-spacing: 0;
 }
 
-.guild .pings {
+.news {
+  background: var(--fill);
+  color: var(--on-fill);
+}
+
+.guild .pings,
+.guild .news {
   position: absolute;
   top: -8px;
   right: -8px;
-  border: 2px solid var(--side);
+  border: 0;
+  box-shadow: 0 0 0 3px var(--side);
 }
 
-.guild:has(.pings)::after,
-.channel:has(.pings)::after {
+.guild:has(.pings)::after {
   content: none !important;
-}
-
-.channel.unread::after {
-  content: '';
-  width: 8px;
-  height: 8px;
-  flex: none;
-  margin-left: auto;
-  border-radius: 50%;
-  background: var(--accent);
 }
 
 .occupants {
@@ -1431,7 +1792,7 @@ dialog.wide {
   align-items: center;
   gap: 4px;
   padding: 8px;
-  border-top: 1px solid var(--line);
+  border-top: 0;
 }
 
 .voice-status {
@@ -1448,7 +1809,7 @@ dialog.wide {
 }
 
 .voice-status .connected {
-  color: var(--accent);
+  color: var(--text);
 }
 
 .voice-buttons {
@@ -1461,13 +1822,13 @@ dialog.wide {
 .talk {
   flex: 1 0 100%;
   padding: 10px 16px;
-  border: 1px solid var(--line);
-  border-radius: 999px;
-  font-weight: 600;
+  border-radius: 18px;
+  font-weight: 800;
   /* Holding it must neither scroll nor select. */
   touch-action: none;
   user-select: none;
   -webkit-user-select: none;
+  min-height: 52px;
 }
 
 .voice-buttons .off,
@@ -1476,8 +1837,8 @@ dialog.wide {
 }
 
 .voice-buttons .on {
-  background: var(--accent);
-  color: var(--on-accent);
+  background: var(--fill);
+  color: var(--on-fill);
 }
 
 .account {
@@ -1485,7 +1846,7 @@ dialog.wide {
   align-items: center;
   gap: 10px;
   padding: 10px 12px calc(10px + env(safe-area-inset-bottom));
-  border-top: 1px solid var(--line);
+  border-top: 0;
 }
 
 .account-button {
@@ -1496,7 +1857,7 @@ dialog.wide {
   min-width: 0;
   padding: 4px;
   border-radius: 8px;
-  font-weight: 600;
+  font-weight: 800;
 }
 
 .account-name {
@@ -1523,24 +1884,36 @@ dialog.wide {
 .content > header {
   display: flex;
   align-items: center;
-  gap: 8px;
-  height: calc(52px + env(safe-area-inset-top));
+  gap: 10px;
+  height: calc(64px + env(safe-area-inset-top));
   flex: none;
   padding: env(safe-area-inset-top) 16px 0;
-  border-bottom: 1px solid var(--line);
+  border-bottom: 0;
 }
 
 .content > header h1 {
   overflow: hidden;
   margin-right: auto;
-  font-size: 16px;
+  font-size: 26px;
   text-overflow: ellipsis;
   white-space: nowrap;
+  font-weight: 900;
+  letter-spacing: -0.03em;
+  line-height: 1.2;
 }
 
 .offline {
   color: var(--danger);
   font-size: 14px;
+}
+
+.more-actions > .icon-button {
+  display: none;
+}
+
+.more-actions > div {
+  display: flex;
+  gap: 10px;
 }
 
 .menu-button,
@@ -1631,6 +2004,10 @@ dialog.wide {
   display: flex;
   align-items: baseline;
   gap: 8px;
+}
+
+.meta strong {
+  font-weight: 800;
 }
 
 .meta time,
@@ -1770,8 +2147,8 @@ div.body ol {
 }
 
 .mention.own {
-  background: var(--accent);
-  color: var(--on-accent);
+  background: var(--fill);
+  color: var(--on-fill);
 }
 
 .message.for-us > .message-main > .message-own {
@@ -2200,11 +2577,24 @@ dialog.search {
 }
 
 .later {
-  padding: 4px 0 8px;
+  padding: 10px 8px 12px;
 }
 
-.later + .later {
-  border-top: 1px solid var(--line);
+.inbox .later {
+  border-radius: 20px;
+  background: var(--raised);
+  --key: var(--bg);
+}
+
+.inbox .found:has(.later) {
+  gap: 12px;
+}
+
+.later b {
+  padding: 1px 8px;
+  border-radius: 7px;
+  background: var(--fill);
+  color: var(--on-fill);
 }
 
 .later > small {
@@ -2234,23 +2624,18 @@ dialog.search {
   display: flex;
   flex-wrap: wrap;
   gap: 0 12px;
-  padding: 0 4px;
+  padding: 4px 8px 0;
+  align-items: center;
 }
 
 .times {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
-  gap: 8px;
+  gap: 12px 8px;
 }
 
 .times button {
   padding: 9px 8px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-}
-
-.times button:hover {
-  background: var(--hover);
 }
 
 .found-file {
@@ -2332,10 +2717,11 @@ dialog.search {
   align-items: end;
   gap: 4px;
   margin: 0 16px;
-  padding: 4px;
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  background: var(--raised);
+  padding: 8px 6px 6px;
+  border: 2px solid var(--rim);
+  border-radius: 18px;
+  background: var(--key);
+  box-shadow: inset 0 4px var(--edge);
 }
 
 .composer:focus-within {
@@ -2351,10 +2737,18 @@ dialog.search {
   outline: 0;
   background: none;
   resize: none;
+  box-shadow: none;
 }
 
 .composer .icon-button {
-  color: var(--accent);
+  color: var(--dim);
+}
+
+.composer .icon-button.send {
+  --edge: var(--fill-edge);
+  margin-bottom: 4px;
+  background: var(--fill);
+  color: var(--on-fill);
 }
 
 .message .composer {
@@ -2392,10 +2786,6 @@ dialog.clip[open] {
   justify-items: center;
   gap: 6px;
   padding: 16px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: var(--raised);
-  font-weight: 600;
 }
 
 .clip-time {
@@ -2440,10 +2830,13 @@ dialog.clip[open] {
   width: 100%;
   overflow: hidden;
   padding: 8px 12px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
+  border: 2px solid var(--rim);
+  border-radius: 14px;
   background: linear-gradient(to right, var(--accent-soft) var(--share), var(--raised) var(--share));
   text-align: left;
+  box-shadow: 0 4px var(--edge);
+  margin-bottom: 4px;
+  font-weight: 600;
 }
 
 .poll-option:disabled {
@@ -2470,9 +2863,9 @@ dialog.clip[open] {
 }
 
 .poll-option[aria-pressed='true'] .mark {
-  border-color: var(--accent);
-  background: var(--accent);
-  color: var(--on-accent);
+  border-color: var(--fill);
+  background: var(--fill);
+  color: var(--on-fill);
 }
 
 .poll-option .mark .icon {
@@ -2529,21 +2922,20 @@ dialog.clip[open] {
 .tabs {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 4px;
-  padding: 4px;
-  border-radius: 10px;
-  background: var(--side);
+  gap: 10px;
+  padding: 0 0 4px;
+  background: none;
 }
 
 .tabs button {
   padding: 8px;
-  border-radius: 7px;
-  font-weight: 600;
 }
 
-.tabs [aria-pressed='true'] {
-  background: var(--raised);
-  box-shadow: 0 1px 3px #0003;
+.tabs [aria-pressed='true'],
+.kinds [aria-pressed='true'] {
+  --edge: var(--fill-edge);
+  background: var(--fill);
+  color: var(--on-fill);
 }
 
 .sticker {
@@ -2635,9 +3027,10 @@ dialog.clip[open] {
   justify-items: start;
   gap: 4px;
   padding: 12px 14px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
+  border: 0;
+  border-radius: 18px;
   overflow-wrap: anywhere;
+  background: var(--raised);
 }
 
 .events p {
@@ -2741,8 +3134,8 @@ dialog .event-form {
   gap: 12px;
   width: 100%;
   padding: 12px 14px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
+  border: 2px solid var(--rim);
+  border-radius: 18px;
   background: var(--raised);
   text-align: left;
 }
@@ -2846,6 +3239,10 @@ dialog .event-form {
   padding: 0;
 }
 
+.voice > .giant {
+  --size: min(112px, 380px / var(--length, 1));
+}
+
 /* Shares the free height between the screens. Scrolls when they would get too small. */
 .screens {
   display: grid;
@@ -2907,7 +3304,7 @@ dialog .event-form {
   grid-template-columns: minmax(0, 1fr);
   justify-items: center;
   gap: 8px;
-  width: 120px;
+  width: 150px;
 }
 
 .people .on-camera {
@@ -2962,17 +3359,54 @@ dialog .event-form {
 }
 
 .people .avatar {
-  width: 72px;
-  height: 72px;
-  font-size: 28px;
+  width: 100%;
+  height: 124px;
+  font-size: 46px;
+  border-radius: 30px;
+  box-shadow: 0 8px color-mix(in srgb, hsl(var(--hue) 72% 72%), #000000 40%);
+  margin-bottom: 8px;
+}
+
+.people .avatar img {
+  border-radius: 30px;
+  object-fit: cover;
+}
+
+/* Next to screens and messages there is less room. */
+.voice:is(.inside, :has(.screens)) .people li {
+  width: 96px;
+}
+
+.voice:is(.inside, :has(.screens)) .people .avatar {
+  height: 64px;
+  border-radius: 20px;
+  font-size: 26px;
 }
 
 .people .avatar.speaking {
-  box-shadow: 0 0 0 3px var(--bg), 0 0 0 6px var(--speaking);
+  box-shadow: 0 0 0 5px var(--speaking), 0 8px 0 5px color-mix(in srgb, var(--speaking), #000000 40%);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .people .avatar.speaking {
+    animation: speaking 0.45s ease-in-out infinite alternate;
+  }
+}
+
+@keyframes speaking {
+  from {
+    translate: 0 2px;
+  }
+
+  to {
+    scale: 1.03 0.98;
+    translate: 0 -5px;
+  }
 }
 
 .people .name {
   max-width: 100%;
+  font-weight: 700;
 }
 
 .person-options {
@@ -3004,13 +3438,6 @@ dialog .event-form {
 .person section > button,
 .sounds button {
   padding: 10px 14px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-}
-
-.person section > button:hover,
-.sounds button:hover {
-  background: var(--hover);
 }
 
 .person select {
@@ -3039,9 +3466,10 @@ dialog .event-form {
 .sounds {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
-  gap: 8px;
+  gap: 12px 8px;
   max-height: 40vh;
   overflow-y: auto;
+  padding-bottom: 6px;
 }
 
 .sounds button {
@@ -3089,8 +3517,8 @@ dialog .event-form {
   align-items: center;
   gap: 10px;
   padding: 12px;
-  border: 1px solid var(--line);
-  border-radius: 12px;
+  border: 2px solid var(--rim);
+  border-radius: 22px;
   background: var(--raised);
   box-shadow: 0 8px 30px #0005;
 }
@@ -3105,6 +3533,15 @@ dialog .event-form {
   color: var(--dim);
 }
 
+.incoming button {
+  padding: 8px 14px;
+}
+
+.incoming .primary {
+  background: var(--fill);
+  color: var(--on-fill);
+}
+
 .flags {
   display: flex;
   gap: 4px;
@@ -3114,24 +3551,32 @@ dialog .event-form {
 
 .outputs {
   display: grid;
-  gap: 8px;
+  gap: 12px;
 }
 
 .outputs button {
   padding: 12px 16px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
 }
 
 .voice > .voice-buttons {
-  gap: 12px;
+  gap: 14px 12px;
 }
 
 .voice > .voice-buttons .icon-button {
-  width: 48px;
-  height: 48px;
-  border: 1px solid var(--line);
-  border-radius: 50%;
+  width: 58px;
+  height: 58px;
+  border-radius: 18px;
+}
+
+/* After the rule for all keys, which has the colour of ordinary ones. */
+.voice > .voice-buttons .icon-button.on {
+  --edge: var(--fill-edge);
+  background: var(--fill);
+  color: var(--on-fill);
+}
+
+.voice > .voice-buttons .icon-button:is(.off, .danger) {
+  color: var(--danger);
 }
 
 .toast {
@@ -3142,10 +3587,11 @@ dialog .event-form {
   width: max-content;
   max-width: calc(100% - 32px);
   padding: 10px 16px;
-  border-radius: 10px;
+  border-radius: 16px;
   background: light-dark(#1b2321, #e6e9e8);
   color: light-dark(#ffffff, #16191d);
   translate: -50%;
+  font-weight: 600;
 }
 
 /* Phones and narrow windows: the channel list slides in from the side. */
@@ -3156,17 +3602,60 @@ dialog .event-form {
 
   .menu-button {
     display: inline-grid;
-    margin-left: -8px;
+    margin-left: -2px;
   }
 
   .sidebar {
     position: fixed;
     z-index: 2;
     inset: 0 auto 0 0;
-    width: min(340px, 88vw);
+    width: min(360px, 90vw);
     translate: -100%;
     visibility: hidden;
     transition: translate 0.2s, visibility 0.2s;
+  }
+
+  .channel {
+    font-size: 22px;
+  }
+
+  .content > header {
+    gap: 12px;
+  }
+
+  .content > header h1 {
+    font-size: 24px;
+  }
+
+  .content > header > .icon {
+    display: none;
+  }
+
+  .more-actions {
+    position: relative;
+  }
+
+  .more-actions > .icon-button {
+    display: inline-grid;
+  }
+
+  /* Its windows stay visible, see the rule for `dialog`. */
+  .more-actions > div {
+    position: absolute;
+    z-index: 2;
+    top: calc(100% + 10px);
+    right: 0;
+    padding: 10px 10px 14px;
+    border: 2px solid var(--rim);
+    border-radius: 18px;
+    --key: var(--bg);
+    background: var(--raised);
+    box-shadow: 0 6px 24px #0005;
+    visibility: hidden;
+  }
+
+  .more-actions.open > div {
+    visibility: visible;
   }
 
   .menu-open .sidebar {

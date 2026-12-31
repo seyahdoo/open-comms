@@ -1,5 +1,6 @@
-import { Fragment } from 'preact';
-import { useRef } from 'preact/hooks';
+import { useSignal } from '@preact/signals';
+import { type ComponentChildren, Fragment } from 'preact';
+import { useEffect, useRef } from 'preact/hooks';
 import { Account } from './account';
 import { BlockButton } from './block';
 import { ChannelIcon, ChannelSettings, PinnedMessages, Topic } from './channel';
@@ -77,10 +78,12 @@ function Main() {
           {channel && (
             <Fragment key={channel.id}>
               <CallButton channel={channel} />
-              {channel.kind !== 'voice' && <NotificationChoice channel={channel} />}
-              {channel.kind !== 'voice' && <PinnedMessages channel={channel} />}
-              <BlockButton channel={channel} />
-              <ChannelSettings channel={channel} />
+              <MoreActions>
+                {channel.kind !== 'voice' && <NotificationChoice channel={channel} />}
+                {channel.kind !== 'voice' && <PinnedMessages channel={channel} />}
+                <BlockButton channel={channel} />
+                <ChannelSettings channel={channel} />
+              </MoreActions>
             </Fragment>
           )}
         </header>
@@ -97,6 +100,33 @@ function Main() {
           <TextChannel key={channel.id} channel={channel} />
         )}
       </main>
+    </div>
+  );
+}
+
+/** On phones these are behind one button. Hidden and not left out, because their windows are inside. */
+function MoreActions({ children }: { children: ComponentChildren }) {
+  const open = useSignal(false);
+  const all = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open.value) return;
+    const onClick = (e: MouseEvent) => {
+      if (!all.current!.contains(e.target as Node)) open.value = false;
+    };
+    document.addEventListener('click', onClick);
+    return () => document.removeEventListener('click', onClick);
+  }, [open.value]);
+  return (
+    <div ref={all} class={`more-actions ${open.value ? 'open' : ''}`}>
+      <button
+        class="icon-button"
+        aria-label="More about this channel"
+        aria-expanded={open.value}
+        onClick={() => (open.value = !open.value)}
+      >
+        <Icon name="more" />
+      </button>
+      <div>{children}</div>
     </div>
   );
 }
