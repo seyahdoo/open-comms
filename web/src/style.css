@@ -1837,6 +1837,47 @@ dialog.wide {
   outline-offset: -3px;
 }
 
+/* Channels that we can drag to another place. */
+.channels .sortable {
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+
+.channels .held > .channel {
+  opacity: 0.4;
+}
+
+/* A line where the channel would go. */
+.drop-above,
+.drop-end > li:last-child,
+.drop-end > ul > li:last-child {
+  position: relative;
+}
+
+.drop-above::before,
+.drop-end > li:last-child::after,
+.drop-end > ul > li:last-child::after {
+  content: '';
+  position: absolute;
+  z-index: 1;
+  right: 4px;
+  left: 4px;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--accent);
+  pointer-events: none;
+}
+
+.drop-above::before {
+  top: -2px;
+}
+
+.drop-end > li:last-child::after,
+.drop-end > ul > li:last-child::after {
+  bottom: -2px;
+}
+
 /* Up and to the right, so that a finger does not cover it. */
 .dragged {
   position: fixed;

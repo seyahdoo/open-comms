@@ -289,7 +289,9 @@ owner and admins choose this.
 
 Those who manage channels add new ones in the guild's window. Channels can be sorted under sections, such as
 "Projects", which are added, renamed and moved there too. The section of a channel is chosen when adding it, or later in
-its settings. Channels without one are at the top. Sections are the same for everyone;
+its settings. Channels without one are at the top. To sort channels, drag them in the list, also into another section;
+on a touch screen, rest the finger on one for a moment first. Empty sections show up while dragging. At first, text channels
+are above voice channels. The order and the sections are the same for everyone;
 which ones are folded is up to each device. A folded one still shows channels with something new. Everyone in the guild
 can find out the names of sections, also of those where they see no channel.
 
@@ -653,6 +655,7 @@ For another server, change `src/server.ts`, or set `OPEN_COMMS_SERVER` to its ad
 | `server/src/call.rs` | Ringing in conversations, and moderating calls |
 | `server/src/preview.rs` | Previews of the pages that messages link to |
 | `server/src/section.rs` | Sections that channels are sorted under |
+| `server/src/order.rs` | The order of channels within a section |
 | `server/src/files.rs` | Files in messages |
 | `server/src/search.rs` | Finds messages |
 | `server/src/profile.rs` | Profile pictures, what people say about themselves, and who is online |
@@ -673,7 +676,7 @@ For another server, change `src/server.ts`, or set `OPEN_COMMS_SERVER` to its ad
 | `web/src/text.tsx` | A text channel: messages, replies and the input |
 | `web/src/forum.tsx` | A forum: its posts, and one of them |
 | `web/src/tags.tsx` | The tags of a forum and its posts |
-| `web/src/drag.tsx` | Dragging people in calls to another voice channel |
+| `web/src/drag.tsx` | Dragging channels into another order, and people in calls to another voice channel |
 | `web/src/inbox.tsx` | The page with everything unread and all mentions |
 | `web/src/jump.tsx` | Going to a channel or person by name |
 | `web/src/person.tsx` | What others see of someone when they click the name |

@@ -166,6 +166,8 @@ export interface Channel {
   rules: Rule[];
   /** May be of a section that is gone. */
   section_id: string | null;
+  /** Sorts the channels in the same section, or in none. */
+  place: number;
   /** Whether it can only be read. */
   archived: boolean;
   /** How long to wait between two messages. 0 when slow mode is off. */
@@ -792,6 +794,9 @@ export const api = {
     },
   ) =>
     call<void>('PATCH', `/channels/${channel}`, change),
+  /** Moves a channel above another one in a section, or to its end. An empty section is none. */
+  setPlace: (channel: string, section: string, before: string | null) =>
+    call<void>('PUT', `/channels/${channel}/place`, { section_id: section, before }),
   setArchived: (channel: string, on: boolean) =>
     call<void>(on ? 'PUT' : 'DELETE', `/channels/${channel}/archive`),
   setRules: (channel: string, rules: Rule[]) =>

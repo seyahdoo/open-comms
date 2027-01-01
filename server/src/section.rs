@@ -12,9 +12,8 @@ use serde::{Deserialize, Serialize};
 use crate::{
     App,
     auth::User,
-    chat,
     error::{Error, Result},
-    guild, log,
+    guild, log, order,
 };
 
 const MAX_SECTIONS: usize = 50;
@@ -144,7 +143,7 @@ pub async fn remove(
         Ok(sections.remove(at))
     })
     .await?;
-    chat::forget_section(&app.db, guild, gone.id).await?;
+    order::forget_section(&app, guild, gone.id).await?;
     let what = format!("deleted the section {}", gone.name);
     log::note(&app, guild, &user, what).await;
     Ok(StatusCode::NO_CONTENT)

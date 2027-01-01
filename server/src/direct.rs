@@ -99,6 +99,7 @@ pub async fn open(
         slow_seconds: 0,
         tags: Vec::new(),
         section_id: None,
+        place: 0.0,
         archived: false,
         last_message: None,
         created_at: DateTime::now(),

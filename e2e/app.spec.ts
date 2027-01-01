@@ -4321,6 +4321,178 @@ test('other sounds make room for voices, and pauses are not silent', async ({ br
   expect([...ada.errors, ...bob.errors]).toEqual([]);
 });
 
+test('channels can be dragged into another order', async ({ browser }) => {
+  const { people, guild, name } = await newCrew(browser, 'ada', 'bob');
+  const [ada, bob] = people as [Person, Person];
+  const owner = ada.context.request;
+  const create = async (name: string, kind: string, section_id = '') => {
+    const made = await owner.post('/api/channels', { data: { guild_id: guild, name, kind, section_id } });
+    return (await made.json()).id as string;
+  };
+  const addSection = async (name: string) =>
+    (await (await owner.post(`/api/guilds/${guild}/sections`, { data: { name } })).json()).id as string;
+  const work = await addSection('Work');
+  await addSection('Fun');
+  const plans = await create('plans', 'text');
+  const notes = await create('notes', 'text');
+  const todo = await create('todo', 'text', work);
+
+  const order = (page: Page) =>
+    page.locator('.channels').evaluate((list) =>
+      [...list.querySelectorAll('li > .channel > .name, .fold > .name')].map((e) => e.textContent),
+    );
+  /** Everyone sees the same. */
+  const expectOrder = async (...names: string[]) => {
+    for (const { page } of people) await expect.poll(() => order(page)).toEqual(names);
+  };
+  const button = (page: Page, channel: string) =>
+    page.locator('.channels').getByRole('button', { name: channel, exact: true });
+  const spot = async (page: Page, channel: string, part = 0.5) => {
+    const box = (await button(page, channel).boundingBox())!;
+    return { x: box.x + box.width / 2, y: box.y + box.height * part };
+  };
+  const hold = async (page: Page, channel: string) => {
+    const { x, y } = await spot(page, channel);
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + 10, y, { steps: 3 });
+  };
+  /** To the upper or lower part of another one. */
+  const drag = async (channel: string, to: string, part: number) => {
+    await hold(ada.page, channel);
+    await expect(ada.page.locator('.dragged')).toHaveText(channel);
+    const { x, y } = await spot(ada.page, to, part);
+    await ada.page.mouse.move(x, y, { steps: 5 });
+  };
+  const line = ada.page.locator('.drop-above, .drop-end, .channels .drop-target');
+
+  // At first text is above voice.
+  await expectOrder('general', 'plans', 'notes', 'Lounge', 'Work', 'todo');
+  await button(ada.page, 'general').click();
+  await drag('notes', 'general', 0.2);
+  await expect(line).toHaveCount(1);
+  if (process.env.SHOTS) await ada.page.screenshot({ path: `${process.env.SHOTS}/order.png` });
+  await ada.page.mouse.up();
+  await expectOrder('notes', 'general', 'plans', 'Lounge', 'Work', 'todo');
+  await expect(ada.page.getByRole('heading', { name: 'general' })).toBeVisible(); // It did not open.
+  await drag('Lounge', 'general', 0.2);
+  await ada.page.mouse.up();
+  await expectOrder('notes', 'Lounge', 'general', 'plans', 'Work', 'todo');
+
+  // Into other sections, also empty ones and folded ones.
+  await drag('plans', 'todo', 0.8);
+  await ada.page.mouse.up();
+  await expectOrder('notes', 'Lounge', 'general', 'Work', 'todo', 'plans');
+  await expect(ada.page.getByRole('heading', { name: 'Fun' })).toHaveCount(0);
+  await hold(ada.page, 'notes');
+  const fun = (await ada.page.getByRole('heading', { name: 'Fun' }).boundingBox())!;
+  await ada.page.mouse.move(fun.x + 20, fun.y + fun.height / 2, { steps: 5 });
+  await expect(line).toHaveText('Fun');
+  await ada.page.mouse.up();
+  await expectOrder('Lounge', 'general', 'Work', 'todo', 'plans', 'Fun', 'notes');
+  await button(ada.page, 'Work').click();
+  await expect(button(ada.page, 'todo')).toHaveCount(0);
+  await drag('notes', 'Work', 0.5);
+  await ada.page.mouse.up();
+  await expect.poll(() => order(bob.page)).toEqual(['Lounge', 'general', 'Work', 'todo', 'plans', 'notes']);
+  await button(ada.page, 'Work').click();
+  await expectOrder('Lounge', 'general', 'Work', 'todo', 'plans', 'notes');
+
+  // Nothing happens when it is let go where it was, outside of the list, or after Escape.
+  const moves: string[] = [];
+  for (const { page } of people) page.on('request', (r) => r.method() === 'PUT' && r.url().endsWith('/place') && moves.push(r.url()));
+  await hold(ada.page, 'todo');
+  await expect(line).toHaveCount(0);
+  await ada.page.mouse.up();
+  await expect(ada.page.getByRole('heading', { name: 'general' })).toBeVisible();
+  await hold(ada.page, 'todo');
+  await ada.page.mouse.move(700, 300, { steps: 5 });
+  await expect(ada.page.locator('.dragged')).toBeVisible();
+  await expect(line).toHaveCount(0);
+  await ada.page.mouse.up();
+  await drag('todo', 'general', 0.2);
+  await expect(line).toHaveCount(1);
+  await ada.page.keyboard.press('Escape');
+  await expect(ada.page.locator('.dragged')).toHaveCount(0);
+  await ada.page.mouse.up();
+  // Others cannot drag them, and the server refuses it too.
+  await hold(bob.page, 'todo');
+  await expect(bob.page.locator('.dragged')).toHaveCount(0);
+  await bob.page.mouse.up();
+  const place = (who: Person, channel: string, data: object) =>
+    who.context.request.put(`/api/channels/${channel}/place`, { data });
+  expect((await place(bob, todo, { section_id: '', before: null })).status()).toBe(403);
+  expect((await place(ada, todo, { section_id: '', before: plans })).status()).toBe(409);
+  expect((await place(ada, todo, { section_id: guild, before: null })).status()).toBe(404);
+  expect(moves).toEqual([]);
+  // A click still opens one.
+  await button(ada.page, 'todo').click();
+  await expect(ada.page.getByRole('heading', { name: 'todo' })).toBeVisible();
+
+  // Moving to the same spot again and again runs out of numbers in between, which nobody notices.
+  for (let i = 0; i < 60; i++) {
+    const moved = i % 2 ? plans : notes;
+    const other = i % 2 ? notes : plans;
+    expect((await place(ada, moved, { section_id: work, before: other })).status()).toBe(204);
+  }
+  await expectOrder('Lounge', 'general', 'Work', 'todo', 'plans', 'notes');
+
+  // It stays so after opening the app again, and new channels go below the others of their kind.
+  await bob.page.reload();
+  await create('ideas', 'text');
+  await expectOrder('Lounge', 'general', 'ideas', 'Work', 'todo', 'plans', 'notes');
+
+  // With a finger, after resting it. Otherwise it scrolls, and a tap opens the channel.
+  for (let i = 0; i < 15; i++) await create(`more-${i}`, 'text');
+  const context = await browser.newContext({
+    storageState: await ada.context.storageState(),
+    viewport: { width: 390, height: 700 },
+    hasTouch: true,
+    isMobile: true,
+    deviceScaleFactor: 2,
+  });
+  contexts.push(context);
+  const phone = await context.newPage();
+  await phone.goto('/');
+  await phone.getByRole('button', { name: 'Channels', exact: true }).tap();
+  await phone.getByRole('button', { name, exact: true }).tap();
+  if (!(await phone.locator('.menu-open').count())) {
+    await phone.getByRole('button', { name: 'Channels', exact: true }).tap();
+  }
+  await expect(button(phone, 'more-3')).toBeVisible();
+  await phone.waitForTimeout(400); // The list slides in.
+  const cdp = await context.newCDPSession(phone);
+  const touch = (type: 'touchStart' | 'touchMove' | 'touchEnd', ...touchPoints: { x: number; y: number }[]) =>
+    cdp.send('Input.dispatchTouchEvent', { type, touchPoints });
+  const swipe = async (from: { x: number; y: number }, to: { x: number; y: number }) => {
+    for (let i = 1; i <= 10; i++) {
+      await touch('touchMove', { x: from.x, y: from.y + ((to.y - from.y) * i) / 10 });
+      await phone.waitForTimeout(16);
+    }
+  };
+  const scrolled = () => phone.locator('.channels').evaluate((el) => el.scrollTop);
+  let from = await spot(phone, 'more-3');
+  await touch('touchStart', from);
+  await swipe(from, { x: from.x, y: from.y - 120 });
+  await expect(phone.locator('.dragged')).toHaveCount(0);
+  await touch('touchEnd');
+  await expect.poll(scrolled).toBeGreaterThan(50);
+  await phone.locator('.channels').evaluate((el) => (el.scrollTop = 0));
+  await phone.waitForTimeout(500);
+  from = await spot(phone, 'more-3');
+  const still = await scrolled();
+  await touch('touchStart', from);
+  await expect(phone.locator('.dragged')).toHaveText('more-3');
+  await swipe(from, await spot(phone, 'ideas', 0.2));
+  await expect(phone.locator('.drop-above')).toContainText('ideas');
+  if (process.env.SHOTS) await phone.screenshot({ path: `${process.env.SHOTS}/order-phone.png` });
+  expect(await scrolled()).toBe(still);
+  await touch('touchEnd');
+  await expect.poll(async () => (await order(phone)).slice(0, 4)).toEqual(['Lounge', 'general', 'more-3', 'ideas']);
+  await expect(phone.locator('.menu-open')).toHaveCount(1); // It did not open.
+  expect([...ada.errors, ...bob.errors]).toEqual([]);
+});
+
 test('people can be dragged to another voice channel', async ({ browser }) => {
   const { people, guild, name } = await newCrew(browser, 'ada', 'bob', 'cem');
   const [ada, bob, cem] = people as [Person, Person, Person];
