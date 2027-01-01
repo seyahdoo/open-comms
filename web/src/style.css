@@ -3734,12 +3734,6 @@ dialog .event-form {
   display: contents;
 }
 
-@keyframes arrive {
-  from {
-    translate: 100%;
-  }
-}
-
 /* Phones and narrow windows: pages lie on top of the list, and slide to the right to leave. */
 @media (max-width: 720px) {
   .layout {
@@ -3771,11 +3765,6 @@ dialog .event-form {
     box-shadow: 0 0 24px #0003;
   }
 
-  .inbox-page,
-  .post-page {
-    animation: arrive 0.28s cubic-bezier(0.2, 0.8, 0.2, 1);
-  }
-
   .under {
     translate: -25%;
     visibility: hidden;
@@ -3793,7 +3782,6 @@ dialog .event-form {
 
   .swiped,
   .still * {
-    animation: none !important;
     transition: none !important;
   }
 
@@ -3947,10 +3935,5 @@ dialog .event-form {
 @media (prefers-reduced-motion: reduce) {
   * {
     transition: none !important;
-  }
-
-  .inbox-page,
-  .post-page {
-    animation: none;
   }
 }

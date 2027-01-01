@@ -41,6 +41,13 @@ export function goBack(): boolean {
   return true;
 }
 
+/** Opens again what going back has left. */
+function goForward(): boolean {
+  if (!store.phone.value || layers.value.length || !store.nextPage()) return false;
+  store.reopenPage();
+  return true;
+}
+
 /** Lets going back close a menu while it is open. */
 export function useLayer(open: boolean, close: () => void) {
   useLayoutEffect(() => {
@@ -110,10 +117,11 @@ function followHistory() {
     if (going) {
       clearTimeout(going);
       going = 0;
-    } else if (depth < before) {
+    } else {
       // Browsers may have moved the page already.
       if ((e as { hasUAVisualTransition?: boolean }).hasUAVisualTransition) withoutMoving();
       for (let i = depth; i < before; i++) goBack();
+      for (let i = before; i < depth; i++) if (!goForward()) break;
     }
     plan();
   });
@@ -131,25 +139,42 @@ function followHistory() {
   });
 }
 
+/** Set for a moment when pages have to change without moving. */
+let still = false;
+
 function withoutMoving() {
   const root = document.documentElement;
+  still = true;
   root.classList.add('still');
-  setTimeout(() => root.classList.remove('still'), 100);
+  setTimeout(() => {
+    still = false;
+    root.classList.remove('still');
+  }, 100);
 }
 
 const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+
+function slideIn(page: HTMLElement) {
+  if (!store.phone.value || still || reducedMotion.matches) return;
+  page.animate([{ translate: '100%' }, { translate: '0' }], {
+    duration: SLIDE,
+    easing: 'cubic-bezier(0.2, 0.8, 0.2, 1)',
+  });
+}
+
+/** For a page that is made when it is opened. */
+export function useSlideIn<T extends HTMLElement>() {
+  const page = useRef<T>(null);
+  useLayoutEffect(() => slideIn(page.current!), []);
+  return page;
+}
 
 /** Lets a page come in again when something else is shown on it. */
 export function useArrival(shown: string | undefined, visible: boolean) {
   const page = useRef<HTMLElement>(null);
   const before = useRef<string | undefined>(undefined);
   useLayoutEffect(() => {
-    if (before.current && shown && visible && before.current !== shown && store.phone.value && !reducedMotion.matches) {
-      page.current!.animate([{ translate: '100%' }, { translate: '0' }], {
-        duration: SLIDE,
-        easing: 'cubic-bezier(0.2, 0.8, 0.2, 1)',
-      });
-    }
+    if (before.current && shown && visible && before.current !== shown) slideIn(page.current!);
     // What comes with the page needs no movement of its own.
     before.current = visible ? shown : undefined;
   }, [shown, visible]);
@@ -178,87 +203,130 @@ export function useLeaving<T>(now: T | undefined): { shown: T | undefined; leavi
 const OWN_GESTURES = 'dialog, input, select, video, .hold, .voice-buttons';
 /** This far, in pixels, before we know where a finger is going. */
 const SLACK = 10;
-/** Near the edge, browsers on iPhones have a gesture of their own, which goes back as well. */
+/** Near the edges, browsers on iPhones have gestures of their own, which go back and forward as well. */
 const EDGE = 24;
 const isIPhone = 'standalone' in navigator;
 
-/** Whether something between the finger and the page can be scrolled to the left. */
-function scrolls(from: Element, page: Element): boolean {
+/** Whether something between the finger and the page can still be scrolled, to the left or the right. */
+function scrolls(from: Element, page: Element, left: boolean): boolean {
   for (let el: Element | null = from; el && el !== page; el = el.parentElement) {
-    if (el.scrollLeft > 0) return true;
+    if (left && el.scrollLeft > 0) return true;
+    const rest = el.scrollWidth - el.clientWidth - el.scrollLeft;
+    if (!left && rest > 1 && /auto|scroll/.test(getComputedStyle(el).overflowX)) return true;
   }
   return false;
 }
 
-/** Moves the page on top along with a finger that goes to the right. */
+const find = (selector: string) => document.querySelector<HTMLElement>(selector);
+
+/** The page that would move away when going back, and what is below it. */
+function pagesBack() {
+  const post = find('.post-page:not(.off)');
+  const channel = find('.channel-page:not(.off)');
+  const inbox = find('.inbox-page');
+  if (post) return { page: post, below: find('.posts-page') };
+  if (channel) return { page: channel, below: inbox ?? find('.sidebar') };
+  return { page: inbox, below: find('.sidebar') };
+}
+
+/** The page that would come when going forward, and what is below it. A post is only made then. */
+function pagesForward() {
+  const next = store.nextPage();
+  if (next === 'channel') return { page: find('.channel-page'), below: find('.inbox-page') };
+  if (next !== 'page') return { page: null, below: null };
+  return { page: find(store.inboxOpen.value ? '.inbox-page' : '.channel-page'), below: find('.sidebar') };
+}
+
+/** Moves pages along with a finger: to the right to go back, and to the left to go forward again. */
 function watchSwipes() {
   interface Swipe {
     id: number;
     x: number;
     y: number;
-    page: HTMLElement;
-    below: HTMLElement;
-    moving: boolean;
+    target: Element;
+    /** Set once we know where it goes: 1 is to the right, -1 to the left. */
+    way?: 1 | -1;
+    page: HTMLElement | null;
+    below: HTMLElement | null;
+    /** How much of the page is away, from 0 to 1. */
+    away: number;
     /** The last places of the finger, to know how fast it is when it lets go. */
     trail: { x: number; time: number }[];
   }
   let swipe: Swipe | null = null;
-  const at = (selector: string) => document.querySelector<HTMLElement>(selector);
+  /** Ends the movement after the last swipe. */
+  let settle: (() => void) | null = null;
 
   function start(e: TouchEvent) {
     if (swipe) return end(false);
     const target = e.target as Element;
     const { identifier: id, clientX: x, clientY: y } = e.touches[0]!;
-    if (!pages.value || layers.value.length || e.touches.length > 1 || target.closest(OWN_GESTURES)) return;
-    if (isIPhone && !inApp && x < EDGE) return;
+    if (!store.phone.value || !store.loaded.value || layers.value.length || e.touches.length > 1) return;
+    if (target.closest(OWN_GESTURES) || !target.closest('.layout')) return;
+    if (isIPhone && !inApp && (x < EDGE || x > innerWidth - EDGE)) return;
     if (target === document.activeElement || !getSelection()?.isCollapsed) return;
-    const post = at('.post-page:not(.off)');
-    const channel = at('.channel-page:not(.off)');
-    const inbox = at('.inbox-page');
-    const page = post ?? channel ?? inbox;
-    const below = post ? at('.posts-page') : channel ? (inbox ?? at('.sidebar')) : at('.sidebar');
-    if (!page?.contains(target) || !below || scrolls(target, page)) return;
-    swipe = { id, x, y, page, below, moving: false, trail: [] };
+    swipe = { id, x, y, target, page: null, below: null, away: 0, trail: [] };
+  }
+
+  /** Finds out what the swipe is for. Returns false if that is nothing. */
+  function begin(swipe: Swipe, dx: number, dy: number): boolean {
+    if (Math.abs(dx) < 1.5 * Math.abs(dy)) return false;
+    const way = dx > 0 ? 1 : -1;
+    if (way > 0 ? !pages.value : !store.nextPage()) return false;
+    if (scrolls(swipe.target, document.body, way > 0)) return false;
+    settle?.();
+    Object.assign(swipe, way > 0 ? pagesBack() : pagesForward(), { way });
+    for (const el of [swipe.page, swipe.below]) el?.classList.add('swiped');
+    return true;
   }
 
   function move(e: TouchEvent) {
     const touch = [...e.changedTouches].find((t) => t.identifier === swipe?.id);
     if (!swipe || !touch) return;
     const [dx, dy] = [touch.clientX - swipe.x, touch.clientY - swipe.y];
-    if (!swipe.moving) {
+    if (!swipe.way) {
+      // Someone or something is being dragged in the list.
+      if (e.defaultPrevented) return end(false);
       if (Math.hypot(dx, dy) < SLACK) return;
       // Anything else scrolls.
-      if (dx < 1.5 * Math.abs(dy) || !e.cancelable) return end(false);
-      swipe.moving = true;
-      for (const el of [swipe.page, swipe.below]) el.classList.add('swiped');
+      if (!e.cancelable || !begin(swipe, dx, dy)) return end(false);
     }
     e.preventDefault();
     swipe.trail = [...swipe.trail.filter((t) => e.timeStamp - t.time < 100), { x: touch.clientX, time: e.timeStamp }];
-    const part = Math.min(1, Math.max(0, dx - SLACK) / swipe.page.clientWidth);
-    swipe.page.style.translate = `${part * 100}%`;
-    swipe.below.style.translate = `${(part - 1) * 25}%`;
+    const moved = Math.max(0, dx * swipe.way! - SLACK) / innerWidth;
+    swipe.away = Math.min(1, swipe.way! > 0 ? moved : 1 - moved);
+    place(swipe, Math.max(0, swipe.away));
+  }
+
+  function place({ page, below }: Swipe, away: number) {
+    if (page) page.style.translate = `${away * 100}%`;
+    if (below) below.style.translate = `${(away - 1) * 25}%`;
   }
 
   /** Lets go of the page, which then moves to where it belongs. */
   function end(finished: boolean) {
     if (!swipe) return;
-    const { page, below, moving, trail } = swipe;
+    const ended = swipe;
+    const { page, below, way, away, trail } = ended;
     swipe = null;
-    if (!moving) return;
+    if (!way) return;
     const [first, last] = [trail[0], trail.at(-1)];
     const speed = first && last && last.time > first.time ? (last.x - first.x) / (last.time - first.time) : 0;
-    const far = parseFloat(page.style.translate) > 40;
-    const back = finished && (speed > 0.4 || (far && speed > -0.2));
-    for (const el of [page, below]) el.classList.replace('swiped', 'settling');
-    page.style.translate = back ? '100%' : '0%';
-    below.style.translate = back ? '0%' : '-25%';
-    if (back) goBack();
-    setTimeout(() => {
+    const far = (way > 0 ? away : 1 - away) > 0.4;
+    const go = finished && (speed * way > 0.4 || (far && speed * way > -0.2));
+    for (const el of [page, below]) el?.classList.replace('swiped', 'settling');
+    place(ended, go === way > 0 ? 1 : 0);
+    if (go) way > 0 ? goBack() : goForward();
+    const done = () => {
+      clearTimeout(timer);
+      settle = null;
       for (const el of [page, below]) {
-        el.classList.remove('settling');
-        el.style.translate = '';
+        el?.classList.remove('settling');
+        if (el) el.style.translate = '';
       }
-    }, SLIDE);
+    };
+    const timer = setTimeout(done, SLIDE);
+    settle = done;
   }
 
   const ended = (finished: boolean) => (e: TouchEvent) => {
