@@ -11,8 +11,11 @@ import { settings, type SoundSettings } from './sound-settings';
 import * as store from './store';
 import * as voice from './voice';
 
-/** With `all`, also those that are only next to the call itself, where there is more room. */
-export function VoiceButtons({ all }: { all?: boolean }) {
+/**
+ * With `all`, also those that are only next to the call itself, where there is more room.
+ * With `few`, only what has to be at hand.
+ */
+export function VoiceButtons({ all, few }: { all?: boolean; few?: boolean }) {
   const sharing = voice.ownScreen.value !== null;
   const camera = voice.ownCamera.value !== null;
   const silenced = isSilenced();
@@ -37,35 +40,39 @@ export function VoiceButtons({ all }: { all?: boolean }) {
       >
         <Icon name={muted ? 'micOff' : 'mic'} />
       </button>
-      <button
-        class={`icon-button ${deafened ? 'off' : ''}`}
-        aria-label={deafened ? 'Undeafen' : 'Deafen'}
-        title={deafened ? 'Undeafen' : 'Deafen: hear nobody'}
-        onClick={() => voice.setDeafened(!deafened)}
-      >
-        <Icon name={deafened ? 'headphonesOff' : 'headphones'} />
-      </button>
-      <button
-        class={`icon-button ${camera ? 'on' : ''}`}
-        aria-label={camera ? 'Turn camera off' : 'Turn camera on'}
-        title={camera ? 'Turn camera off' : 'Turn camera on'}
-        disabled={!navigator.mediaDevices || voice.cameraBusy.value}
-        onClick={camera ? voice.stopCamera : voice.startCamera}
-      >
-        <Icon name={camera ? 'camera' : 'cameraOff'} />
-      </button>
-      {/* Phones cannot. Leaving it out makes room for the others. */}
-      {voice.canShare && (
-        <button
-          class={`icon-button ${sharing ? 'on' : ''}`}
-          aria-label={sharing ? 'Stop sharing' : 'Share screen'}
-          title={sharing ? 'Stop sharing' : 'Share screen'}
-          onClick={sharing ? voice.stopShare : voice.startShare}
-        >
-          <Icon name="screen" />
-        </button>
+      {!few && (
+        <>
+          <button
+            class={`icon-button ${deafened ? 'off' : ''}`}
+            aria-label={deafened ? 'Undeafen' : 'Deafen'}
+            title={deafened ? 'Undeafen' : 'Deafen: hear nobody'}
+            onClick={() => voice.setDeafened(!deafened)}
+          >
+            <Icon name={deafened ? 'headphonesOff' : 'headphones'} />
+          </button>
+          <button
+            class={`icon-button ${camera ? 'on' : ''}`}
+            aria-label={camera ? 'Turn camera off' : 'Turn camera on'}
+            title={camera ? 'Turn camera off' : 'Turn camera on'}
+            disabled={!navigator.mediaDevices || voice.cameraBusy.value}
+            onClick={camera ? voice.stopCamera : voice.startCamera}
+          >
+            <Icon name={camera ? 'camera' : 'cameraOff'} />
+          </button>
+          {/* Phones cannot. Leaving it out makes room for the others. */}
+          {voice.canShare && (
+            <button
+              class={`icon-button ${sharing ? 'on' : ''}`}
+              aria-label={sharing ? 'Stop sharing' : 'Share screen'}
+              title={sharing ? 'Stop sharing' : 'Share screen'}
+              onClick={sharing ? voice.stopShare : voice.startShare}
+            >
+              <Icon name="screen" />
+            </button>
+          )}
+          <SoundOutput />
+        </>
       )}
-      <SoundOutput />
       {all && <Soundboard disabled={silenced} />}
       {all && <SoundOptions />}
       <button class="icon-button danger" aria-label="Leave voice" title="Leave voice" onClick={voice.leave}>

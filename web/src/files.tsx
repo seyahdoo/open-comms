@@ -299,7 +299,13 @@ function Picture({ file, onError }: { file: Attachment; onError: () => void }) {
         aria-label={file.name}
         onClick={(e) => (e.target as Element).tagName !== 'A' && dialog.current?.close()}
       >
-        <img src={address} alt={file.name} loading="lazy" />
+        <img
+          src={address}
+          alt={file.name}
+          loading="lazy"
+          // Phones know with this how large it will be, before it is there.
+          style={width && height ? { '--width': `${width}px`, '--ratio': width / height } : {}}
+        />
         <div class="viewer-bar">
           <FileLink file={file} />
           <button class="icon-button" aria-label="Close" title="Close">
