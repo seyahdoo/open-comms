@@ -5656,17 +5656,20 @@ test('on a phone, channels lie on top of the list, and going back uncovers it', 
   expect(moved).toEqual([...moved].sort((a, b) => b - a));
   await expect(title('general')).toBeVisible();
 
-  // The browser goes back step by step: first a window, then a menu, then the channel.
+  // The browser goes back step by step: first a window, then the channel.
   await page.getByRole('button', { name: 'More about this channel' }).tap();
-  await expect(page.locator('.more-actions')).toHaveClass(/open/);
-  await page.getByRole('button', { name: 'Pinned messages' }).tap();
+  const more = page.getByRole('dialog', { name: 'More about this channel' });
+  await expect(more).toBeVisible();
+  await page.waitForTimeout(100);
+  await page.goBack();
+  await expect(more).toHaveCount(0);
+  await page.getByRole('button', { name: 'More about this channel' }).tap();
+  await more.getByRole('button', { name: 'Pinned messages' }).tap();
   await expect(page.getByRole('dialog', { name: 'Pinned messages' })).toBeVisible();
+  await expect(more).toHaveCount(0);
   await page.waitForTimeout(100);
   await page.goBack();
   await expect(page.getByRole('dialog')).toHaveCount(0);
-  await expect(page.locator('.more-actions')).toHaveClass(/open/);
-  await page.goBack();
-  await expect(page.locator('.more-actions')).not.toHaveClass(/open/);
   await expect(title('general')).toBeVisible();
   await page.goBack();
   await expect(list).toBeVisible();
@@ -5833,6 +5836,125 @@ test('on a phone, pages follow a finger to the right', async ({ browser }) => {
   await page.getByRole('button', { name: 'All posts' }).tap();
   await expect(page.locator('.post-page')).toHaveCount(0);
   await expect(page.getByRole('button', { name: /Idea 2\./ })).toBeVisible();
+});
+
+test('on a phone, menus and windows come from the bottom and go back there', async ({ browser }) => {
+  const { page } = await newUserOnPhone(browser);
+  const errors: string[] = [];
+  page.on('pageerror', (e) => errors.push(String(e)));
+  const id = unique();
+  await page.getByRole('textbox', { name: /^Message #/ }).fill(`sheet ${id}`);
+  await page.getByRole('button', { name: 'Send' }).tap();
+  const own = message(page, `sheet ${id}`);
+  const shot = async (name: string) => {
+    if (!process.env.SHOTS) return;
+    await page.waitForTimeout(350);
+    await page.screenshot({ path: `${process.env.SHOTS}/${name}.png` });
+  };
+  /** Where the upper end of a window is while something happens. */
+  const heights = async (selector: string, action: () => Promise<void>) => {
+    const found = page.evaluate(async (selector) => {
+      const all: number[] = [];
+      for (let i = 0; i < 45; i++) {
+        await new Promise(requestAnimationFrame);
+        const el = document.querySelector(selector);
+        if (el) all.push(el.getBoundingClientRect().y);
+      }
+      return all;
+    }, selector);
+    await action();
+    const ys = await found;
+    return ys.filter((y, i) => y !== ys[i - 1]);
+  };
+  const menu = page.getByRole('dialog', { name: 'More', exact: true });
+
+  const up = await heights('.menu-list[open]', () => own.getByRole('button', { name: 'More', exact: true }).tap());
+  expect(up.length).toBeGreaterThan(3);
+  expect(up).toEqual([...up].sort((a, b) => b - a));
+  await expect(menu).toBeInViewport({ ratio: 1 });
+  const box = (await menu.boundingBox())!;
+  expect([box.x, box.width, Math.round(box.y + box.height)]).toEqual([0, 390, 844]);
+  await shot('sheet-message');
+  const down = await heights('.leaving', () => page.touchscreen.tap(195, 30));
+  expect(down.length).toBeGreaterThan(3);
+  expect(down).toEqual([...down].sort((a, b) => a - b));
+  await expect(menu).toHaveCount(0);
+  await expect(page.locator('.leaving')).toHaveCount(0);
+
+  // A finger pulls it down, or lets it go back up.
+  const { touch } = await fingerOn(page);
+  const pull = async (from: number, to: number) => {
+    await touch('touchStart', { x: 195, y: from });
+    for (let i = 1; i <= 10; i++) {
+      await touch('touchMove', { x: 195, y: from + ((to - from) * i) / 10 });
+      await page.waitForTimeout(16);
+    }
+  };
+  await own.getByRole('button', { name: 'More', exact: true }).tap();
+  await page.waitForTimeout(400);
+  await pull(box.y + 10, box.y + 70);
+  expect(Math.round((await menu.boundingBox())!.y - box.y)).toBe(60);
+  await page.waitForTimeout(150); // So that it is not a throw.
+  await touch('touchMove', { x: 195, y: box.y + 70 });
+  await touch('touchEnd');
+  await page.waitForTimeout(300);
+  expect((await menu.boundingBox())!.y).toBe(box.y);
+  await pull(box.y + 10, 800);
+  await touch('touchEnd');
+  await expect(menu).toHaveCount(0);
+
+  // Reactions, and a question before deleting.
+  await own.getByRole('button', { name: 'Add reaction' }).tap();
+  const reactions = page.getByRole('dialog', { name: 'Add reaction' });
+  await expect(reactions).toBeVisible();
+  await shot('sheet-reactions');
+  await reactions.getByRole('button', { name: '🎉' }).tap();
+  await expect(reactions).toHaveCount(0);
+  await expect(own.getByRole('button', { name: '🎉 1' })).toBeVisible();
+  const remove = async () => {
+    await own.getByRole('button', { name: 'More', exact: true }).tap();
+    await menu.getByRole('button', { name: 'Delete' }).tap();
+    await expect(menu).toHaveCount(0);
+  };
+  const question = page.getByRole('dialog', { name: 'Delete' });
+  await remove();
+  await shot('sheet-question');
+  await page.touchscreen.tap(195, 30);
+  await expect(question).toHaveCount(0);
+  await expect(own).toBeVisible();
+  await remove();
+  await question.getByRole('button', { name: 'Delete' }).tap();
+  await expect(own).toHaveCount(0);
+
+  // What can be done with a channel has names, and is gone once a window opens.
+  const more = page.getByRole('dialog', { name: 'More about this channel' });
+  await page.getByRole('button', { name: 'More about this channel' }).tap();
+  await shot('sheet-channel');
+  await more.getByRole('button', { name: 'Notify me of' }).tap();
+  const notify = page.getByRole('dialog', { name: 'Notify me of' });
+  await expect(notify.getByRole('button', { name: 'Only mentions and replies to you' })).toBeInViewport({ ratio: 1 });
+  await expect(more).toHaveCount(0);
+  await shot('sheet-notify');
+  await notify.getByRole('button', { name: 'Nothing' }).tap();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+
+  // A long window scrolls first, and only then moves.
+  await page.getByRole('main').getByRole('button', { name: 'Channels' }).tap();
+  await page.getByRole('button', { name: /^Account/ }).tap();
+  const account = page.getByRole('dialog', { name: 'Account' });
+  await page.waitForTimeout(400);
+  await account.evaluate((el) => (el.scrollTop = 300));
+  await pull(300, 500);
+  await touch('touchEnd');
+  await page.waitForTimeout(500);
+  await expect(account).toBeVisible();
+  expect(await account.evaluate((el) => el.scrollTop)).toBeLessThan(300);
+  await account.evaluate((el) => (el.scrollTop = 0));
+  await shot('sheet-account');
+  await pull(70, 700);
+  await touch('touchEnd');
+  await expect(account).toHaveCount(0);
+  expect(errors).toEqual([]);
 });
 
 test('windows open on a phone while the list of channels is hidden', async ({ browser }) => {

@@ -1,10 +1,42 @@
 // Parts of windows: sections that open, and asking for what it takes to do something important.
 
-import { useSignal } from '@preact/signals';
+import { signal, useSignal } from '@preact/signals';
 import type { ComponentChildren } from 'preact';
 import { useEffect, useRef } from 'preact/hooks';
 import { api, type Confirmation, type Security } from './api';
 import { Icon } from './icons';
+import { Sheet } from './menu';
+import { phone } from './store';
+
+/** The question that is on screen. */
+const question = signal<{ text: string; action: string; answer: (yes: boolean) => void } | null>(null);
+
+/** Asks before something that is hard to undo. Computers have a window of the browser for that. */
+export function ask(text: string, action: string): Promise<boolean> {
+  if (!phone.value) return Promise.resolve(confirm(text));
+  return new Promise((answer) => (question.value = { text, action, answer }));
+}
+
+/** Is there once, for all questions. */
+export function Question() {
+  const asked = question.value;
+  if (!asked) return null;
+  function answer(yes: boolean) {
+    question.value = null;
+    asked!.answer(yes);
+  }
+  return (
+    <Sheet label={asked.action} onClose={() => question.value === asked && answer(false)}>
+      <div class="question">
+        <p>{asked.text}</p>
+        <button class="primary" onClick={() => answer(true)}>
+          {asked.action}
+        </button>
+        <button class="link" onClick={() => answer(false)}>Go back</button>
+      </div>
+    </Sheet>
+  );
+}
 
 interface SectionProps {
   title: string;

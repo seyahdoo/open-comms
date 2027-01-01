@@ -4,7 +4,7 @@ import { signal, useSignal } from '@preact/signals';
 import type { ComponentChildren } from 'preact';
 import { useEffect, useRef } from 'preact/hooks';
 import { api, type Guild, type User } from './api';
-import { Section } from './confirm';
+import { ask, Section } from './confirm';
 import { DirectButton } from './direct';
 import { GuildEmoji, GuildStickers } from './emoji';
 import { GroupNames, Groups } from './groups';
@@ -288,7 +288,7 @@ export function GuildHeader({ guild }: { guild: Guild }) {
     const warning = alone
       ? `You are the only one in ${guild.name}. If you leave, nobody can open it any more, but its messages stay on the server. To delete them too, delete the guild instead. Leave?`
       : `Leave ${guild.name}? You need a new invite to come back.`;
-    if (!confirm(warning)) return;
+    if (!(await ask(warning, 'Leave'))) return;
     dialog.current?.close();
     await store.leaveGuild(guild.id);
   }

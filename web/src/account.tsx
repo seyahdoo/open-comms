@@ -6,7 +6,7 @@ import { useEffect, useRef } from 'preact/hooks';
 import { encode } from 'uqr';
 import { api, type Device } from './api';
 import { BlockedPeople } from './block';
-import { ConfirmInputs, confirmationIn, Problem, Section, useAction, useSecurity } from './confirm';
+import { ask, ConfirmInputs, confirmationIn, Problem, Section, useAction, useSecurity } from './confirm';
 import { inApp, onDesktop } from './native';
 import { Avatar, BioChoice, PictureChoice } from './profile';
 import { CodeInput, RESET } from './sign-in';
@@ -404,10 +404,10 @@ function DeleteAccount() {
   const { error, busy, run } = useAction();
   const security = useSecurity(run);
 
-  function submit(e: SubmitEvent) {
+  async function submit(e: SubmitEvent) {
     e.preventDefault();
     const confirmation = confirmationIn(new FormData(e.currentTarget as HTMLFormElement));
-    if (!confirm('Delete your account for good?')) return;
+    if (!(await ask('Delete your account for good?', 'Delete account'))) return;
     void run(async () => {
       await api.deleteAccount(confirmation);
       store.signedOut();

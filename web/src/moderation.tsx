@@ -3,7 +3,7 @@
 import { useSignal } from '@preact/signals';
 import { useEffect, useRef } from 'preact/hooks';
 import { api, type Ban, type Channel, type Guild, type LogEntry, type Role, type User } from './api';
-import { ConfirmInputs, confirmationIn, Problem, useAction, useSecurity } from './confirm';
+import { ask, ConfirmInputs, confirmationIn, Problem, useAction, useSecurity } from './confirm';
 import { when } from './later';
 import * as store from './store';
 
@@ -97,8 +97,9 @@ export function MemberActions({ guild, member, powers, run, reload }: MemberProp
   const isAdmin = store.roleIn(guild, member.id) === 'admin';
   const isOut = !!store.timedOut(guild, member.id);
 
-  function setRole(next: Role) {
-    if (next === 'owner' && !confirm(`Make ${member.name} the owner? You become an admin.`)) return;
+  async function setRole(next: Role) {
+    const question = `Make ${member.name} the owner? You become an admin.`;
+    if (next === 'owner' && !(await ask(question, 'Make owner'))) return;
     void run(() => api.setRole(guild.id, member.id, next));
   }
 
@@ -109,16 +110,17 @@ export function MemberActions({ guild, member, powers, run, reload }: MemberProp
     });
   }
 
-  function remove() {
-    if (!confirm(`Remove ${member.name} from ${guild.name}?`)) return;
+  async function remove() {
+    if (!(await ask(`Remove ${member.name} from ${guild.name}?`, 'Remove'))) return;
     void run(async () => {
       await api.removeMember(guild.id, member.id, reason.current!.value);
       await reload();
     });
   }
 
-  function ban() {
-    if (!confirm(`Ban ${member.name} from ${guild.name}? They cannot come back until you lift the ban.`)) return;
+  async function ban() {
+    const question = `Ban ${member.name} from ${guild.name}? They cannot come back until you lift the ban.`;
+    if (!(await ask(question, 'Ban'))) return;
     void run(async () => {
       await api.ban(guild.id, member.id, reason.current!.value);
       await reload();
@@ -301,10 +303,10 @@ export function DeleteGuild({ guild, onDone }: { guild: Guild; onDone: () => voi
   const { error, busy, run } = useAction();
   const security = useSecurity(run);
 
-  function submit(e: SubmitEvent) {
+  async function submit(e: SubmitEvent) {
     e.preventDefault();
     const confirmation = confirmationIn(new FormData(e.currentTarget as HTMLFormElement));
-    if (!confirm(`Delete ${guild.name} for everyone, for good?`)) return;
+    if (!(await ask(`Delete ${guild.name} for everyone, for good?`, 'Delete guild'))) return;
     void run(async () => {
       await api.deleteGuild(guild.id, confirmation);
       onDone();

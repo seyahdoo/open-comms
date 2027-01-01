@@ -3,6 +3,7 @@
 import { useSignal } from '@preact/signals';
 import { useRef } from 'preact/hooks';
 import { api, type Guild, type Sound } from './api';
+import { ask } from './confirm';
 import { Icon } from './icons';
 import { send } from './socket';
 import * as store from './store';
@@ -125,8 +126,8 @@ export function GuildSounds({ guild, run }: Props) {
     busy.value = false;
   }
 
-  function remove(sound: Sound) {
-    if (!confirm(`Delete the sound ${sound.name}?`)) return;
+  async function remove(sound: Sound) {
+    if (!(await ask(`Delete the sound ${sound.name}?`, 'Delete'))) return;
     void run(() => api.removeSound(guild.id, sound.id));
   }
 

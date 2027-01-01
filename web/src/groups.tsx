@@ -2,6 +2,7 @@
 
 import { useSignal } from '@preact/signals';
 import { api, type Channel, type Group, GROUP_COLORS, type GroupColor, type Guild, type Permission, type Rule, type User } from './api';
+import { ask } from './confirm';
 import { Icon } from './icons';
 import { Avatar } from './profile';
 import * as store from './store';
@@ -122,8 +123,9 @@ function GroupDetails({ guild, group, members, run }: Props & { group: Group }) 
     void run(() => api.updateGroup(guild.id, group.id, { name }));
   }
 
-  function remove() {
-    if (!confirm(`Delete the group ${group.name}? Its members lose what it allows them.`)) return;
+  async function remove() {
+    const question = `Delete the group ${group.name}? Its members lose what it allows them.`;
+    if (!(await ask(question, 'Delete'))) return;
     void run(() => api.deleteGroup(guild.id, group.id));
   }
 

@@ -3,6 +3,7 @@
 import { useSignal } from '@preact/signals';
 import { useRef } from 'preact/hooks';
 import { api, type Channel, type CustomEmoji, type Guild } from './api';
+import { ask } from './confirm';
 import { Icon } from './icons';
 import * as store from './store';
 
@@ -186,8 +187,9 @@ function GuildPictures(props: PicturesProps) {
     busy.value = false;
   }
 
-  function remove(emoji: CustomEmoji) {
-    if (!confirm(`Delete ${show(emoji.name)}? Where it was used, only the name will be left.`)) return;
+  async function remove(emoji: CustomEmoji) {
+    const question = `Delete ${show(emoji.name)}? Where it was used, only the name will be left.`;
+    if (!(await ask(question, 'Delete'))) return;
     void run(() => props.remove(guild.id, emoji.id));
   }
 
