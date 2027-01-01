@@ -56,7 +56,7 @@ export function SignIn() {
       if (mode.value === 'create') {
         const user = await api.register(name, password, codeIn(String(form.get('invite'))));
         // With an existing account the invite stays, to join the guild after signing in.
-        history.replaceState(null, '', location.pathname);
+        history.replaceState(history.state, '', location.pathname);
         store.signedIn(user);
       } else if (mode.value === 'recover') {
         const code = String(form.get('code'));
@@ -239,7 +239,7 @@ export function ResetPassword() {
   }, [code]);
 
   function leave() {
-    history.replaceState(null, '', location.pathname);
+    history.replaceState(history.state, '', location.pathname);
     // Forgets whoever was signed in here before.
     location.reload();
   }

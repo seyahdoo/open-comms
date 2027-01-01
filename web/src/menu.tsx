@@ -4,6 +4,7 @@ import { useSignal } from '@preact/signals';
 import type { ComponentChildren } from 'preact';
 import { useLayoutEffect, useRef } from 'preact/hooks';
 import { Icon } from './icons';
+import { useLayer } from './nav';
 
 interface MenuProps {
   label: string;
@@ -16,6 +17,8 @@ export function Menu({ label, icon, children }: MenuProps) {
   const open = useSignal(false);
   const root = useRef<HTMLDivElement>(null);
   const list = useRef<HTMLDivElement>(null);
+
+  useLayer(open.value, () => (open.value = false));
 
   // Right away, so that even a quick Escape closes it.
   useLayoutEffect(() => {

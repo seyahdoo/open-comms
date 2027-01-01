@@ -39,14 +39,25 @@ export const guilds = signal<Guild[]>([]);
 export const channels = signal<Channel[]>([]);
 /** The newest message of a channel, by the ids of both. */
 const latest = signal<ReadonlyMap<string, string>>(new Map());
+/** Phones and narrow windows, where pages lie on top of each other. The same as in style.css. */
+const narrow = matchMedia('(max-width: 720px)');
+export const phone = signal(narrow.matches);
+/** On phones, whether the list of guilds and channels is showing, and nothing on top of it. */
+export const menuOpen = signal(false);
+/** On phones, the guild that was chosen in the list, before one of its channels is opened. */
+const listed = signal<string | null>(null);
 export const selectedId = signal<string | null>(null);
 export const selected = computed(() => channels.value.find((c) => c.id === selectedId.value));
 /** Whether the inbox is on screen, in place of the selected channel. */
 export const inboxOpen = signal(false);
+/** On phones, whether the open channel lies on top of the inbox, where it was opened. */
+export const fromInbox = signal(false);
 /** What is new everywhere, while the inbox is open. */
 export const inbox = signal<Unread[] | null>(null);
 /** The channel that is on screen. */
-export const shownId = computed(() => (inboxOpen.value ? null : selectedId.value));
+export const shownId = computed(() =>
+  inboxOpen.value || (phone.value && menuOpen.value) ? null : selectedId.value,
+);
 /** Whether the conversations are open instead of a guild. There may be none yet. */
 export const inDirect = signal(false);
 /** The section of a channel. Null also when it has just been deleted. */
@@ -61,10 +72,12 @@ export function inOrder(guild: Guild): Channel[] {
     .sort((a, b) => heading(a) - heading(b) || a.place - b.place || (a.id < b.id ? -1 : 1));
 }
 
-/** The open guild is the one of the open channel. Every guild has channels. */
-export const guild = computed(() =>
-  inDirect.value ? undefined : guilds.value.find((g) => g.id === selected.value?.guild_id),
-);
+/** The open guild is the one of the open channel, unless another is listed. Every guild has channels. */
+export const guild = computed(() => {
+  if (inDirect.value) return undefined;
+  const find = (id: string | null | undefined) => guilds.value.find((g) => g.id === id);
+  return find(listed.value) ?? find(selected.value?.guild_id);
+});
 /** Conversations outside of guilds, those with the newest messages first. */
 export const conversations = computed(() => channels.value.filter((c) => c.guild_id === null).sort(byNews));
 
@@ -204,8 +217,6 @@ export function slowLeft(channel: Channel): number {
   return Math.max(0, Math.ceil((wrote + channel.slow_seconds * 1000 - Date.now()) / 1000));
 }
 
-/** On phones, whether the list of guilds and channels is showing. */
-export const menuOpen = signal(false);
 /** How many messages are new, by channel. Only has the channels with something new. */
 export const unread = signal<ReadonlyMap<string, number>>(new Map());
 /** How many unread messages are meant for us, by channel. In conversations that is all of them. */
@@ -392,7 +403,7 @@ export async function followLink(id: string): Promise<boolean> {
 
 function takeLink() {
   linked = linkedMessage(location.href);
-  if (linked) history.replaceState(null, '', location.pathname);
+  if (linked) history.replaceState(history.state, '', location.pathname);
 }
 
 // Opening a link in a tab that already shows the app does not reload it.
@@ -406,7 +417,7 @@ addEventListener('hashchange', () => {
 export async function start() {
   if (location.hash.startsWith(CHANNEL)) {
     localStorage.setItem('channel', location.hash.slice(CHANNEL.length));
-    history.replaceState(null, '', location.pathname);
+    history.replaceState(history.state, '', location.pathname);
   }
   takeLink();
   const open = (id: string) => {
@@ -488,6 +499,8 @@ export function signedOut() {
     latest.value = new Map();
     selectedId.value = null;
     inboxOpen.value = false;
+    fromInbox.value = false;
+    listed.value = null;
     inbox.value = null;
     inDirect.value = false;
     menuOpen.value = false;
@@ -526,8 +539,10 @@ function clearMessages() {
  */
 export async function select(id: string, keepMenu = false, at?: string) {
   batch(() => {
+    if (phone.value && (menuOpen.value || inboxOpen.value)) fromInbox.value = !menuOpen.value;
     if (!keepMenu) menuOpen.value = false;
     inboxOpen.value = false;
+    listed.value = null;
     postTag.value = null;
     selectedId.value = id;
     if (selected.value) inDirect.value = selected.value.guild_id === null;
@@ -565,8 +580,9 @@ export async function showNewest() {
   await loadMessages();
 }
 
-/** Opens the channel that was open last in a guild. The menu stays, to choose another one. */
+/** Opens the channel that was open last in a guild. Phones only list its channels. */
 export async function selectGuild(id: string) {
+  if (phone.value) return showList(id);
   if (id === guild.value?.id && !inboxOpen.value) return;
   const own = guilds.value.filter((g) => g.id === id).flatMap(inOrder);
   await selectOneOf(own, localStorage.getItem(lastChannel(id)));
@@ -574,10 +590,43 @@ export async function selectGuild(id: string) {
 
 /** Opens the conversations, at the one that was open last. */
 export async function selectDirect() {
+  if (phone.value) return showList(null);
   if (inDirect.value && !inboxOpen.value) return;
   if (!conversations.value.length) return showNoConversation();
   await selectOneOf(conversations.value, localStorage.getItem(lastChannel(null)));
 }
+
+/** On phones, shows the channels of a guild, or the conversations. What was open stays behind it. */
+function showList(guild: string | null) {
+  batch(() => {
+    listed.value = guild;
+    inDirect.value = guild === null;
+    menuOpen.value = true;
+  });
+}
+
+/** On phones, goes from a channel or the inbox back to where it was opened. */
+export function leavePage() {
+  batch(() => {
+    if (fromInbox.value && !inboxOpen.value) inboxOpen.value = true;
+    else menuOpen.value = true;
+    fromInbox.value = false;
+  });
+}
+
+narrow.addEventListener('change', () => {
+  batch(() => {
+    phone.value = narrow.matches;
+    menuOpen.value = false;
+    fromInbox.value = false;
+    listed.value = null;
+    // Next to the list there is always a channel, and the list is that of its guild.
+    if (selected.value) inDirect.value = selected.value.guild_id === null;
+  });
+  if (!loaded.value) return;
+  if (selected.value) markRead();
+  else if (!inDirect.value) void selectOneOf(channels.value, null);
+});
 
 function showNoConversation() {
   batch(() => {
@@ -619,6 +668,7 @@ export const waiting = computed(
 export function openInbox() {
   batch(() => {
     menuOpen.value = false;
+    fromInbox.value = false;
     inboxOpen.value = true;
   });
 }
@@ -744,6 +794,7 @@ function dropChannels(gone: ReadonlySet<string>) {
     rooms.value = new Map([...rooms.value].filter(([c]) => !gone.has(c)));
   });
   if (!open || !gone.has(open.id)) return;
+  if (phone.value) return leaveChannel(open);
   if (open.guild_id === null) {
     if (conversations.value.length) void selectOneOf(conversations.value, null);
     else showNoConversation();
@@ -751,6 +802,19 @@ function dropChannels(gone: ReadonlySet<string>) {
   }
   const nearby = guilds.value.filter((g) => g.id === open.guild_id).flatMap(inOrder);
   void selectOneOf(nearby.length ? nearby : channels.value, null);
+}
+
+/** On phones, goes back from a channel that is gone, and opens no other one. */
+function leaveChannel({ guild_id }: Channel) {
+  batch(() => {
+    if (!inboxOpen.value && !menuOpen.value) leavePage();
+    fromInbox.value = false;
+    if (guild_id && !listed.value) {
+      listed.value = guilds.value.find((g) => g.id === guild_id)?.id ?? guilds.value[0]?.id ?? null;
+    }
+    selectedId.value = null;
+    clearMessages();
+  });
 }
 
 async function loadMessages(at?: string) {
@@ -817,10 +881,14 @@ export async function openPost(id: string) {
   await openThread(id);
 }
 
+/** The post that is open in a forum, if it still exists. */
+export const openPostOf = () => messages.value.find((m) => m.id === openPostId.value);
+
 export function closePost() {
   const id = openPostId.value;
   openPostId.value = null;
-  if (id) closeThread(id);
+  // On phones, it can still be seen while it moves away.
+  if (id) setTimeout(() => openPostId.value !== id && closeThread(id), phone.value ? 300 : 0);
 }
 
 async function loadOlderPosts(channel: string) {
@@ -1308,7 +1376,7 @@ async function resync() {
     markRead();
     if (!hasNewer.value) await loadMessages();
     await Promise.all([...threads.value.keys()].map(openThread));
-  } else if (!inDirect.value) {
+  } else if (!inDirect.value && !listed.value) {
     const message = linked;
     linked = null;
     if (message && (await followLink(message))) return;

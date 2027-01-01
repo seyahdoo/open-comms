@@ -32,7 +32,7 @@ export function InboxButton() {
       class="guild direct"
       aria-label="Inbox"
       title="Inbox: unread, mentions, saved messages and reminders"
-      aria-current={store.inboxOpen.value ? 'true' : undefined}
+      aria-current={store.inboxOpen.value && !(store.phone.value && store.menuOpen.value) ? 'true' : undefined}
       onClick={store.openInbox}
     >
       <Icon name="inbox" />

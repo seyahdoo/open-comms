@@ -109,6 +109,14 @@ try {
     assert.doesNotMatch(shell(`dumpsys activity services ${APP}`), /isForeground=true/);
   });
 
+  await step('goes back to the list of channels', async () => {
+    await menu.waitFor();
+    shell('input keyevent KEYCODE_BACK');
+    await menu.waitFor({ state: 'hidden' });
+    await phone.getByRole('button', { name: 'Lounge', exact: true }).first().waitFor();
+    await shot('list');
+  });
+
   await step('joins a call', async () => {
     if (await menu.isVisible()) await menu.click();
     await phone.getByRole('button', { name: 'Lounge', exact: true }).first().click();

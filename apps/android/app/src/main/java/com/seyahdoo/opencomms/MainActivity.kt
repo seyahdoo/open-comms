@@ -197,8 +197,8 @@ class MainActivity : ComponentActivity() {
 
         onBackPressedDispatcher.addCallback(this) {
             if (fullScreen != null) return@addCallback leaveFullScreen()
-            // Closes what is open in the page, or puts the app away without ending the call.
-            web.evaluateJavascript(CLOSE_DIALOG) { if (it != "true") moveTaskToBack(true) }
+            // Goes back in the page, or puts the app away without ending the call.
+            web.evaluateJavascript(GO_BACK) { if (it != "true") moveTaskToBack(true) }
         }
 
         web.loadUrl(BuildConfig.SERVER_URL)
@@ -415,8 +415,10 @@ class MainActivity : ComponentActivity() {
     companion object {
         private const val CHANNEL = "channel"
         private const val ANSWER = "answer"
-        private const val CLOSE_DIALOG =
-            "(d => { const last = d[d.length - 1]; last?.close(); return !!last })(document.querySelectorAll('dialog[open]'))"
+        private const val GO_BACK =
+            // Servers that were not updated yet only know how to close windows.
+            "window.openCommsBack ? openCommsBack() : " +
+                "(d => { const last = d[d.length - 1]; last?.close(); return !!last })(document.querySelectorAll('dialog[open]'))"
 
         /** The one that is open, if any. */
         var current: MainActivity? = null
