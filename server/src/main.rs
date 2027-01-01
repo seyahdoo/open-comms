@@ -16,6 +16,7 @@ mod guild;
 mod later;
 mod log;
 mod mention;
+mod order;
 mod poll;
 mod preview;
 mod profile;
@@ -292,6 +293,7 @@ async fn main() -> anyhow::Result<()> {
             "/channels/{id}/archive",
             put(chat::archive).delete(chat::unarchive),
         )
+        .route("/channels/{id}/place", put(chat::set_place))
         .route("/channels/{id}/read", put(chat::mark_read))
         .route("/channels/{id}/notifications", put(chat::set_level))
         .route("/channels/{id}/rules", put(chat::set_rules))

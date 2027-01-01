@@ -5,7 +5,7 @@ import type { ComponentChildren } from 'preact';
 import { api, type Channel, type Guild, type GuildChannelKind, type Participant } from './api';
 import { EventsButton } from './calendar';
 import { ChannelIcon } from './channel';
-import { dropTarget, Occupant } from './drag';
+import { ChannelEntry, dragsChannel, dropSection, Occupant } from './drag';
 import { Icon } from './icons';
 import { NewsCount } from './mention';
 import { Avatar } from './profile';
@@ -23,34 +23,27 @@ function setFolded(id: string, on: boolean) {
   localStorage.setItem(FOLDED, JSON.stringify([...next]));
 }
 
-/** The section of a channel. Null also when it has just been deleted. */
-export const sectionOf = (guild: Guild, channel: Channel) =>
-  guild.sections.find((s) => s.id === channel.section_id) ?? null;
-
 export function GuildChannels({ guild }: { guild: Guild }) {
-  const all = store.channels.value.filter((c) => c.guild_id === guild.id);
+  const all = store.inOrder(guild);
   const open = all.filter((c) => !c.archived);
-  const loose = open.filter((c) => !sectionOf(guild, c));
+  const loose = open.filter((c) => !store.sectionOf(guild, c));
   const archived = all.filter((c) => c.archived);
+  // Empty sections only show while a channel can be dropped there.
+  const showEmpty = dragsChannel();
   return (
     <>
       <EventsButton guild={guild} />
-      {loose.length > 0 && <Entries channels={sorted(loose)} />}
+      {loose.length > 0 && <Entries channels={loose} section="" />}
+      {!loose.length && showEmpty && <Empty id="" title="No section" />}
       {guild.sections.map((section) => {
-        const own = open.filter((c) => sectionOf(guild, c) === section);
-        if (!own.length) return null;
-        return <Foldable key={section.id} id={section.id} title={section.name} channels={sorted(own)} />;
+        const own = open.filter((c) => store.sectionOf(guild, c) === section);
+        if (own.length) return <Foldable key={section.id} id={section.id} title={section.name} channels={own} />;
+        return showEmpty && <Empty key={section.id} id={section.id} title={section.name} />;
       })}
       {archived.length > 0 && <Archive guild={guild.id} channels={archived} />}
     </>
   );
 }
-
-/** Text first, and otherwise in the order they were made. */
-const sorted = (channels: Channel[]) => [
-  ...channels.filter((c) => c.kind !== 'voice'),
-  ...channels.filter((c) => c.kind === 'voice'),
-];
 
 /** Folded, it still shows the open channel and those with something new. */
 const staysVisible = (channel: Channel) =>
@@ -61,9 +54,18 @@ const staysVisible = (channel: Channel) =>
 function Foldable({ id, title, channels }: { id: string; title: string; channels: Channel[] }) {
   const closed = folded.value.has(id);
   return (
-    <Fold title={title} closed={closed} onToggle={() => setFolded(id, !closed)}>
+    <Fold title={title} closed={closed} onToggle={() => setFolded(id, !closed)} section={id}>
       <Entries channels={closed ? channels.filter(staysVisible) : channels} />
     </Fold>
+  );
+}
+
+/** A section without channels, to drop one into. */
+function Empty({ id, title }: { id: string; title: string }) {
+  return (
+    <section {...dropSection(id, true)}>
+      <h2>{title}</h2>
+    </section>
   );
 }
 
@@ -78,10 +80,17 @@ function Archive({ guild, channels }: { guild: string; channels: Channel[] }) {
   );
 }
 
-function Fold(props: { title: string; closed: boolean; onToggle: () => void; children: ComponentChildren }) {
-  const { title, closed, onToggle, children } = props;
+function Fold(props: {
+  title: string;
+  closed: boolean;
+  onToggle: () => void;
+  /** For those that channels can be dropped into. */
+  section?: string;
+  children: ComponentChildren;
+}) {
+  const { title, closed, onToggle, section, children } = props;
   return (
-    <section aria-label={title}>
+    <section aria-label={title} {...(section !== undefined && dropSection(section, closed))}>
       <h2>
         <button class="fold" aria-expanded={!closed} onClick={onToggle}>
           <Icon name="chevron" />
@@ -93,11 +102,12 @@ function Fold(props: { title: string; closed: boolean; onToggle: () => void; chi
   );
 }
 
-function Entries({ channels }: { channels: Channel[] }) {
+/** The `section` is for lists without a heading, which are not in a `Fold`. */
+function Entries({ channels, section }: { channels: Channel[]; section?: string }) {
   return (
-    <ul>
+    <ul {...(section !== undefined && dropSection(section, false))}>
       {channels.map((c) => (
-        <li key={c.id} {...(c.kind === 'voice' && dropTarget(c))}>
+        <ChannelEntry key={c.id} channel={c}>
           <button
             class={`channel ${store.stateOf(c)}`}
             aria-current={c.id === store.shownId.value ? 'page' : undefined}
@@ -109,7 +119,7 @@ function Entries({ channels }: { channels: Channel[] }) {
             <NewsCount channel={c.id} />
           </button>
           {c.kind === 'voice' && <Occupants channel={c} people={store.rooms.value.get(c.id) ?? []} />}
-        </li>
+        </ChannelEntry>
       ))}
     </ul>
   );
@@ -219,7 +229,10 @@ export function ManageChannels({ guild, run, onAdded }: Props & { onAdded: () =>
       </form>
       <h2>Channel sections</h2>
       <p>
-        <small>Which one a channel is in is chosen in the settings of the channel. Empty ones do not show.</small>
+        <small>
+          Drag channels in the list to sort them, also into another section. On a touch screen, rest the finger on one
+          first. Empty sections only show while you drag.
+        </small>
       </p>
       {sections.length > 0 && (
         <ul class="section-list" aria-label="Channel sections">

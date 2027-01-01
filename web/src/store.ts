@@ -49,6 +49,18 @@ export const inbox = signal<Unread[] | null>(null);
 export const shownId = computed(() => (inboxOpen.value ? null : selectedId.value));
 /** Whether the conversations are open instead of a guild. There may be none yet. */
 export const inDirect = signal(false);
+/** The section of a channel. Null also when it has just been deleted. */
+export const sectionOf = (guild: Guild, channel: Channel) =>
+  guild.sections.find((s) => s.id === channel.section_id) ?? null;
+
+/** The channels of a guild as they are listed: first those without a section. */
+export function inOrder(guild: Guild): Channel[] {
+  const heading = (c: Channel) => guild.sections.findIndex((s) => s.id === c.section_id);
+  return channels.value
+    .filter((c) => c.guild_id === guild.id)
+    .sort((a, b) => heading(a) - heading(b) || a.place - b.place || (a.id < b.id ? -1 : 1));
+}
+
 /** The open guild is the one of the open channel. Every guild has channels. */
 export const guild = computed(() =>
   inDirect.value ? undefined : guilds.value.find((g) => g.id === selected.value?.guild_id),
@@ -556,7 +568,7 @@ export async function showNewest() {
 /** Opens the channel that was open last in a guild. The menu stays, to choose another one. */
 export async function selectGuild(id: string) {
   if (id === guild.value?.id && !inboxOpen.value) return;
-  const own = channels.value.filter((c) => c.guild_id === id);
+  const own = guilds.value.filter((g) => g.id === id).flatMap(inOrder);
   await selectOneOf(own, localStorage.getItem(lastChannel(id)));
 }
 
@@ -726,7 +738,7 @@ function dropChannels(gone: ReadonlySet<string>) {
     else showNoConversation();
     return;
   }
-  const nearby = channels.value.filter((c) => c.guild_id === open.guild_id);
+  const nearby = guilds.value.filter((g) => g.id === open.guild_id).flatMap(inOrder);
   void selectOneOf(nearby.length ? nearby : channels.value, null);
 }
 

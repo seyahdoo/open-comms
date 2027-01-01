@@ -40,6 +40,7 @@ use crate::{
     guild::{self, Crowd, Member, Permission, Rule},
     later, log,
     mention::{self, Mention},
+    order::{self, Spot},
     poll::{self, NewPoll, Poll, PollJson},
     preview::{self, Preview, hide_spoilers},
     push::{self, KEEP_MESSAGE, Notification, shorten},
@@ -101,6 +102,9 @@ pub struct ChannelDoc {
     /// The section of the guild that it is in.
     #[serde(default)]
     pub section_id: Option<ObjectId>,
+    /// Sorts the channels that are in the same section, or in none. See `order`.
+    #[serde(default)]
+    pub place: f64,
     /// Kept to read, but nothing can be added.
     #[serde(default)]
     pub archived: bool,
@@ -330,6 +334,7 @@ pub struct Channel {
     topic: String,
     rules: Vec<ChannelRule>,
     section_id: Option<String>,
+    place: f64,
     archived: bool,
     slow_seconds: i64,
     tags: Vec<TagJson>,
@@ -441,6 +446,7 @@ impl Channel {
                 })
                 .collect(),
             section_id: doc.section_id.map(|id| id.to_hex()),
+            place: doc.place,
             archived: doc.archived,
             slow_seconds: doc.slow_seconds,
             tags: doc.tags.iter().map(TagJson::from).collect(),
@@ -562,7 +568,7 @@ pub async fn prepare(db: &Database, original: ObjectId) -> mongodb::error::Resul
     if channels(db).find_one(in_original).await?.is_none() {
         add_first_channels(db, original).await?;
     }
-    Ok(())
+    order::prepare(db).await
 }
 
 /// Private channels were a thing of their own before groups decided who sees a channel. The
@@ -690,12 +696,10 @@ async fn show_audience(app: &App, before: &[ObjectId], channel: &ChannelDoc) -> 
 
 /// What every new guild starts with.
 pub async fn add_first_channels(db: &Database, guild: ObjectId) -> mongodb::error::Result<()> {
-    channels(db)
-        .insert_many([
-            new_channel(guild, "general", ChannelKind::Text),
-            new_channel(guild, "Lounge", ChannelKind::Voice),
-        ])
-        .await?;
+    let general = new_channel(guild, "general", ChannelKind::Text);
+    let mut lounge = new_channel(guild, "Lounge", ChannelKind::Voice);
+    lounge.place = 1.0;
+    channels(db).insert_many([general, lounge]).await?;
     Ok(())
 }
 
@@ -713,6 +717,7 @@ fn new_channel(guild_id: ObjectId, name: &str, kind: ChannelKind) -> ChannelDoc 
         rules: Vec::new(),
         opened_by: Vec::new(),
         section_id: None,
+        place: 0.0,
         archived: false,
         slow_seconds: 0,
         tags: Vec::new(),
@@ -1205,8 +1210,11 @@ pub async fn create_channel(
     }
     let mut channel = new_channel(guild_id, valid_name(&input.name)?, input.kind);
     channel.section_id = section_in(&app, guild_id, &input.section_id).await?;
+    let turn = order::turn().await;
+    channel.place = order::find(&app, &channel, channel.section_id, Spot::ByKind).await?;
     let added = channels(&app.db).insert_one(&channel).await;
     added.map_err(name_taken)?;
+    drop(turn);
     let what = format!("added the channel {}", channel.name);
     log::note_channel(&app, &channel, &user, what).await;
     let to = channel.audience();
@@ -1284,6 +1292,7 @@ pub async fn update_channel(
 ) -> Result<StatusCode> {
     let channel = managed_channel(&app, &user, &id).await?;
     let mut change = Document::new();
+    let mut _turn = None;
     if let Some(name) = &input.name {
         let name = valid_name(name)?;
         change.insert("name", name);
@@ -1305,7 +1314,13 @@ pub async fn update_channel(
         let Some(guild) = channel.guild_id else {
             return Err(Error::Invalid("Conversations are not in sections"));
         };
-        change.insert("section_id", section_in(&app, guild, section).await?);
+        let section = section_in(&app, guild, section).await?;
+        if section != channel.section_id {
+            _turn = Some(order::turn().await);
+            let place = order::find(&app, &channel, section, Spot::ByKind).await?;
+            change.insert("section_id", section);
+            change.insert("place", place);
+        }
     }
     if let Some(seconds) = input.slow_seconds {
         if !matches!(channel.kind, ChannelKind::Text | ChannelKind::Forum) {
@@ -1325,6 +1340,9 @@ pub async fn update_channel(
         change.insert("tags", to_bson(&forum::valid_tags(tags, &channel.tags)?)?);
     }
     if change.is_empty() {
+        if input.section_id.is_some() {
+            return Ok(StatusCode::NO_CONTENT); // It is there already.
+        }
         return Err(Error::Invalid("There is nothing to change"));
     }
     let changed = channels(&app.db)
@@ -1504,19 +1522,45 @@ pub async fn forget_group(
     Ok(())
 }
 
-/// Leaves the channels of a section that is gone without one. The app already shows them so.
-pub async fn forget_section(
-    db: &Database,
-    guild: ObjectId,
-    section: ObjectId,
-) -> mongodb::error::Result<()> {
-    channels(db)
-        .update_many(
-            doc! { "guild_id": guild, "section_id": section },
-            doc! { "$unset": { "section_id": "" } },
-        )
-        .await?;
-    Ok(())
+/// Where in its guild's list a channel goes.
+#[derive(Deserialize)]
+pub struct NewPlace {
+    /// Empty for none.
+    section_id: String,
+    /// The channel that it goes above. At the end of the section without one.
+    before: Option<String>,
+}
+
+/// Moves a channel to another place in the list, which is the same for everyone.
+pub async fn set_place(
+    State(app): State<App>,
+    user: User,
+    Path(id): Path<String>,
+    Json(input): Json<NewPlace>,
+) -> Result<StatusCode> {
+    let channel = managed_channel(&app, &user, &id).await?;
+    let Some(guild) = channel.guild_id else {
+        return Err(Error::Invalid("Conversations are sorted by what is new"));
+    };
+    check_not_archived(&channel)?;
+    let section = section_in(&app, guild, &input.section_id).await?;
+    let spot = match &input.before {
+        Some(id) => Spot::Above(parse_id(id)?),
+        None => Spot::End,
+    };
+    let turn = order::turn().await;
+    let place = order::find(&app, &channel, section, spot).await?;
+    let after = order::store(&app, channel._id, section, place).await?;
+    drop(turn);
+    if let Some(after) = after {
+        let what = if channel.section_id == after.section_id {
+            format!("moved the channel {}", after.name)
+        } else {
+            format!("moved {} to another section", after.name)
+        };
+        log::note_channel(&app, &after, &user, what).await;
+    }
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// Puts a channel away: it can still be read, but nothing can be added. A call in it ends.
