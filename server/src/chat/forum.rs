@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     ChannelDoc, ChannelKind, Message, MessageDoc, PAGE, Page, change_message, channel_of,
-    check_allowed, check_not_archived, messages, open_channel, parse_id, show_message,
+    check_allowed, check_not_archived, messages, open_channel, parse_id, show_message, turn,
 };
 use crate::{
     App,
@@ -149,6 +149,7 @@ pub async fn set_tags(
     check_allowed(&app, &channel, user.id, what).await?;
     let tags = tags_in(&channel, &input.tags)?;
     let set = doc! { "$set": { "tags": tags } };
+    let _turn = turn(id).await;
     let post = change_message(&app, id, None, set).await?;
     show_message(&app, channel.audience(), post);
     Ok(StatusCode::NO_CONTENT)

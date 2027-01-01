@@ -2919,6 +2919,34 @@ test('people can vote in polls', async ({ browser }) => {
   expect([...ada.errors, ...bob.errors].filter((e) => !e.includes('400 (Bad Request)'))).toEqual([]);
 });
 
+test('votes and reactions at the same moment all reach everyone', async ({ browser }) => {
+  const { people, guild } = await newCrew(browser, 'ada', 'bob');
+  const [ada, bob] = people as [Person, Person];
+  const channels = await (await ada.context.request.get('/api/channels')).json();
+  const channel = channels.find((c: any) => c.guild_id === guild && c.kind === 'text').id;
+  // Whether they meet is up to chance, so there are many of them.
+  const count = 30;
+  const ids: string[] = [];
+  for (let n = 0; n < count; n++) {
+    const data = { body: `Poll ${n}`, poll: { options: ['Yes', 'No'], multiple: false, closes_at: null } };
+    const made = await ada.context.request.post(`/api/channels/${channel}/messages`, { data });
+    ids.push((await made.json()).id);
+  }
+  await expect(bob.page.getByRole('group', { name: 'Poll' })).toHaveCount(count);
+  for (const id of ids) {
+    const both = [ada, bob].flatMap(({ context }) => [
+      context.request.put(`/api/messages/${id}/vote`, { data: { choices: [0] } }),
+      context.request.put(`/api/messages/${id}/reactions/${encodeURIComponent('👍')}`),
+    ]);
+    expect((await Promise.all(both)).map((r) => r.status())).toEqual([204, 204, 204, 204]);
+  }
+  for (const { page } of [ada, bob]) {
+    await expect(page.getByRole('button', { name: 'Yes: 2 votes' })).toHaveCount(count);
+    await expect(page.locator('.reactions button', { hasText: '👍' }).filter({ hasText: '2' })).toHaveCount(count);
+  }
+  expect([...ada.errors, ...bob.errors]).toEqual([]);
+});
+
 test('stickers of the guild and GIFs can be sent', async ({ browser }) => {
   const { people, guild, name } = await newCrew(browser, 'ada', 'bob');
   const [ada, bob] = people as [Person, Person];

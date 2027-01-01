@@ -24,7 +24,7 @@ use mongodb::{
     options::{IndexOptions, ReturnDocument},
 };
 use serde::{Deserialize, Serialize};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, MutexGuard};
 
 use crate::{
     App,
@@ -1912,6 +1912,7 @@ async fn set_pinned(
     id: ObjectId,
     update: Document,
 ) -> Result<StatusCode> {
+    let _turn = turn(id).await;
     let message = messages(&app.db)
         .find_one_and_update(doc! { "_id": id, "deleted": { "$ne": true } }, update)
         .return_document(ReturnDocument::After)
@@ -2362,6 +2363,7 @@ async fn store_previews(
     previews: Vec<Preview>,
 ) -> mongodb::error::Result<()> {
     let previews = bson::serialize_to_bson(&previews)?;
+    let _turn = turn(id).await;
     // Unless it was changed or deleted in the meantime.
     let changed = messages(&app.db)
         .find_one_and_update(
@@ -2377,7 +2379,17 @@ async fn store_previews(
     Ok(())
 }
 
-/// Shows a change of a message to everyone who can see it.
+/// To be held from changing a message until the change is sent. Otherwise two changes at the same
+/// moment can be sent in the wrong order, and what people see last is how it was before.
+pub async fn turn(message: ObjectId) -> MutexGuard<'static, ()> {
+    // Few enough to keep forever. Messages that share one only wait for each other, but nobody
+    // may take a second turn while holding one.
+    static TURNS: [Mutex<()>; 64] = [const { Mutex::const_new(()) }; 64];
+    let [.., last] = message.bytes();
+    TURNS[usize::from(last) % TURNS.len()].lock().await
+}
+
+/// Shows a change of a message to everyone who can see it. Needs its `turn`.
 pub fn show_message(app: &App, to: To, message: MessageDoc) {
     let event = ServerMsg::MessageChanged {
         message: message.into(),
@@ -2395,6 +2407,7 @@ pub async fn remove_previews(
     let id = parse_id(&id)?;
     let channel = channel_of(&app, &user, id).await?;
     let change = doc! { "$unset": { "previews": "" } };
+    let _turn = turn(id).await;
     let message = change_message(&app, id, Some(user.id), change).await?;
     preview::forget_message(&app.db, id).await?;
     show_message(&app, channel.audience(), message);
@@ -2548,6 +2561,7 @@ pub async fn edit_message(
     if new_links {
         change.insert("$unset", doc! { "previews": "" });
     }
+    let _turn = turn(id).await;
     let message = change_message(&app, id, Some(user.id), change).await?;
     if new_links {
         preview::forget_message(&app.db, id).await?;
@@ -2579,6 +2593,7 @@ pub async fn delete_message(
         None => false, // In conversations outside of guilds, nobody can.
     };
     let author = (!moderates).then_some(user.id);
+    let _turn = turn(id).await;
     let message = change_message(&app, id, author, change).await?;
     if message.author_id != user.id {
         let what = format!(
@@ -2606,7 +2621,7 @@ pub async fn delete_message(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// Updates a message, unless it is deleted or by someone else than `author`.
+/// Updates a message, unless it is deleted or by someone else than `author`. Needs its `turn`.
 pub async fn change_message(
     app: &App,
     id: ObjectId,
@@ -2703,6 +2718,7 @@ async fn change_reaction(
         joins.insert(format!("{field}.0"), doc! { "$exists": true });
         wanted.insert("$or", vec![joins, has_room_for_reactions()]);
     }
+    let _turn = turn(id).await;
     let changed = messages(&app.db)
         .find_one_and_update(wanted, update)
         .return_document(ReturnDocument::After)
