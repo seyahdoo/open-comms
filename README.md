@@ -193,8 +193,8 @@ guilds have none.
 People who moderate calls find more behind the names of others: muting someone for everyone, moving them to another
 voice channel, and disconnecting them. Being muted lasts until a moderator undoes it, also after joining again or a
 restart. Someone who was disconnected can join again; to keep them out, time them out or change
-who may join calls. To move someone, they can also drag them to another voice channel in the list of channels. On a touch
-screen, rest the finger on the person for a moment first.
+who may join calls. To move someone, they can also drag them to another voice channel in the list of channels. Everyone
+can drag themselves there to change channels during a call. On a touch screen, rest the finger on the person for a moment first.
 
 ### Later
 

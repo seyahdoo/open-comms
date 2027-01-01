@@ -165,9 +165,11 @@ const heard = (page: Page) =>
   });
 
 async function expectNewSound(page: Page, tracks: number) {
-  const before = await heard(page);
   await expect
     .poll(async () => {
+      // Anew each time, because the end of a beep from before can still arrive. There is one per second.
+      const before = await heard(page);
+      await page.waitForTimeout(1300);
       const now = await heard(page);
       return now.filter((e, i) => e > (before[i] ?? 0) + 1e-6).length;
     })
@@ -4319,7 +4321,7 @@ test('other sounds make room for voices, and pauses are not silent', async ({ br
   expect([...ada.errors, ...bob.errors]).toEqual([]);
 });
 
-test('moderators can drag people to another voice channel', async ({ browser }) => {
+test('people can be dragged to another voice channel', async ({ browser }) => {
   const { people, guild, name } = await newCrew(browser, 'ada', 'bob', 'cem');
   const [ada, bob, cem] = people as [Person, Person, Person];
   const make = (name: string, kind = 'voice') =>
@@ -4377,7 +4379,39 @@ test('moderators can drag people to another voice channel', async ({ browser }) 
   await expect(ghost).toHaveCount(0);
   await ada.page.mouse.up();
 
-  // Nor when they leave meanwhile.
+  // Everyone can drag themselves, and keeps what they had turned on.
+  await cem.page.getByRole('main').getByRole('button', { name: 'Mute', exact: true }).click();
+  await grab(cem.page, person(cem.page, 'Lounge', cem), await middle(button(cem.page, 'Quiet room')));
+  await expect(entry(cem.page, 'Quiet room')).toHaveClass(/drop-target/);
+  await cem.page.mouse.up();
+  await expect(person(ada.page, 'Quiet room', cem)).toBeVisible();
+  await expect(cem.page.getByRole('heading', { name: 'Quiet room' })).toBeVisible();
+  await expect(cem.page.locator('.voice-status strong')).toHaveText('Connected');
+  await expect(cem.page.getByRole('main').getByRole('button', { name: 'Unmute', exact: true })).toBeVisible();
+  await expect(cem.page.getByRole('alert')).toHaveCount(0);
+  await expectNewSound(cem.page, 1);
+
+  // Only to where they may join calls, and that is not in the log of what moderators did.
+  const channels = await (await ada.context.request.get('/api/channels')).json();
+  const idOfChannel = (name: string) => channels.find((c: any) => c.guild_id === guild && c.name === name).id;
+  const voice = { permission: 'voice', everyone: false, group_ids: [], admins: true };
+  const rules = (...all: object[]) =>
+    ada.context.request.put(`/api/channels/${idOfChannel('Lounge')}/rules`, { data: all });
+  expect((await rules(voice)).status()).toBe(204);
+  await expect(person(cem.page, 'Quiet room', cem)).not.toHaveClass(/movable/);
+  const byHand = await cem.context.request.put(`/api/guilds/${guild}/calls/${await idOf(cem)}/channel`, {
+    data: { channel_id: idOfChannel('Lounge') },
+  });
+  expect(byHand.status()).toBe(403);
+  expect((await rules()).status()).toBe(204);
+  await expect(person(cem.page, 'Quiet room', cem)).toHaveClass(/movable/);
+  const log = await (await ada.context.request.get(`/api/guilds/${guild}/log`)).json();
+  expect(log.entries.filter((e: any) => e.what.includes(`moved ${cem.name}`))).toEqual([]);
+  await grab(cem.page, person(cem.page, 'Quiet room', cem), await middle(button(cem.page, 'Lounge')));
+  await cem.page.mouse.up();
+  await expect(person(ada.page, 'Lounge', cem)).toBeVisible();
+
+  // Nobody is moved when they leave meanwhile.
   await grab(ada.page, person(ada.page, 'Lounge', cem), await middle(button(ada.page, 'Quiet room')));
   await expect(ghost).toBeVisible();
   await cem.page.getByRole('main').getByRole('button', { name: 'Leave voice' }).click();
@@ -4385,7 +4419,7 @@ test('moderators can drag people to another voice channel', async ({ browser }) 
   await ada.page.mouse.up();
   expect(moves).toEqual([]);
 
-  // Others cannot drag anyone.
+  // Who does not moderate calls cannot drag others.
   await grab(cem.page, person(cem.page, 'Quiet room', bob), await middle(button(cem.page, 'Lounge')));
   await expect(cem.page.locator('.dragged')).toHaveCount(0);
   await cem.page.mouse.up();

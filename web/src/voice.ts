@@ -244,12 +244,14 @@ function updateMicrophone() {
 }
 
 /** Joins another channel in place of the current one, with everything that is turned on. */
-function moveTo(id: string) {
+function moveTo(id: string, bySelf: boolean) {
   if (channelId.value === id) return;
   if (shownId.value === channelId.value) void select(id);
   channelId.value = id;
   attempts = 0;
-  notify(`A moderator moved you to ${channels.value.find((c) => c.id === id)?.name ?? 'another channel'}`);
+  if (!bySelf) {
+    notify(`A moderator moved you to ${channels.value.find((c) => c.id === id)?.name ?? 'another channel'}`);
+  }
   // Otherwise we are still asking for the microphone, and join when that is done.
   if (publisher || status.value === 'reconnecting') void negotiate();
 }
@@ -459,7 +461,7 @@ export function onSignal(msg: ServerMsg) {
       notify(msg.message);
       break;
     case 'voice_moved':
-      moveTo(msg.channel_id);
+      moveTo(msg.channel_id, msg.by_self);
       break;
     case 'voice_error':
       retry(publisher, msg.message);

@@ -1,4 +1,5 @@
-// Dragging people in calls from one voice channel of the sidebar to another, for those who moderate calls.
+// Dragging people in calls from one voice channel of the sidebar to another: others for those who
+// moderate calls, and everyone themselves.
 
 import { signal } from '@preact/signals';
 import { type ComponentChildren } from 'preact';
@@ -30,9 +31,11 @@ export const otherCalls = (channel: Channel) =>
     (c) => c.guild_id === channel.guild_id && c.kind === 'voice' && !c.archived && c.id !== channel.id,
   );
 
-function movable(channel: Channel, person: Participant): boolean {
+/** Where we may drag someone. For others, only the server knows where they can be. */
+function targetsFor(channel: Channel, person: Participant): Channel[] {
+  if (person.user_id === store.me.value?.id) return otherCalls(channel).filter((c) => store.may(c, 'voice'));
   const guild = store.guildOf(channel);
-  return !!guild && powersOver(guild, person.user_id).calls && otherCalls(channel).length > 0;
+  return guild && powersOver(guild, person.user_id).calls ? otherCalls(channel) : [];
 }
 
 /** For the entry of a voice channel in the sidebar, on which people can be dropped. */
@@ -48,7 +51,7 @@ function press(e: PointerEvent, channel: Channel, person: Participant) {
   const list = row.closest('.channels')!;
   const touch = e.pointerType === 'touch';
   const start = { x: e.clientX, y: e.clientY };
-  const targets = new Set(otherCalls(channel).map((c) => c.id));
+  const targets = new Set(targetsFor(channel, person).map((c) => c.id));
   const listening = new AbortController();
   const { signal: until } = listening;
   const hold = touch ? window.setTimeout(begin, HOLD) : 0;
@@ -123,7 +126,7 @@ function press(e: PointerEvent, channel: Channel, person: Participant) {
 export function Occupant(props: { channel: Channel; person: Participant; children: ComponentChildren }) {
   const { channel, person, children } = props;
   const row = useRef<HTMLLIElement>(null);
-  const can = movable(channel, person);
+  const can = targetsFor(channel, person).length > 0;
   const held = dragged.value?.person.session === person.session && dragged.value.from === channel.id;
 
   useEffect(() => {
