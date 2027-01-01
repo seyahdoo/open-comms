@@ -5,11 +5,30 @@ import type { ComponentChildren } from 'preact';
 import { useLayoutEffect, useRef } from 'preact/hooks';
 import { Icon } from './icons';
 import { useLayer } from './nav';
+import { phone } from './store';
 
 interface MenuProps {
   label: string;
   icon: Parameters<typeof Icon>[0]['name'];
   children: ComponentChildren;
+}
+
+interface SheetProps {
+  label: string;
+  class?: string;
+  onClose: () => void;
+  children: ComponentChildren;
+}
+
+/** Something small on phones, which comes from the bottom. It is open as long as it is there. */
+export function Sheet({ label, class: name = '', onClose, children }: SheetProps) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  useLayoutEffect(() => dialog.current!.showModal(), []);
+  return (
+    <dialog ref={dialog} class={name} aria-label={label} onClose={onClose}>
+      {children}
+    </dialog>
+  );
 }
 
 /** The children are buttons. Choosing one closes the menu. */
@@ -18,11 +37,11 @@ export function Menu({ label, icon, children }: MenuProps) {
   const root = useRef<HTMLDivElement>(null);
   const list = useRef<HTMLDivElement>(null);
 
-  useLayer(open.value, () => (open.value = false));
+  useLayer(open.value && !phone.value, () => (open.value = false));
 
   // Right away, so that even a quick Escape closes it.
   useLayoutEffect(() => {
-    if (!open.value) return;
+    if (!open.value || phone.value) return;
     list.current?.scrollIntoView({ block: 'nearest' });
     const onPointerDown = (e: PointerEvent) => {
       if (!root.current?.contains(e.target as Node)) open.value = false;
@@ -36,7 +55,7 @@ export function Menu({ label, icon, children }: MenuProps) {
       document.removeEventListener('pointerdown', onPointerDown);
       document.removeEventListener('keydown', onKeyDown);
     };
-  }, [open.value]);
+  }, [open.value, phone.value]);
 
   return (
     <div class={`menu ${open.value ? 'open' : ''}`} ref={root}>
@@ -51,7 +70,12 @@ export function Menu({ label, icon, children }: MenuProps) {
       >
         <Icon name={icon} />
       </button>
-      {open.value && (
+      {open.value && phone.value && (
+        <Sheet label={label} class="menu-list" onClose={() => (open.value = false)}>
+          <div onClick={() => (open.value = false)}>{children}</div>
+        </Sheet>
+      )}
+      {open.value && !phone.value && (
         <div class="menu-list" ref={list} onClick={() => (open.value = false)}>
           {children}
         </div>

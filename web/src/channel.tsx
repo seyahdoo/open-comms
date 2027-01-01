@@ -3,6 +3,7 @@
 import { useSignal } from '@preact/signals';
 import { useRef } from 'preact/hooks';
 import { api, type Channel, type Message } from './api';
+import { ask } from './confirm';
 import { PeopleDialog } from './direct';
 import { FoundMessages } from './found';
 import { ChannelRules } from './groups';
@@ -107,25 +108,25 @@ export function ChannelSettings({ channel }: { channel: Channel }) {
     void run(() => api.updateChannel(channel.id, change), true);
   }
 
-  function remove() {
+  async function remove() {
     const what = channel.kind !== 'voice' ? ' and all its messages' : '';
-    if (confirm(`Delete ${channel.name}${what}? This cannot be undone.`)) {
+    if (await ask(`Delete ${channel.name}${what}? This cannot be undone.`, 'Delete channel')) {
       void run(() => api.deleteChannel(channel.id), true);
     }
   }
 
-  function setArchived(on: boolean) {
+  async function setArchived(on: boolean) {
     const question = `Archive ${channel.name}? It can still be read, but nobody can write in it or join calls.`;
-    if (on && !confirm(question)) return;
+    if (on && !(await ask(question, 'Archive'))) return;
     void run(() => api.setArchived(channel.id, on), true);
   }
 
-  function leave() {
+  async function leave() {
     const warning =
       channel.members.length === 1
         ? 'You are the only one here. If you leave, all messages are deleted. Leave?'
         : 'Leave this group chat? You can only come back when someone adds you.';
-    if (!confirm(warning)) return;
+    if (!(await ask(warning, 'Leave'))) return;
     dialog.current?.close();
     void store.leaveChat(channel.id);
   }

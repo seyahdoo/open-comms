@@ -4,6 +4,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef } from 'preact/hooks';
 import type { Channel, Message, NewMessage, SentFile } from './api';
 import { BlockedRow } from './block';
 import { ClipButton } from './clip';
+import { ask } from './confirm';
 import { ReactionPicker, reactionName, ReactionSign } from './emoji';
 import { AttachButton, DropArea, Files, useUploads } from './files';
 import { copyLink, forward, ForwardedMessage } from './forward';
@@ -11,7 +12,7 @@ import { FormatBar, Formatted, formatKey } from './format';
 import { Icon } from './icons';
 import { askTime, remind, when } from './later';
 import { useSuggestions } from './mention';
-import { Menu } from './menu';
+import { Menu, Sheet } from './menu';
 import { SlowMode, whyNot } from './moderation';
 import { PollButton, PollView } from './poll';
 import { Previews } from './previews';
@@ -400,7 +401,7 @@ export function MessageRow({ message, children }: { message: Message; children?:
               {(message.author_id === mine || store.may(channel, 'delete_messages')) && (
                 <button
                   class="error"
-                  onClick={() => confirm(deleteQuestion) && store.remove(message)}
+                  onClick={async () => (await ask(deleteQuestion, 'Delete')) && store.remove(message)}
                 >
                   <Icon name="trash" />
                   Delete
@@ -409,7 +410,15 @@ export function MessageRow({ message, children }: { message: Message; children?:
             </Menu>
           </div>
         </div>
-        {picking.value && canReact && <ReactionPicker channel={channel} onPick={react} />}
+        {picking.value &&
+          canReact &&
+          (store.phone.value ? (
+            <Sheet label="Add reaction" onClose={() => (picking.value = false)}>
+              <ReactionPicker channel={channel} onPick={react} />
+            </Sheet>
+          ) : (
+            <ReactionPicker channel={channel} onPick={react} />
+          ))}
         {message.reactions.length > 0 && (
           <div class="reactions">
             {message.reactions.map((r) => (

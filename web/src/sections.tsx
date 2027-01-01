@@ -5,6 +5,7 @@ import type { ComponentChildren } from 'preact';
 import { api, type Channel, type Guild, type GuildChannelKind, type Participant } from './api';
 import { EventsButton } from './calendar';
 import { ChannelIcon } from './channel';
+import { ask } from './confirm';
 import { ChannelEntry, dragsChannel, dropSection, Occupant } from './drag';
 import { Icon } from './icons';
 import { NewsCount } from './mention';
@@ -193,8 +194,8 @@ export function ManageChannels({ guild, run, onAdded }: Props & { onAdded: () =>
     });
   }
 
-  function remove(id: string, name: string) {
-    if (!confirm(`Delete the section ${name}? Its channels stay.`)) return;
+  async function remove(id: string, name: string) {
+    if (!(await ask(`Delete the section ${name}? Its channels stay.`, 'Delete'))) return;
     void run(() => api.removeSection(guild.id, id));
   }
 

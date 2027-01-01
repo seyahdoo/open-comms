@@ -1,10 +1,10 @@
-import { useSignal } from '@preact/signals';
 import { type ComponentChildren, Fragment } from 'preact';
-import { useEffect, useRef } from 'preact/hooks';
+import { useRef } from 'preact/hooks';
 import { Account } from './account';
 import { BlockButton } from './block';
 import { ChannelIcon, ChannelSettings, PinnedMessages, Topic } from './channel';
 import { CallButton, CallPanel, IncomingCalls } from './call';
+import { Question } from './confirm';
 import * as device from './device';
 import { Conversations, NewChat, NoConversation } from './direct';
 import { Dragged } from './drag';
@@ -16,7 +16,7 @@ import { Inbox } from './inbox';
 import { JumpButton, JumpDialog } from './jump';
 import { TimeDialog } from './later';
 import { NotificationChoice } from './mention';
-import { goBack, useArrival, useLayer, useSlideIn } from './nav';
+import { goBack, useArrival, useSlideIn } from './nav';
 import { PersonDialog } from './person';
 import { SearchButton } from './search';
 import { ResetPassword, resetCode, SignIn } from './sign-in';
@@ -58,6 +58,7 @@ function Main() {
       <IncomingCalls />
       <JumpDialog />
       <PersonDialog />
+      <Question />
       <Dragged />
       {(inbox || store.fromInbox.value) && <InboxPage />}
       {(!inbox || phone.value) && <ChannelPage />}
@@ -143,31 +144,26 @@ function ChannelPage() {
   );
 }
 
-/** On phones these are behind one button. Hidden and not left out, because their windows are inside. */
+/** On phones these are in a sheet behind one button. Only hidden there, because their windows are inside. */
 function MoreActions({ children }: { children: ComponentChildren }) {
-  const open = useSignal(false);
-  const all = useRef<HTMLDivElement>(null);
-  useLayer(open.value, () => (open.value = false));
-  useEffect(() => {
-    if (!open.value) return;
-    const onClick = (e: MouseEvent) => {
-      if (!all.current!.contains(e.target as Node)) open.value = false;
-    };
-    document.addEventListener('click', onClick);
-    return () => document.removeEventListener('click', onClick);
-  }, [open.value]);
+  const sheet = useRef<HTMLDialogElement>(null);
+  if (!store.phone.value) return <div class="more-actions">{children}</div>;
+  const label = 'More about this channel';
   return (
-    <div ref={all} class={`more-actions ${open.value ? 'open' : ''}`}>
-      <button
-        class="icon-button"
-        aria-label="More about this channel"
-        aria-expanded={open.value}
-        onClick={() => (open.value = !open.value)}
-      >
+    <>
+      <button class="icon-button" aria-label={label} title={label} onClick={() => sheet.current?.showModal()}>
         <Icon name="more" />
       </button>
-      <div>{children}</div>
-    </div>
+      <dialog
+        ref={sheet}
+        class="more-sheet"
+        aria-label={label}
+        // Not for what happens in the windows inside.
+        onClick={(e) => (e.target as Element).closest('dialog') === sheet.current && sheet.current!.close()}
+      >
+        {children}
+      </dialog>
+    </>
   );
 }
 

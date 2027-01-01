@@ -3,6 +3,7 @@
 import { signal, useSignal } from '@preact/signals';
 import { useEffect, useRef } from 'preact/hooks';
 import type { Later } from './api';
+import { ask } from './confirm';
 import { plain } from './format';
 import { FoundMessage } from './found';
 import { Icon } from './icons';
@@ -70,8 +71,9 @@ export function TimeDialog() {
   }, [asked]);
 
   function answer(at: Date | null) {
-    question.value = null;
+    // First, so that it still has its content while it moves away.
     dialog.current?.close();
+    question.value = null;
     asked?.answer(at);
   }
 
@@ -200,7 +202,9 @@ function ScheduledMessage({ message: s }: { message: Later['scheduled'][number] 
         </button>
         <button
           class="link error"
-          onClick={() => confirm('Delete this message without sending it?') && store.unschedule(s.id)}
+          onClick={async () =>
+            (await ask('Delete this message without sending it?', 'Delete')) && store.unschedule(s.id)
+          }
         >
           Delete
         </button>

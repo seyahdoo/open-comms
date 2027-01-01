@@ -2033,11 +2033,7 @@ dialog.wide {
   font-size: 14px;
 }
 
-.more-actions > .icon-button {
-  display: none;
-}
-
-.more-actions > div {
+.more-actions {
   display: flex;
   gap: 10px;
 }
@@ -2885,7 +2881,7 @@ dialog.search {
   margin: 8px 0 4px;
 }
 
-dialog.clip[open] {
+dialog.clip:is([open], .leaving) {
   display: grid;
   gap: 16px;
 }
@@ -3734,6 +3730,18 @@ dialog .event-form {
   display: contents;
 }
 
+@keyframes rise {
+  from {
+    translate: 0 100%;
+  }
+}
+
+@keyframes dim {
+  from {
+    opacity: 0;
+  }
+}
+
 /* Phones and narrow windows: pages lie on top of the list, and slide to the right to leave. */
 @media (max-width: 720px) {
   .layout {
@@ -3785,6 +3793,10 @@ dialog .event-form {
     transition: none !important;
   }
 
+  .still dialog {
+    animation: none;
+  }
+
   .forum {
     position: relative;
     display: block;
@@ -3825,31 +3837,115 @@ dialog .event-form {
     display: none;
   }
 
-  .more-actions {
-    position: relative;
+  /* Everything small comes from the bottom. See nav.ts for how it leaves. */
+  dialog:not(.viewer) {
+    position: fixed;
+    inset: auto 0 0;
+    width: 100%;
+    max-width: none;
+    /* The page behind it stays in view, to tap on. */
+    max-height: calc(100% - 48px - env(safe-area-inset-top) - var(--keyboard, 0px));
+    margin: 0 0 var(--keyboard, 0px);
+    padding: 12px 20px calc(20px + env(safe-area-inset-bottom));
+    border-width: 2px 0 0;
+    border-radius: 28px 28px 0 0;
+    overscroll-behavior: contain;
   }
 
-  .more-actions > .icon-button {
-    display: inline-grid;
+  dialog:not(.viewer)::before {
+    content: '';
+    display: block;
+    width: 40px;
+    height: 5px;
+    margin: 0 auto 14px;
+    border-radius: 3px;
+    background: var(--dim);
+    opacity: 0.5;
   }
 
-  /* Its windows stay visible, see the rule for `dialog`. */
-  .more-actions > div {
-    position: absolute;
-    z-index: 2;
-    top: calc(100% + 10px);
-    right: 0;
-    padding: 10px 10px 14px;
-    border: 2px solid var(--rim);
-    border-radius: 18px;
-    --key: var(--bg);
-    background: var(--raised);
-    box-shadow: 0 6px 24px #0005;
+  dialog[open]:not(.viewer) {
+    animation: rise 0.28s cubic-bezier(0.2, 0.8, 0.2, 1);
+  }
+
+  dialog[open]:not(.viewer)::backdrop {
+    animation: dim 0.28s;
+  }
+
+  dialog.leaving {
+    pointer-events: none;
+  }
+
+  dialog form {
+    width: 100%;
+  }
+
+  dialog.menu-list > div {
+    display: grid;
+  }
+
+  dialog.menu-list p {
+    font-size: 15px;
+  }
+
+  dialog.menu-list {
+    background: var(--bg);
+  }
+
+  .menu-list button,
+  .content > header .more-sheet > .icon-button,
+  .content > header .more-sheet > .menu > .icon-button {
+    justify-content: start;
+    border: 0;
+    background: none;
+    box-shadow: none;
+    translate: none;
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    width: 100%;
+    height: auto;
+    min-height: 50px;
+    padding: 8px 12px;
+    border-radius: 14px;
+    font-weight: 600;
+  }
+
+  /* Its windows are inside and have to stay there, so it is only hidden. */
+  .more-sheet:not([open]) {
+    display: block;
     visibility: hidden;
   }
 
-  .more-actions.open > div {
-    visibility: visible;
+  .more-sheet > .icon-button::after,
+  .more-sheet > .menu > .icon-button::after {
+    content: attr(aria-label);
+  }
+
+  dialog .picker {
+    max-width: none;
+    max-height: none;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    background: none;
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(48px, 1fr));
+  }
+
+  dialog .picker button {
+    width: auto;
+    height: 48px;
+    font-size: 26px;
+  }
+
+  .question {
+    display: grid;
+    gap: 12px;
+  }
+
+  .question p {
+    margin-bottom: 4px;
+    font-weight: 600;
   }
 
   .content > header,
@@ -3935,5 +4031,10 @@ dialog .event-form {
 @media (prefers-reduced-motion: reduce) {
   * {
     transition: none !important;
+  }
+
+  dialog[open],
+  dialog[open]::backdrop {
+    animation: none !important;
   }
 }

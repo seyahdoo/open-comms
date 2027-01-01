@@ -3,6 +3,7 @@
 import { useSignal } from '@preact/signals';
 import { useRef } from 'preact/hooks';
 import { api, type Every, type Guild, type GuildEvent, type Repeat } from './api';
+import { ask } from './confirm';
 import { Icon } from './icons';
 import { inputValue, when } from './later';
 import * as store from './store';
@@ -116,15 +117,15 @@ function EventView({ guild, event, onEdit, onLeave }: ViewProps) {
   const running = event.starts_at <= Date.now();
   const end = event.ends_at === null ? '' : `, ${endOf(start, new Date(event.ends_at))}`;
 
-  function cancel() {
+  async function cancel() {
     const all = event.repeat ? ' It does not take place again. To leave out only the next time, use “Skip once”.' : '';
-    if (!confirm(`Cancel ${event.title}? Everyone who is coming is told.${all}`)) return;
+    if (!(await ask(`Cancel ${event.title}? Everyone who is coming is told.${all}`, 'Cancel event'))) return;
     void store.attempt(() => api.cancelEvent(event.id));
   }
 
-  function skip() {
+  async function skip() {
     const next = when(start).replace(/^on /, '');
-    if (!confirm(`Leave out ${event.title} ${next}? Everyone who is coming is told.`)) return;
+    if (!(await ask(`Leave out ${event.title} ${next}? Everyone who is coming is told.`, 'Skip once'))) return;
     void store.attempt(() => api.skipEvent(event.id));
   }
 

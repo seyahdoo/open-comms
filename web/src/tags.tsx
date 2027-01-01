@@ -2,6 +2,7 @@
 
 import { useSignal } from '@preact/signals';
 import { api, type Channel, type Message } from './api';
+import { ask } from './confirm';
 import { Icon } from './icons';
 import * as store from './store';
 
@@ -114,8 +115,8 @@ export function TagSettings({ channel, run }: SettingsProps) {
     });
   }
 
-  function remove(id: string, name: string) {
-    if (!confirm(`Delete the tag ${name}? It is taken from all posts.`)) return;
+  async function remove(id: string, name: string) {
+    if (!(await ask(`Delete the tag ${name}? It is taken from all posts.`, 'Delete'))) return;
     void run(() => api.updateChannel(channel.id, { tags: tags.filter((t) => t.id !== id) }));
   }
 

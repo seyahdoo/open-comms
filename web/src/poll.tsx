@@ -3,6 +3,7 @@
 import { useSignal } from '@preact/signals';
 import { useEffect, useRef } from 'preact/hooks';
 import { api, type Message, type NewMessage, type Poll } from './api';
+import { ask } from './confirm';
 import { Icon } from './icons';
 import { when } from './later';
 import * as store from './store';
@@ -194,8 +195,8 @@ export function PollView({ message, poll, canVote }: { message: Message; poll: P
         {open && message.author_id === own && (
           <button
             class="link"
-            onClick={() =>
-              confirm('End this poll now? Nobody can vote any more.') &&
+            onClick={async () =>
+              (await ask('End this poll now? Nobody can vote any more.', 'End poll')) &&
               store.attempt(() => api.endPoll(message.id))
             }
           >
