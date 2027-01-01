@@ -9,6 +9,7 @@ import { inApp } from './native';
 
 /** How long a page moves. The transitions in style.css take as long. */
 const SLIDE = 280;
+const EASING = 'cubic-bezier(0.2, 0.8, 0.2, 1)';
 
 /** Something small on top of the page, such as a menu or a window. */
 interface Layer {
@@ -160,11 +161,14 @@ function withoutMoving() {
 
 const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
 
+/** Whether a window that is a page is on top or just leaving, so that what is below need not move. */
+const covered = () => layers.value.some((l) => l.dialog?.matches('.page')) || !!find('.page.leaving');
+
 function slideIn(page: HTMLElement) {
-  if (!store.phone.value || still || reducedMotion.matches) return;
+  if (!store.phone.value || still || reducedMotion.matches || covered()) return;
   page.animate([{ translate: '100%' }, { translate: '0' }], {
     duration: SLIDE,
-    easing: 'cubic-bezier(0.2, 0.8, 0.2, 1)',
+    easing: EASING,
   });
 }
 
@@ -176,8 +180,8 @@ export function useSlideIn<T extends HTMLElement>() {
 }
 
 /**
- * Browsers take a window away at once when it closes. So a picture of it moves down in its place,
- * from where a finger may have moved it.
+ * Browsers take a window away at once when it closes. So a picture of it moves away in its place,
+ * from where a finger may have moved it: down, or to the right if it is a page.
  */
 function slideOut(dialog: HTMLDialogElement) {
   if (!store.phone.value || still || reducedMotion.matches || dialog.matches('.viewer')) return;
@@ -196,13 +200,22 @@ function slideOut(dialog: HTMLDialogElement) {
   picture.setAttribute('aria-hidden', 'true');
   picture.inert = true;
   picture.classList.add('leaving');
+  const isPage = dialog.matches('.page');
+  if (isPage) {
+    // What it was covering is there at once, also if that is something new.
+    clearTimeout(uncovering);
+    document.documentElement.classList.add('uncovering');
+    uncovering = window.setTimeout(() => document.documentElement.classList.remove('uncovering'), SLIDE);
+  }
   document.body.append(picture);
   picture.showPopover();
   picture.scrollTop = scrolledTo.get(dialog) ?? 0;
-  const timing: KeyframeAnimationOptions = { duration: SLIDE, easing: 'cubic-bezier(0.4, 0, 0.8, 0.6)', fill: 'forwards' };
-  picture.animate([{}, { translate: '0 100%' }], timing).onfinish = () => picture.remove();
+  const timing: KeyframeAnimationOptions = { duration: SLIDE, easing: isPage ? EASING : 'cubic-bezier(0.4, 0, 0.8, 0.6)', fill: 'forwards' };
+  picture.animate([{}, { translate: isPage ? '100% 0' : '0 100%' }], timing).onfinish = () => picture.remove();
   picture.animate([{ opacity: 1 }, { opacity: 0 }], { ...timing, pseudoElement: '::backdrop' });
 }
+
+let uncovering = 0;
 
 /** Windows forget this when they close. */
 const scrolledTo = new WeakMap<Element, number>();
@@ -238,7 +251,7 @@ export function useLeaving<T>(now: T | undefined): { shown: T | undefined; leavi
 }
 
 /** Where a finger means something else. */
-const OWN_GESTURES = 'dialog, input, select, video, .hold, .voice-buttons';
+const OWN_GESTURES = 'input, select, video, .hold, .voice-buttons';
 /** This far, in pixels, before we know where a finger is going. */
 const SLACK = 10;
 /** Near the edges, browsers on iPhones have gestures of their own, which go back and forward as well. */
@@ -275,6 +288,24 @@ function pagesForward() {
   return { page: find(store.inboxOpen.value ? '.inbox-page' : '.channel-page'), below: find('.sidebar') };
 }
 
+/** The window on top. */
+const topWindow = () => layers.value.at(-1)?.dialog;
+
+/** Lets go of a window that a finger has moved: it closes from there, or moves back. */
+function letGo(dialog: HTMLDialogElement, close: boolean) {
+  const from = dialog.style.translate;
+  if (close) goBack();
+  dialog.classList.remove('swiped');
+  // What moves away is made right after this at the latest, and starts where the finger has left it.
+  if (!dialog.open || !dialog.isConnected) return void setTimeout(() => (dialog.style.translate = ''));
+  dialog.style.translate = '';
+  if (reducedMotion.matches) return;
+  dialog.animate([{ translate: from }, { translate: '0 0' }], { duration: 200, easing: 'ease-out' });
+}
+
+/** Windows that do not come from the bottom. */
+const NO_SHEET = '.viewer, .page';
+
 /** Asks the window or menu on top to close. */
 const closeTop = () => void goBack();
 
@@ -290,24 +321,23 @@ function watchSheets() {
     trail: { y: number; time: number }[];
   }
   let pull: Pull | null = null;
-  const top = () => layers.value.at(-1)?.dialog;
 
   document.addEventListener('scroll', (e) => {
     if (e.target instanceof HTMLDialogElement) scrolledTo.set(e.target, e.target.scrollTop);
   }, { capture: true, passive: true });
 
   document.addEventListener('click', (e) => {
-    const sheet = top();
-    if (!store.phone.value || e.target !== sheet || sheet.matches('.viewer')) return;
+    const sheet = topWindow();
+    if (!store.phone.value || e.target !== sheet || sheet.matches(NO_SHEET)) return;
     // Pressing Enter in a form also makes a click, which is nowhere.
     if (e.detail && e.clientY < sheet.getBoundingClientRect().top) closeTop();
   });
 
   document.addEventListener('touchstart', (e) => {
     if (pull) return end(false);
-    const sheet = top();
+    const sheet = topWindow();
     const target = e.target as Element;
-    if (!store.phone.value || !sheet?.contains(target) || sheet.matches('.viewer') || e.touches.length > 1) return;
+    if (!store.phone.value || !sheet?.contains(target) || sheet.matches(NO_SHEET) || e.touches.length > 1) return;
     if (target.closest('input, select, video') || target === document.activeElement) return;
     const { identifier: id, clientX: x, clientY: y } = e.touches[0]!;
     if (y < sheet.getBoundingClientRect().top) return;
@@ -340,18 +370,8 @@ function watchSheets() {
     if (!moving) return;
     const [first, last] = [trail[0], trail.at(-1)];
     const speed = first && last && last.time > first.time ? (last.y - first.y) / (last.time - first.time) : 0;
-    const from = sheet.style.translate;
-    const far = parseFloat(from.split(' ')[1] ?? '0') > sheet.clientHeight * 0.4;
-    if (finished && (speed > 0.4 || (far && speed > -0.2))) closeTop();
-    const reset = () => {
-      sheet.style.translate = '';
-      // Later, or it would rise again.
-      if (!sheet.open) sheet.style.animation = '';
-    };
-    // What moves away starts where the finger has left it.
-    if (!sheet.open || !sheet.isConnected) return void setTimeout(reset);
-    sheet.animate([{ translate: from }, { translate: '0 0' }], { duration: reducedMotion.matches ? 0 : 200, easing: 'ease-out' });
-    reset();
+    const far = parseFloat(sheet.style.translate.split(' ')[1] ?? '0') > sheet.clientHeight * 0.4;
+    letGo(sheet, finished && (speed > 0.4 || (far && speed > -0.2)));
   }
 
   const ended = (finished: boolean) => (e: TouchEvent) => {
@@ -396,7 +416,11 @@ function watchSwipes() {
     if (swipe) return end(false);
     const target = e.target as Element;
     const { identifier: id, clientX: x, clientY: y } = e.touches[0]!;
-    if (!store.phone.value || !store.loaded.value || layers.value.length || e.touches.length > 1) return;
+    const window = topWindow();
+    if (!store.phone.value || !store.loaded.value || e.touches.length > 1) return;
+    // Of everything on top of the pages, only windows that are pages themselves move to the side.
+    if (layers.value.length && !window?.matches('.page')) return;
+    if (target.closest('dialog') !== (window ?? null)) return;
     if (target.closest(OWN_GESTURES) || !target.closest('.layout')) return;
     if (isIPhone && !inApp && (x < EDGE || x > innerWidth - EDGE)) return;
     if (target === document.activeElement || !getSelection()?.isCollapsed) return;
@@ -407,10 +431,13 @@ function watchSwipes() {
   function begin(swipe: Swipe, dx: number, dy: number): boolean {
     if (Math.abs(dx) < 1.5 * Math.abs(dy)) return false;
     const way = dx > 0 ? 1 : -1;
-    if (way > 0 ? !pages.value : !store.nextPage()) return false;
+    const window = topWindow();
+    if (way > 0 ? !window && !pages.value : window || !store.nextPage()) return false;
     if (scrolls(swipe.target, document.body, way > 0)) return false;
     settle?.();
-    Object.assign(swipe, way > 0 ? pagesBack() : pagesForward(), { way });
+    // Until it closes, or it would come in again.
+    if (window) window.style.animation = 'none';
+    Object.assign(swipe, window ? { page: window } : way > 0 ? pagesBack() : pagesForward(), { way });
     for (const el of [swipe.page, swipe.below]) el?.classList.add('swiped');
     return true;
   }
@@ -449,6 +476,7 @@ function watchSwipes() {
     const speed = first && last && last.time > first.time ? (last.x - first.x) / (last.time - first.time) : 0;
     const far = (way > 0 ? away : 1 - away) > 0.4;
     const go = finished && (speed * way > 0.4 || (far && speed * way > -0.2));
+    if (page instanceof HTMLDialogElement) return letGo(page, go);
     for (const el of [page, below]) el?.classList.replace('swiped', 'settling');
     place(ended, go === way > 0 ? 1 : 0);
     if (go) way > 0 ? goBack() : goForward();

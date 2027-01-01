@@ -5688,7 +5688,7 @@ test('on a phone, channels lie on top of the list, and going back uncovers it', 
   // What was closed by hand needs no going back any more.
   await channel('Lounge').tap();
   await page.getByRole('button', { name: 'Search' }).tap();
-  await page.getByRole('dialog', { name: 'Search' }).getByRole('button', { name: 'Close' }).tap();
+  await page.getByRole('dialog', { name: 'Search' }).getByRole('button', { name: 'Back' }).tap();
   await expect(page.getByRole('dialog')).toHaveCount(0);
   await expect.poll(() => page.evaluate(() => history.state?.depth)).toBe(1);
   await page.goBack();
@@ -5939,21 +5939,104 @@ test('on a phone, menus and windows come from the bottom and go back there', asy
   await expect(page.getByRole('dialog')).toHaveCount(0);
 
   // A long window scrolls first, and only then moves.
-  await page.getByRole('main').getByRole('button', { name: 'Channels' }).tap();
-  await page.getByRole('button', { name: /^Account/ }).tap();
-  const account = page.getByRole('dialog', { name: 'Account' });
+  await page.setViewportSize({ width: 390, height: 300 });
+  await page.getByRole('textbox', { name: /^Message #/ }).fill(`long ${id}`);
+  await page.getByRole('button', { name: 'Send' }).tap();
+  await message(page, `long ${id}`).getByRole('button', { name: 'More', exact: true }).tap();
   await page.waitForTimeout(400);
-  await account.evaluate((el) => (el.scrollTop = 300));
-  await pull(300, 500);
+  await menu.evaluate((el) => (el.scrollTop = 150));
+  await pull(120, 200);
   await touch('touchEnd');
   await page.waitForTimeout(500);
-  await expect(account).toBeVisible();
-  expect(await account.evaluate((el) => el.scrollTop)).toBeLessThan(300);
-  await account.evaluate((el) => (el.scrollTop = 0));
-  await shot('sheet-account');
-  await pull(70, 700);
+  await expect(menu).toBeVisible();
+  expect(await menu.evaluate((el) => el.scrollTop)).toBeLessThan(150);
+  await menu.evaluate((el) => (el.scrollTop = 0));
+  await pull(70, 290);
   await touch('touchEnd');
-  await expect(account).toHaveCount(0);
+  await expect(menu).toHaveCount(0);
+  expect(errors).toEqual([]);
+});
+
+test('on a phone, settings and search are pages that come from the right', async ({ browser }) => {
+  const { page, context } = await newUserOnPhone(browser);
+  const errors: string[] = [];
+  page.on('pageerror', (e) => errors.push(String(e)));
+  const id = unique();
+  const shot = async (name: string) => {
+    await page.waitForTimeout(350);
+    if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/${name}.png` });
+  };
+  const list = page.getByRole('navigation', { name: 'Channels' });
+  const dialog = (name: string) => page.getByRole('dialog', { name, exact: true });
+  const back = (name: string) => dialog(name).getByRole('button', { name: 'Back', exact: true });
+  await page.getByRole('textbox', { name: /^Message #/ }).fill(`needle ${id}`);
+  await page.getByRole('button', { name: 'Send' }).tap();
+  await expect(message(page, `needle ${id}`)).toBeVisible();
+  await page.getByRole('main').getByRole('button', { name: 'Channels' }).tap();
+
+  // One page deeper at a time, and back again.
+  await page.getByRole('button', { name: /^Account/ }).tap();
+  await shot('page-account');
+  expect(await dialog('Account').boundingBox()).toEqual({ x: 0, y: 0, width: 390, height: 844 });
+  await dialog('Account').evaluate((el) => (el.scrollTop = 400));
+  await expect(back('Account')).toBeInViewport({ ratio: 1 });
+  await dialog('Account').getByRole('button', { name: 'Theme' }).tap();
+  await shot('page-theme');
+  await expect(dialog('Theme').getByText('Like the system')).toBeVisible();
+  await page.goBack();
+  await expect(dialog('Theme')).toHaveCount(0);
+  await expect(dialog('Account')).toBeVisible();
+  expect(await dialog('Account').evaluate((el) => el.scrollTop)).toBeGreaterThan(300);
+  await dialog('Account').getByRole('button', { name: 'Devices' }).tap();
+  await expect(dialog('Devices').getByText('This device')).toBeVisible();
+  await page.waitForTimeout(350);
+
+  // With a finger, which can change its mind.
+  const { touch, swipe } = await fingerOn(page);
+  await swipe(60, 200);
+  expect(Math.round((await dialog('Devices').boundingBox())!.x)).toBe(130);
+  for (let x = 190; x >= 70; x -= 10) {
+    await touch('touchMove', { x, y: 300 });
+    await page.waitForTimeout(16);
+  }
+  await touch('touchEnd');
+  await page.waitForTimeout(300);
+  expect((await dialog('Devices').boundingBox())!.x).toBe(0);
+  await swipe(60, 320);
+  await touch('touchEnd');
+  await expect(dialog('Devices')).toHaveCount(0);
+  await expect(dialog('Account')).toBeVisible();
+  await back('Account').tap();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(page.locator('.leaving')).toHaveCount(0);
+  await expect(list).toBeVisible();
+  await expect.poll(() => page.evaluate(() => history.state?.depth ?? 0)).toBe(0);
+
+  // What goes wrong is said on the page where it happens.
+  await context.request.post('/api/guilds', { data: { name: `Deep ${id}` } });
+  await page.getByRole('button', { name: `Deep ${id}`, exact: true }).tap();
+  await page.getByRole('button', { name: `Guild: Deep ${id}` }).tap();
+  await shot('page-guild');
+  await dialog('Guild').getByRole('button', { name: 'Your nickname here' }).tap();
+  await page.route('**/nickname', (route) => route.fulfill({ status: 400, json: { error: 'No such name' } }));
+  await dialog('Your nickname here').getByRole('textbox').fill('Deep');
+  await dialog('Your nickname here').getByRole('button', { name: 'Save nickname' }).tap();
+  await expect(dialog('Your nickname here').getByRole('alert')).toBeVisible();
+  await back('Your nickname here').tap();
+  await expect(dialog('Your nickname here')).toHaveCount(0);
+  await back('Guild').tap();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+
+  // What was found is below the search, which moves away.
+  await page.getByRole('button', { name: 'Open Comms', exact: true }).tap();
+  await list.getByRole('button', { name: 'Lounge', exact: true }).tap();
+  await page.getByRole('button', { name: 'Search' }).tap();
+  await dialog('Search').getByLabel('Search messages').fill(`needle ${id}`);
+  await dialog('Search').getByText(`needle ${id}`).last().waitFor();
+  await shot('page-search');
+  await dialog('Search').locator('.found-message').first().tap();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(message(page, `needle ${id}`)).toBeInViewport();
   expect(errors).toEqual([]);
 });
 
@@ -5997,21 +6080,22 @@ test('windows fit on a narrow phone', async ({ browser }) => {
   await search.getByRole('button', { name: 'Filters' }).tap();
   await expect(search.getByLabel('First day')).toBeVisible();
   await fits('Search');
-  await search.getByRole('button', { name: 'Close' }).tap();
+  await search.getByRole('button', { name: 'Back' }).tap();
 
   await page.getByRole('button', { name: 'Channels' }).tap();
   await page.getByRole('button', { name: /^Events/ }).tap();
   const events = page.getByRole('dialog', { name: 'Events' });
   await events.getByRole('button', { name: 'New event' }).tap();
   await expect(events.getByLabel('Start')).toBeVisible();
-  await fits('Events');
+  const planning = await fits('New event');
+  await planning.getByRole('button', { name: 'Back' }).tap();
+  await expect(planning).toHaveCount(0);
   await events.getByRole('button', { name: 'Back' }).tap();
-  await events.getByRole('button', { name: 'Close' }).tap();
 
   await page.getByRole('button', { name: 'Guild: Narrow' }).tap();
   await expect(page.getByLabel('File for a new sound')).toBeVisible();
   const settings = await fits('Guild');
-  await settings.getByRole('button', { name: 'Close' }).tap();
+  await settings.getByRole('button', { name: 'Back' }).tap();
 });
 
 async function newUserOnPhone(browser: Browser, viewport = { width: 390, height: 844 }) {

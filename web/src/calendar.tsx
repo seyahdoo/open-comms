@@ -5,6 +5,7 @@ import { useRef } from 'preact/hooks';
 import { api, type Every, type Guild, type GuildEvent, type Repeat } from './api';
 import { ask } from './confirm';
 import { Icon } from './icons';
+import { PageTop, SubPage } from './menu';
 import { inputValue, when } from './later';
 import * as store from './store';
 
@@ -41,6 +42,15 @@ export function EventsButton({ guild }: { guild: Guild }) {
   const mayPlan = store.allows(guild, store.me.value?.id, 'write');
   if (!events.length && !mayPlan) return null;
   const close = () => dialog.current?.close();
+  const title = editing.value === null ? 'Events' : editing.value === 'new' ? 'New event' : 'Change event';
+  const form = editing.value !== null && (
+    <EventForm
+      key={editing.value === 'new' ? 'new' : editing.value.id}
+      guild={guild}
+      event={editing.value === 'new' ? null : editing.value}
+      onDone={() => (editing.value = null)}
+    />
+  );
 
   return (
     <>
@@ -56,16 +66,17 @@ export function EventsButton({ guild }: { guild: Guild }) {
         <span class="name">Events</span>
         {events.length > 0 && <small>{events.length}</small>}
       </button>
-      <dialog class="wide" ref={dialog} aria-label="Events">
+      <dialog class="wide page" ref={dialog} aria-label="Events">
+        <PageTop title="Events" />
+        {store.phone.value && editing.value !== null && (
+          <SubPage title={title} onClose={() => (editing.value = null)}>
+            {form}
+          </SubPage>
+        )}
         <div class="forms">
-          <h1>{editing.value === null ? 'Events' : editing.value === 'new' ? 'New event' : 'Change event'}</h1>
-          {editing.value !== null ? (
-            <EventForm
-              key={editing.value === 'new' ? 'new' : editing.value.id}
-              guild={guild}
-              event={editing.value === 'new' ? null : editing.value}
-              onDone={() => (editing.value = null)}
-            />
+          <h1>{title}</h1>
+          {editing.value !== null && !store.phone.value ? (
+            form
           ) : (
             <>
               {events.length > 0 ? (
@@ -88,7 +99,7 @@ export function EventsButton({ guild }: { guild: Guild }) {
                   New event
                 </button>
               )}
-              <button class="link" onClick={close}>
+              <button class="link close" onClick={close}>
                 Close
               </button>
             </>
@@ -343,7 +354,7 @@ function EventForm({ guild, event, onDone }: { guild: Guild; event: GuildEvent |
       <button class="primary" disabled={busy.value}>
         {event ? 'Save' : 'Plan event'}
       </button>
-      <button type="button" class="link" onClick={onDone}>
+      <button type="button" class="link close" onClick={onDone}>
         Back
       </button>
     </form>
