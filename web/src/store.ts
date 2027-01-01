@@ -715,6 +715,16 @@ function noteState(list: OwnChannel[]) {
   ]);
 }
 
+/** Asks the server again how much is new. */
+async function recount() {
+  const all = await api.channels();
+  batch(() => {
+    unread.value = new Map();
+    // The server may not know yet what we have just read.
+    noteState(all.filter((c) => !justRead.has(c.id)));
+  });
+}
+
 function dropGuild(id: string) {
   const gone = guilds.value.find((g) => g.id === id);
   if (!gone) return;
@@ -730,6 +740,7 @@ function dropChannels(gone: ReadonlySet<string>) {
   batch(() => {
     channels.value = channels.value.filter((c) => !gone.has(c.id));
     unread.value = new Map([...unread.value].filter(([c]) => !gone.has(c)));
+    pings.value = new Map([...pings.value].filter(([c]) => !gone.has(c)));
     rooms.value = new Map([...rooms.value].filter(([c]) => !gone.has(c)));
   });
   if (!open || !gone.has(open.id)) return;
@@ -1089,11 +1100,7 @@ function onServerMessage(msg: ServerMsg) {
       void attempt(async () => {
         await loadBlocked();
         // What they wrote is no longer news, or is again.
-        const all = await api.channels();
-        batch(() => {
-          unread.value = new Map();
-          noteState(all);
-        });
+        await recount();
         leaveForbiddenCall();
       });
       break;
@@ -1155,7 +1162,7 @@ function onServerMessage(msg: ServerMsg) {
           // Only posts in forums have it.
           ...(selected.value?.kind === 'forum' && { active: message.id }),
         });
-        void addRevived(message.root_id);
+        if (message.channel_id === selectedId.value) void addRevived(message.root_id);
         addReply(message.root_id, message);
       } else {
         addMessage(message);
@@ -1246,8 +1253,10 @@ function onServerMessage(msg: ServerMsg) {
 function forgetNews({ id, channel_id: channel, author_id: author }: Message) {
   const count = unread.value.get(channel);
   if (count === undefined || id <= (lastRead.get(channel) ?? '') || blocked.value.has(author)) return;
-  if (count > 1) unread.value = new Map(unread.value).set(channel, count - 1);
-  else noteRead(channel);
+  if (count === 1) return noteRead(channel);
+  unread.value = new Map(unread.value).set(channel, count - 1);
+  // What is left of a deleted message does not say whether it was meant for us.
+  if (pings.value.get(channel)) void attempt(recount);
 }
 
 /** Shows a change of a message that is in the inbox, or takes it out when it was deleted. */
@@ -1285,6 +1294,7 @@ async function resync() {
       guilds.value = allGuilds;
       channels.value = allChannels;
       unread.value = new Map();
+      pings.value = new Map();
       noteState(allChannels);
       loaded.value = true;
     });

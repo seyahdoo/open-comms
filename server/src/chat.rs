@@ -762,6 +762,9 @@ pub async fn channel_of(app: &App, user: &User, message: ObjectId) -> Result<Cha
     }
 }
 
+/// How many different ones a message can have, as in `change_reaction`.
+const MAX_REACTIONS: i32 = 20;
+
 /// Checks that someone who can see a channel may do this there. Conversations outside of guilds
 /// have no permissions.
 async fn check_allowed(
@@ -1064,6 +1067,7 @@ pub async fn set_level(
 /// Tells the others in a channel that someone is writing.
 pub async fn show_typing(app: &App, user: &User, channel_id: String) -> Result<()> {
     let channel = open_channel(app, user, parse_id(&channel_id)?).await?;
+    check_can_write(app, &channel, user.id).await?;
     // The other person does not know of a conversation without messages yet.
     if channel.kind == ChannelKind::Direct && channel.last_message.is_none() {
         return Ok(());
@@ -1177,6 +1181,22 @@ async fn set_read(
         )
         .upsert(true)
         .await?;
+    Ok(())
+}
+
+/// What was written in a guild before someone joined it is not news to them. This also holds for
+/// channels that they only get to see later.
+pub async fn read_all(
+    db: &Database,
+    user: ObjectId,
+    guild: ObjectId,
+) -> mongodb::error::Result<()> {
+    let mut all = channels(db).find(doc! { "guild_id": guild }).await?;
+    while let Some(channel) = all.try_next().await? {
+        if let Some(last) = channel.last_message {
+            set_read(db, user, channel._id, last).await?;
+        }
+    }
     Ok(())
 }
 
@@ -2639,6 +2659,13 @@ pub async fn channel_to_react(app: &App, user: &User, message: ObjectId) -> Resu
     Ok(channel)
 }
 
+/// Finds messages that can get another reaction. Those that everyone took back do not count.
+fn has_room_for_reactions() -> Document {
+    let all = doc! { "$objectToArray": { "$ifNull": ["$reactions", {}] } };
+    let used = doc! { "$filter": { "input": all, "cond": { "$ne": ["$$this.v", []] } } };
+    doc! { "$expr": { "$lt": [{ "$size": used }, MAX_REACTIONS] } }
+}
+
 async fn change_reaction(
     State(app): State<App>,
     user: User,
@@ -2663,16 +2690,38 @@ async fn change_reaction(
             return Err(Error::NotFound("That emoji does not exist"));
         }
     }
+    let field = format!("reactions.{emoji}");
     let mut change = Document::new();
-    change.insert(format!("reactions.{emoji}"), user.id);
+    change.insert(&field, user.id);
     let mut update = Document::new();
     update.insert(operator, change);
 
-    let message = messages(&app.db)
-        .find_one_and_update(doc! { "_id": id, "deleted": { "$ne": true } }, update)
+    let there = doc! { "_id": id, "deleted": { "$ne": true } };
+    let mut wanted = there.clone();
+    if operator == "$addToSet" {
+        let mut joins = Document::new();
+        joins.insert(format!("{field}.0"), doc! { "$exists": true });
+        wanted.insert("$or", vec![joins, has_room_for_reactions()]);
+    }
+    let changed = messages(&app.db)
+        .find_one_and_update(wanted, update)
         .return_document(ReturnDocument::After)
-        .await?
-        .ok_or(Error::NotFound("That message does not exist"))?;
+        .await?;
+    let Some(message) = changed else {
+        return Err(match messages(&app.db).find_one(there).await? {
+            Some(_) => Error::Invalid("A message can have up to 20 different reactions"),
+            None => Error::NotFound("That message does not exist"),
+        });
+    };
+    if operator == "$pull" {
+        // Otherwise the message would keep the name of every reaction that it ever had.
+        let (mut nobody, mut unset) = (doc! { "_id": id }, Document::new());
+        nobody.insert(&field, doc! { "$size": 0 });
+        unset.insert(&field, "");
+        messages(&app.db)
+            .update_one(nobody, doc! { "$unset": unset })
+            .await?;
+    }
     let event = ServerMsg::ReactionsChanged {
         channel_id: message.channel_id.to_hex(),
         root_id: message.root_id.map(|id| id.to_hex()),

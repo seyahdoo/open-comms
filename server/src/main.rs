@@ -36,6 +36,7 @@ use axum::{
     Router,
     extract::DefaultBodyLimit,
     http::{HeaderName, HeaderValue, header},
+    response::Response,
     routing::{delete, get, patch, post, put},
 };
 use mongodb::Database;
@@ -364,11 +365,32 @@ async fn main() -> anyhow::Result<()> {
         .layer(DefaultBodyLimit::max(64 * 1024))
         .with_state(app);
 
-    let web = ServeDir::new(&config.web_dir)
-        .fallback(ServeFile::new(format!("{}/index.html", config.web_dir)));
+    // Their names change with what is in them, so browsers never have to ask for them again. The
+    // build also leaves compressed copies next to them.
+    let assets = Router::new()
+        .fallback_service(
+            ServeDir::new(format!("{}/assets", config.web_dir))
+                .precompressed_br()
+                .precompressed_gzip(),
+        )
+        .layer(SetResponseHeaderLayer::overriding(
+            header::CACHE_CONTROL,
+            |response: &Response| {
+                let found = response.status().is_success();
+                found.then(|| HeaderValue::from_static("public, max-age=31536000, immutable"))
+            },
+        ));
+    // Everything else can change with the next version, so browsers ask whether it has.
+    let web = Router::new()
+        .fallback_service(
+            ServeDir::new(&config.web_dir)
+                .fallback(ServeFile::new(format!("{}/index.html", config.web_dir))),
+        )
+        .layer(header_layer(header::CACHE_CONTROL, "no-cache"));
 
     let router = Router::new()
         .nest("/api", api)
+        .nest("/assets", assets)
         .fallback_service(web)
         // Files have a stricter one.
         .layer(SetResponseHeaderLayer::if_not_present(
