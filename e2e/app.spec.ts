@@ -584,6 +584,8 @@ test('two-factor sign-in takes a code on top of the password', async ({ browser 
   await tab.getByLabel('Recovery code').fill(recovery[1]!);
   await tab.getByLabel('New password').fill('a brand new one');
   await tab.getByRole('button', { name: 'Set new password' }).click();
+  // Until this step shows, "Code" would also find the field for the recovery code.
+  await expect(tab.getByRole('heading', { name: 'Confirm that it is you' })).toBeVisible();
   await expect(tab.getByRole('button', { name: 'Use a recovery code instead' })).toHaveCount(0);
   await tab.getByLabel('Code').fill(codeOf(secret, 1));
   await tab.getByRole('button', { name: 'Continue' }).click();
