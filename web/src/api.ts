@@ -495,7 +495,7 @@ export type ServerMsg =
   | { type: 'voice_error'; message: string }
   /** A moderator took us out of the call, or moved us to another one. */
   | { type: 'voice_ended'; message: string }
-  | { type: 'voice_moved'; channel_id: string }
+  | { type: 'voice_moved'; channel_id: string; by_self: boolean }
   | { type: 'sound_played'; session: number; sound_id: string }
   | ({ type: 'ringing' } & Ringing)
   | { type: 'ringing_ended'; channel_id: string }

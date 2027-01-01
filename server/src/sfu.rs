@@ -115,6 +115,8 @@ pub enum Command {
         channel_id: String,
         user: ObjectId,
         into: Option<String>,
+        /// Whether they did it themselves.
+        by_self: bool,
     },
     /// Shows everyone in the call that a sound is to be played.
     PlaySound {
@@ -668,6 +670,7 @@ impl Sfu {
                 channel_id,
                 user,
                 into,
+                by_self,
             } => {
                 let peers = self.peers.iter();
                 let present: Vec<Session> = peers
@@ -678,6 +681,7 @@ impl Sfu {
                     let message = match &into {
                         Some(channel_id) => ServerMsg::VoiceMoved {
                             channel_id: channel_id.clone(),
+                            by_self,
                         },
                         None => ServerMsg::VoiceEnded {
                             message: "A moderator disconnected you from the call".to_owned(),

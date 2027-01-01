@@ -3,6 +3,7 @@
 import { useSignal } from '@preact/signals';
 import { useEffect, useRef } from 'preact/hooks';
 import { api, type Channel, type Participant } from './api';
+import { otherCalls } from './drag';
 import { powersOver } from './moderation';
 import * as store from './store';
 import * as voice from './voice';
@@ -30,9 +31,7 @@ export function PersonOptions({ channel, person, joined, onClose }: Props) {
   const guild = store.guildOf(channel);
   const id = person.user_id;
   const name = store.calledAt(channel.id, id, person.name);
-  const others = store.channels.value.filter(
-    (c) => c.guild_id === channel.guild_id && c.kind === 'voice' && !c.archived && c.id !== channel.id,
-  );
+  const others = otherCalls(channel);
 
   useEffect(() => {
     dialog.current!.showModal();

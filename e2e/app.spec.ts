@@ -165,9 +165,11 @@ const heard = (page: Page) =>
   });
 
 async function expectNewSound(page: Page, tracks: number) {
-  const before = await heard(page);
   await expect
     .poll(async () => {
+      // Anew each time, because the end of a beep from before can still arrive. There is one per second.
+      const before = await heard(page);
+      await page.waitForTimeout(1300);
       const now = await heard(page);
       return now.filter((e, i) => e > (before[i] ?? 0) + 1e-6).length;
     })
@@ -4317,6 +4319,175 @@ test('other sounds make room for voices, and pauses are not silent', async ({ br
   await bob.page.getByRole('main').getByRole('button', { name: 'Leave voice' }).click();
   await expect.poll(() => bob.page.evaluate(() => document.querySelector('audio')!.paused)).toBe(true);
   expect([...ada.errors, ...bob.errors]).toEqual([]);
+});
+
+test('people can be dragged to another voice channel', async ({ browser }) => {
+  const { people, guild, name } = await newCrew(browser, 'ada', 'bob', 'cem');
+  const [ada, bob, cem] = people as [Person, Person, Person];
+  const make = (name: string, kind = 'voice') =>
+    ada.context.request.post('/api/channels', { data: { guild_id: guild, name, kind } });
+  await make('Quiet room');
+  await joinVoice(bob.page);
+  await joinVoice(cem.page);
+
+  const entry = (page: Page, channel: string) =>
+    page.locator('[data-call]').filter({ has: page.getByRole('button', { name: channel, exact: true }) });
+  const person = (page: Page, channel: string, who: Person) =>
+    entry(page, channel).locator('.occupants li').filter({ hasText: who.name });
+  const middle = async (locator: Locator) => {
+    const box = (await locator.boundingBox())!;
+    return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+  };
+  const button = (page: Page, channel: string) => page.getByRole('button', { name: channel, exact: true });
+  const grab = async (page: Page, who: Locator, ...path: { x: number; y: number }[]) => {
+    const { x, y } = await middle(who);
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    for (const to of path) await page.mouse.move(to.x, to.y, { steps: 5 });
+  };
+  const ghost = ada.page.locator('.dragged');
+
+  // With the mouse, from outside of the call.
+  await expect(person(ada.page, 'Lounge', bob)).toBeVisible();
+  const quiet = await middle(button(ada.page, 'Quiet room'));
+  await grab(ada.page, person(ada.page, 'Lounge', bob), quiet);
+  await expect(ghost).toHaveText(new RegExp(bob.name));
+  await expect(entry(ada.page, 'Quiet room')).toHaveClass(/drop-target/);
+  if (process.env.SHOTS) await ada.page.screenshot({ path: `${process.env.SHOTS}/drag.png` });
+  await ada.page.mouse.up();
+  await expect(ghost).toHaveCount(0);
+  await expect(person(ada.page, 'Quiet room', bob)).toBeVisible();
+  await expect(person(ada.page, 'Lounge', bob)).toHaveCount(0);
+  await expect(bob.page.getByRole('alert')).toHaveText('A moderator moved you to Quiet room');
+  await expect(bob.page.locator('.voice-status strong')).toHaveText('Connected');
+
+  // Nobody is moved by letting go elsewhere, where they already are, or after Escape.
+  const moves: string[] = [];
+  ada.page.on('request', (r) => r.method() === 'PUT' && moves.push(r.url()));
+  const lounge = await middle(button(ada.page, 'Lounge'));
+  await grab(ada.page, person(ada.page, 'Quiet room', bob), { x: 700, y: 400 });
+  await expect(ghost).toBeVisible();
+  await expect(ada.page.locator('.drop-target')).toHaveCount(0);
+  await ada.page.mouse.up();
+  await grab(ada.page, person(ada.page, 'Lounge', cem), { x: 700, y: 400 }, lounge);
+  await expect(ghost).toBeVisible();
+  await expect(ada.page.locator('.drop-target')).toHaveCount(0);
+  await ada.page.mouse.up();
+  await grab(ada.page, person(ada.page, 'Quiet room', bob), lounge);
+  await expect(entry(ada.page, 'Lounge')).toHaveClass(/drop-target/);
+  await ada.page.keyboard.press('Escape');
+  await expect(ghost).toHaveCount(0);
+  await ada.page.mouse.up();
+
+  // Everyone can drag themselves, and keeps what they had turned on.
+  await cem.page.getByRole('main').getByRole('button', { name: 'Mute', exact: true }).click();
+  await grab(cem.page, person(cem.page, 'Lounge', cem), await middle(button(cem.page, 'Quiet room')));
+  await expect(entry(cem.page, 'Quiet room')).toHaveClass(/drop-target/);
+  await cem.page.mouse.up();
+  await expect(person(ada.page, 'Quiet room', cem)).toBeVisible();
+  await expect(cem.page.getByRole('heading', { name: 'Quiet room' })).toBeVisible();
+  await expect(cem.page.locator('.voice-status strong')).toHaveText('Connected');
+  await expect(cem.page.getByRole('main').getByRole('button', { name: 'Unmute', exact: true })).toBeVisible();
+  await expect(cem.page.getByRole('alert')).toHaveCount(0);
+  await expectNewSound(cem.page, 1);
+
+  // Only to where they may join calls, and that is not in the log of what moderators did.
+  const channels = await (await ada.context.request.get('/api/channels')).json();
+  const idOfChannel = (name: string) => channels.find((c: any) => c.guild_id === guild && c.name === name).id;
+  const voice = { permission: 'voice', everyone: false, group_ids: [], admins: true };
+  const rules = (...all: object[]) =>
+    ada.context.request.put(`/api/channels/${idOfChannel('Lounge')}/rules`, { data: all });
+  expect((await rules(voice)).status()).toBe(204);
+  await expect(person(cem.page, 'Quiet room', cem)).not.toHaveClass(/movable/);
+  const byHand = await cem.context.request.put(`/api/guilds/${guild}/calls/${await idOf(cem)}/channel`, {
+    data: { channel_id: idOfChannel('Lounge') },
+  });
+  expect(byHand.status()).toBe(403);
+  expect((await rules()).status()).toBe(204);
+  await expect(person(cem.page, 'Quiet room', cem)).toHaveClass(/movable/);
+  const log = await (await ada.context.request.get(`/api/guilds/${guild}/log`)).json();
+  expect(log.entries.filter((e: any) => e.what.includes(`moved ${cem.name}`))).toEqual([]);
+  await grab(cem.page, person(cem.page, 'Quiet room', cem), await middle(button(cem.page, 'Lounge')));
+  await cem.page.mouse.up();
+  await expect(person(ada.page, 'Lounge', cem)).toBeVisible();
+
+  // Nobody is moved when they leave meanwhile.
+  await grab(ada.page, person(ada.page, 'Lounge', cem), await middle(button(ada.page, 'Quiet room')));
+  await expect(ghost).toBeVisible();
+  await cem.page.getByRole('main').getByRole('button', { name: 'Leave voice' }).click();
+  await expect(ghost).toHaveCount(0);
+  await ada.page.mouse.up();
+  expect(moves).toEqual([]);
+
+  // Who does not moderate calls cannot drag others.
+  await grab(cem.page, person(cem.page, 'Quiet room', bob), await middle(button(cem.page, 'Lounge')));
+  await expect(cem.page.locator('.dragged')).toHaveCount(0);
+  await cem.page.mouse.up();
+
+  // With a finger, after resting it. Otherwise it scrolls.
+  for (let i = 0; i < 20; i++) expect((await make(`more-${i}`, 'text')).status()).toBe(201);
+  const context = await browser.newContext({
+    storageState: await ada.context.storageState(),
+    viewport: { width: 390, height: 700 },
+    hasTouch: true,
+    isMobile: true,
+    deviceScaleFactor: 2,
+  });
+  contexts.push(context);
+  const phone = await context.newPage();
+  await phone.goto('/');
+  await phone.getByRole('button', { name: 'Channels', exact: true }).tap();
+  await phone.getByRole('button', { name, exact: true }).tap();
+  if (!(await phone.locator('.menu-open').count())) {
+    await phone.getByRole('button', { name: 'Channels', exact: true }).tap();
+  }
+  const row = person(phone, 'Quiet room', bob);
+  await row.scrollIntoViewIfNeeded();
+  await phone.waitForTimeout(400); // The list slides in.
+  const cdp = await context.newCDPSession(phone);
+  const touch = (type: 'touchStart' | 'touchMove' | 'touchEnd', ...touchPoints: { x: number; y: number }[]) =>
+    cdp.send('Input.dispatchTouchEvent', { type, touchPoints });
+  const scrolled = () => phone.locator('.channels').evaluate((el) => el.scrollTop);
+  const swipe = async (from: { x: number; y: number }, to: { x: number; y: number }) => {
+    for (let i = 1; i <= 10; i++) {
+      await touch('touchMove', { x: from.x + ((to.x - from.x) * i) / 10, y: from.y + ((to.y - from.y) * i) / 10 });
+      await phone.waitForTimeout(16);
+    }
+  };
+
+  const before = await scrolled();
+  expect(before).toBeGreaterThan(100);
+  let from = await middle(row);
+  await touch('touchStart', from);
+  await swipe(from, { x: from.x, y: from.y + 100 });
+  await expect(phone.locator('.dragged')).toHaveCount(0);
+  await touch('touchEnd');
+  await expect.poll(scrolled).toBeLessThan(before - 50);
+
+  await row.scrollIntoViewIfNeeded();
+  await phone.waitForTimeout(500);
+  from = await middle(row);
+  const still = await scrolled();
+  await touch('touchStart', from);
+  await expect(phone.locator('.dragged')).toBeVisible();
+  await swipe(from, await middle(button(phone, 'Lounge')));
+  await expect(entry(phone, 'Lounge')).toHaveClass(/drop-target/);
+  expect(await scrolled()).toBe(still);
+  if (process.env.SHOTS) await phone.screenshot({ path: `${process.env.SHOTS}/drag-phone.png` });
+  await touch('touchEnd');
+  await expect(person(phone, 'Lounge', bob)).toBeVisible();
+  await expect(bob.page.getByRole('alert')).toHaveText('A moderator moved you to Lounge');
+
+  // At the end of the list, it scrolls by itself.
+  await phone.waitForTimeout(300);
+  from = await middle(person(phone, 'Lounge', bob));
+  const top = (await phone.locator('.channels').boundingBox())!.y;
+  await touch('touchStart', from);
+  await expect(phone.locator('.dragged')).toBeVisible();
+  await swipe(from, { x: from.x, y: top + 20 });
+  await expect.poll(scrolled).toBe(0);
+  await touch('touchEnd');
+  expect([...ada.errors, ...bob.errors, ...cem.errors]).toEqual([]);
 });
 
 test('moderators can mute, move and disconnect people in calls', async ({ browser }) => {

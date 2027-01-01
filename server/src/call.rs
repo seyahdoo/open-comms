@@ -277,13 +277,23 @@ pub struct Place {
     channel_id: String,
 }
 
-/// Moves someone from the call they are in to another voice channel of the guild.
+/// Moves someone from the call they are in to another voice channel of the guild. Everyone may
+/// do that with themselves, on whichever device they are in the call.
 pub async fn move_to(
     State(app): State<App>,
     user: User,
     Path((guild, member)): Path<(String, String)>,
     Json(input): Json<Place>,
 ) -> Result<StatusCode> {
+    if member == user.id.to_hex() {
+        let guild = parse_id(&guild)?;
+        let channel = chat::voice_channel(&app, user.id, &input.channel_id).await?;
+        if channel.guild_id != Some(guild) {
+            return Err(Error::NotFound("That channel does not exist"));
+        }
+        remove(&app, &user, guild, user.id, Some(input.channel_id))?;
+        return Ok(StatusCode::NO_CONTENT);
+    }
     let (guild, member) = guild::open_for_calls(&app, &user, &guild, &member).await?;
     let channel = chat::open_channel(&app, &user, parse_id(&input.channel_id)?).await?;
     if channel.guild_id != Some(guild) {
@@ -321,6 +331,7 @@ fn remove(
             channel_id,
             user: member,
             into: into.clone(),
+            by_self: member == user.id,
         });
     }
     Ok(())

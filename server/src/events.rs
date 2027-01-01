@@ -126,9 +126,11 @@ pub enum ServerMsg {
     VoiceEnded {
         message: String,
     },
-    /// A moderator moved this client to another voice channel, which it now has to join.
+    /// A moderator, or the same person, moved this client to another voice channel, which it now has to join.
     VoiceMoved {
         channel_id: String,
+        /// Whether they did it themselves, maybe on another device.
+        by_self: bool,
     },
     /// Someone in the same call played a sound of the guild.
     SoundPlayed {

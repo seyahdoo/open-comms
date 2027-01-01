@@ -5,6 +5,7 @@ import type { ComponentChildren } from 'preact';
 import { api, type Channel, type Guild, type GuildChannelKind, type Participant } from './api';
 import { EventsButton } from './calendar';
 import { ChannelIcon } from './channel';
+import { dropTarget, Occupant } from './drag';
 import { Icon } from './icons';
 import { NewsCount } from './mention';
 import { Avatar } from './profile';
@@ -96,7 +97,7 @@ function Entries({ channels }: { channels: Channel[] }) {
   return (
     <ul>
       {channels.map((c) => (
-        <li key={c.id}>
+        <li key={c.id} {...(c.kind === 'voice' && dropTarget(c))}>
           <button
             class={`channel ${store.stateOf(c)}`}
             aria-current={c.id === store.shownId.value ? 'page' : undefined}
@@ -107,28 +108,28 @@ function Entries({ channels }: { channels: Channel[] }) {
             {c.private && c.kind === 'voice' && <Icon name="lock" />}
             <NewsCount channel={c.id} />
           </button>
-          {c.kind === 'voice' && <Occupants channel={c.id} people={store.rooms.value.get(c.id) ?? []} />}
+          {c.kind === 'voice' && <Occupants channel={c} people={store.rooms.value.get(c.id) ?? []} />}
         </li>
       ))}
     </ul>
   );
 }
 
-function Occupants({ channel, people }: { channel: string; people: Participant[] }) {
+function Occupants({ channel, people }: { channel: Channel; people: Participant[] }) {
   if (!people.length) return null;
   return (
     <ul class="occupants">
       {people.map((p) => (
-        <li key={p.session}>
+        <Occupant key={p.session} channel={channel} person={p}>
           <Avatar name={p.name} speaking={store.speaking.value.has(p.session)} />
-          <span class={`name ${store.tint(store.colorAt(channel, p.user_id))}`} title={p.name}>
-            {store.calledAt(channel, p.user_id, p.name)}
+          <span class={`name ${store.tint(store.colorAt(channel.id, p.user_id))}`} title={p.name}>
+            {store.calledAt(channel.id, p.user_id, p.name)}
           </span>
           {p.camera && <Icon name="camera" />}
           {p.sharing && <Icon name="screen" />}
           {(p.muted || p.silenced) && <Icon name="micOff" />}
           {p.deafened && <Icon name="headphonesOff" />}
-        </li>
+        </Occupant>
       ))}
     </ul>
   );
