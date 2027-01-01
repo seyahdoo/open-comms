@@ -7,6 +7,7 @@ import { encode } from 'uqr';
 import { api, type Device } from './api';
 import { BlockedPeople } from './block';
 import { ask, ConfirmInputs, confirmationIn, Problem, Section, useAction, useSecurity } from './confirm';
+import { PageTop } from './menu';
 import { inApp, onDesktop } from './native';
 import { Avatar, BioChoice, PictureChoice } from './profile';
 import { CodeInput, RESET } from './sign-in';
@@ -48,7 +49,8 @@ export function Account() {
           <StatusSigns name={name} />
         </span>
       </button>
-      <dialog ref={dialog} aria-label="Account" onClose={closed}>
+      <dialog class="page" ref={dialog} aria-label="Account" onClose={closed}>
+        <PageTop title="Account" />
         <div class="forms">
           <PictureChoice />
           <BioChoice />
@@ -81,7 +83,7 @@ export function Account() {
               <DeleteAccount />
             ))}
           </div>
-          <button class="link" onClick={close}>
+          <button class="link close" onClick={close}>
             Close
           </button>
         </div>

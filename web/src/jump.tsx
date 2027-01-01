@@ -5,6 +5,7 @@ import { useEffect, useLayoutEffect, useRef } from 'preact/hooks';
 import { api, type Channel, type User } from './api';
 import { ChannelIcon } from './channel';
 import { Icon } from './icons';
+import { PageTop } from './menu';
 import { PingCount } from './mention';
 import { Avatar } from './profile';
 import * as store from './store';
@@ -152,12 +153,13 @@ export function JumpDialog() {
 
   return (
     <dialog
-      class="wide search"
+      class="wide search page"
       ref={dialog}
       aria-label="Jump to"
       // This comes a moment later, when it may be open again.
       onClose={(e) => (open.value = e.currentTarget.open)}
     >
+      <PageTop title="Jump to" />
       <div class="forms jump">
         <input
           role="combobox"
@@ -193,7 +195,7 @@ export function JumpDialog() {
           ))}
         </ul>
         {!found.length && <p>{text.value.trim() ? 'No match' : 'There is nowhere else to go yet.'}</p>}
-        <button class="link" onClick={() => (open.value = false)}>
+        <button class="link close" onClick={() => (open.value = false)}>
           Close
         </button>
       </div>

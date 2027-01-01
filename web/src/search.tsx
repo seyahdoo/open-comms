@@ -5,6 +5,7 @@ import { useEffect, useRef } from 'preact/hooks';
 import { api, type Channel, type Message, type Search } from './api';
 import { FoundMessages } from './found';
 import { Icon } from './icons';
+import { PageTop } from './menu';
 import * as store from './store';
 
 /** `all`, or `guild:` or `channel:` with an id. */
@@ -107,7 +108,8 @@ export function SearchButton() {
       <button class="icon-button" aria-label="Search" title="Search (Ctrl+K)" onClick={open}>
         <Icon name="search" />
       </button>
-      <dialog class="wide search" ref={dialog} aria-label="Search">
+      <dialog class="wide search page" ref={dialog} aria-label="Search">
+        <PageTop title="Search" />
         <div class="forms">
           <div class="search-form" role="search">
             <input
@@ -211,7 +213,7 @@ export function SearchButton() {
               Show older ones
             </button>
           )}
-          <button class="link" onClick={() => dialog.current?.close()}>
+          <button class="link close" onClick={() => dialog.current?.close()}>
             Close
           </button>
         </div>

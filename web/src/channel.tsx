@@ -8,6 +8,7 @@ import { PeopleDialog } from './direct';
 import { FoundMessages } from './found';
 import { ChannelRules } from './groups';
 import { Icon } from './icons';
+import { PageTop } from './menu';
 import { duration, SLOW } from './moderation';
 import { Avatar } from './profile';
 import { StatusSigns } from './status';
@@ -144,7 +145,8 @@ export function ChannelSettings({ channel }: { channel: Channel }) {
       >
         <Icon name="settings" />
       </button>
-      <dialog ref={dialog} aria-label={label}>
+      <dialog class="page" ref={dialog} aria-label={label}>
+        <PageTop title={label} />
         <div class="forms guild-settings">
           <h1>{group ? 'Group chat' : label}</h1>
           {manages && (
@@ -247,7 +249,7 @@ export function ChannelSettings({ channel }: { channel: Channel }) {
                 </button>
               </>
             )}
-            <button class="link" onClick={() => dialog.current?.close()}>
+            <button class="link close" onClick={() => dialog.current?.close()}>
               Close
             </button>
           </div>

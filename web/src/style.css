@@ -317,6 +317,7 @@ button:disabled {
 .events .coming,
 .talk,
 .content > header .icon-button,
+.page-top .icon-button,
 .brand .icon-button,
 .voice > .voice-buttons .icon-button,
 .composer .icon-button.send {
@@ -396,7 +397,7 @@ a {
 }
 
 /* Keys keep their colour. */
-:is(.content > header, .brand, .voice > .voice-buttons) .icon-button:hover:enabled,
+:is(.content > header, .page-top, .brand, .voice > .voice-buttons) .icon-button:hover:enabled,
 .composer .send:hover:enabled {
   background: color-mix(in srgb, var(--key), var(--text) 8%);
 }
@@ -410,7 +411,7 @@ a {
   --edge: var(--fill-edge);
 }
 
-:is(.guild, .content > header .icon-button, .brand .icon-button) .icon {
+:is(.guild, .content > header .icon-button, .page-top .icon-button, .brand .icon-button) .icon {
   width: 22px;
   height: 22px;
 }
@@ -3730,6 +3731,12 @@ dialog .event-form {
   display: contents;
 }
 
+@keyframes arrive {
+  from {
+    translate: 100%;
+  }
+}
+
 @keyframes rise {
   from {
     translate: 0 100%;
@@ -3873,6 +3880,68 @@ dialog .event-form {
 
   dialog.leaving {
     pointer-events: none;
+  }
+
+  /* Windows with a lot in them are pages, which come from the right. */
+  dialog.page:not(.viewer) {
+    inset: 0;
+    height: 100%;
+    max-height: none;
+    margin: 0;
+    padding: 0 20px calc(20px + env(safe-area-inset-bottom) + var(--keyboard, 0px));
+    border: 0;
+    border-radius: 0;
+    box-shadow: 0 0 24px #0003;
+  }
+
+  dialog.page:not(.viewer)::before {
+    display: none;
+  }
+
+  dialog.page[open]:not(.viewer) {
+    animation-name: arrive;
+  }
+
+  dialog.page::backdrop {
+    background: none;
+  }
+
+  .uncovering :is(.sidebar, .content) {
+    transition: none;
+  }
+
+  .page > .forms > h1,
+  .page .close {
+    display: none;
+  }
+
+  .page .found,
+  .page.search .jump ul {
+    max-height: none;
+  }
+
+  .page-top {
+    position: sticky;
+    z-index: 2;
+    top: 0;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    height: calc(64px + env(safe-area-inset-top));
+    margin: 0 -20px 12px;
+    padding: env(safe-area-inset-top) 10px 0;
+    background: var(--bg);
+  }
+
+  .page-top h1 {
+    overflow: hidden;
+    font-size: 24px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .page-top .icon {
+    rotate: 180deg;
   }
 
   dialog form {

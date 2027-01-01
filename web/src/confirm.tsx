@@ -5,7 +5,7 @@ import type { ComponentChildren } from 'preact';
 import { useEffect, useRef } from 'preact/hooks';
 import { api, type Confirmation, type Security } from './api';
 import { Icon } from './icons';
-import { Sheet } from './menu';
+import { Sheet, SubPage } from './menu';
 import { phone } from './store';
 
 /** The question that is on screen. */
@@ -45,12 +45,30 @@ interface SectionProps {
   children: () => ComponentChildren;
 }
 
+/** A part that folds open. On phones it is a page of its own. */
 export function Section({ title, open, onToggle, children }: SectionProps) {
   const root = useRef<HTMLElement>(null);
   // They are at the end of a long window, where the content would be out of sight.
   useEffect(() => {
-    if (open) root.current?.scrollIntoView({ block: 'start' });
+    if (open && !phone.value) root.current?.scrollIntoView({ block: 'start' });
   }, [open]);
+  if (phone.value) {
+    return (
+      <section class="account-section">
+        <button aria-haspopup="dialog" onClick={() => onToggle(true)}>
+          {title}
+          <Icon name="chevron" />
+        </button>
+        {open && (
+          <SubPage title={title} onClose={() => onToggle(false)}>
+            <section class="account-section">
+              <div>{children()}</div>
+            </section>
+          </SubPage>
+        )}
+      </section>
+    );
+  }
   return (
     <section class="account-section" ref={root}>
       <button aria-expanded={open} onClick={() => onToggle(!open)}>

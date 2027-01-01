@@ -4,11 +4,12 @@ import { signal, useSignal } from '@preact/signals';
 import type { ComponentChildren } from 'preact';
 import { useEffect, useRef } from 'preact/hooks';
 import { api, type Guild, type User } from './api';
-import { ask, Section } from './confirm';
+import { ask, Problem, Section } from './confirm';
 import { DirectButton } from './direct';
 import { GuildEmoji, GuildStickers } from './emoji';
 import { GroupNames, Groups } from './groups';
 import { Icon } from './icons';
+import { PageTop } from './menu';
 import { InboxButton } from './inbox';
 import { PingCount } from './mention';
 import { Bans, DeleteGuild, Log, MemberActions, NicknameForm, powersOver, TimedOut } from './moderation';
@@ -275,7 +276,13 @@ export function GuildHeader({ guild }: { guild: Guild }) {
       open={openSection.value === title}
       onToggle={(on) => (openSection.value = on ? title : null)}
     >
-      {content}
+      {() => (
+        <>
+          {content()}
+          {/* The other place for it is on the page below. */}
+          {store.phone.value && <Problem text={error.value} />}
+        </>
+      )}
     </Section>
   );
 
@@ -299,7 +306,8 @@ export function GuildHeader({ guild }: { guild: Guild }) {
         <span class="name">{guild.name}</span>
         <Icon name="chevron" />
       </button>
-      <dialog ref={dialog} aria-label="Guild">
+      <dialog class="page" ref={dialog} aria-label="Guild">
+        <PageTop title="Guild" />
         <div class="forms guild-settings">
           <section class="picture-choice">
             <span class="guild-sign">
@@ -421,7 +429,7 @@ export function GuildHeader({ guild }: { guild: Guild }) {
             <button class="link error" disabled={!members.value.length} onClick={leave}>
               Leave guild
             </button>
-            <button class="link" onClick={() => dialog.current?.close()}>
+            <button class="link close" onClick={() => dialog.current?.close()}>
               Close
             </button>
           </div>

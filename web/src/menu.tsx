@@ -4,7 +4,7 @@ import { useSignal } from '@preact/signals';
 import type { ComponentChildren } from 'preact';
 import { useLayoutEffect, useRef } from 'preact/hooks';
 import { Icon } from './icons';
-import { useLayer } from './nav';
+import { goBack, useLayer } from './nav';
 import { phone } from './store';
 
 interface MenuProps {
@@ -28,6 +28,29 @@ export function Sheet({ label, class: name = '', onClose, children }: SheetProps
     <dialog ref={dialog} class={name} aria-label={label} onClose={onClose}>
       {children}
     </dialog>
+  );
+}
+
+/** The top of a window that is a page on phones, with a button that goes back. */
+export function PageTop({ title }: { title: string }) {
+  if (!phone.value) return null;
+  return (
+    <div class="page-top">
+      <button type="button" class="icon-button" aria-label="Back" title="Back" onClick={goBack}>
+        <Icon name="chevron" />
+      </button>
+      <h1>{title}</h1>
+    </div>
+  );
+}
+
+/** One page deeper than a window, on phones. */
+export function SubPage({ title, onClose, children }: Pick<SheetProps, 'onClose' | 'children'> & { title: string }) {
+  return (
+    <Sheet label={title} class="page" onClose={onClose}>
+      <PageTop title={title} />
+      {children}
+    </Sheet>
   );
 }
 
