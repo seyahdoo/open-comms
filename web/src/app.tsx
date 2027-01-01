@@ -16,6 +16,7 @@ import { Inbox } from './inbox';
 import { JumpButton, JumpDialog } from './jump';
 import { TimeDialog } from './later';
 import { NotificationChoice } from './mention';
+import { goBack, useArrival, useLayer } from './nav';
 import { PersonDialog } from './person';
 import { SearchButton } from './search';
 import { ResetPassword, resetCode, SignIn } from './sign-in';
@@ -49,10 +50,8 @@ export function App() {
 }
 
 function Main() {
-  const { menuOpen } = store;
+  const { menuOpen, phone } = store;
   const inbox = store.inboxOpen.value;
-  const channel = inbox ? undefined : store.selected.value;
-
   return (
     <div class={`layout ${menuOpen.value ? 'menu-open' : ''}`}>
       <Sidebar />
@@ -60,49 +59,86 @@ function Main() {
       <JumpDialog />
       <PersonDialog />
       <Dragged />
-      <div class="scrim" onClick={() => (menuOpen.value = false)} />
-      <main class="content">
-        <header>
-          <button
-            class="icon-button menu-button"
-            aria-label="Channels"
-            aria-expanded={menuOpen.value}
-            onClick={() => (menuOpen.value = true)}
-          >
-            <Icon name="menu" />
-          </button>
-          {channel && <ChannelIcon channel={channel} />}
-          {inbox && <Icon name="inbox" />}
-          <h1>{inbox ? 'Inbox' : channel && store.titleOf(channel)}</h1>
-          {channel?.kind === 'direct' && <StatusSigns name={store.titleOf(channel)} text />}
-          {!connected.value && <span class="offline">Reconnecting…</span>}
-          {store.loaded.value && <SearchButton />}
-          {channel && (
-            <Fragment key={channel.id}>
-              <CallButton channel={channel} />
-              <MoreActions>
-                {channel.kind !== 'voice' && <NotificationChoice channel={channel} />}
-                {channel.kind !== 'voice' && <PinnedMessages channel={channel} />}
-                <BlockButton channel={channel} />
-                <ChannelSettings channel={channel} />
-              </MoreActions>
-            </Fragment>
-          )}
-        </header>
-        {channel && <Topic key={channel.id} channel={channel} />}
-        {inbox && <Inbox />}
-        {store.loaded.value && !inbox && !channel && store.inDirect.value && <NoConversation />}
-        {store.loaded.value && !inbox && !channel && !store.guilds.value.length && !store.inDirect.value && (
-          <NoGuild />
-        )}
-        {channel?.kind === 'voice' && <VoiceChannel key={channel.id} channel={channel} />}
-        {channel && channel.guild_id === null && <CallPanel key={`call ${channel.id}`} channel={channel} />}
-        {channel?.kind === 'forum' && <ForumChannel key={channel.id} channel={channel} />}
-        {channel && channel.kind !== 'voice' && channel.kind !== 'forum' && (
-          <TextChannel key={channel.id} channel={channel} />
-        )}
-      </main>
+      {(inbox || store.fromInbox.value) && <InboxPage />}
+      {(!inbox || phone.value) && <ChannelPage />}
     </div>
+  );
+}
+
+/** The top of a page. On phones it has a button that goes back, which says where that is. */
+function PageHeader({ back, title, children }: { back: string; title: ComponentChildren; children: ComponentChildren }) {
+  return (
+    <header>
+      <button class="icon-button menu-button" aria-label={back} title={back} onClick={goBack}>
+        <Icon name="chevron" />
+      </button>
+      {title}
+      {!connected.value && <span class="offline">Reconnecting…</span>}
+      {store.loaded.value && <SearchButton />}
+      {children}
+    </header>
+  );
+}
+
+function InboxPage() {
+  const place = store.menuOpen.value ? 'off' : store.inboxOpen.value ? '' : 'under';
+  return (
+    <main class={`content inbox-page ${place}`}>
+      <PageHeader
+        back="Channels"
+        title={
+          <>
+            <Icon name="inbox" />
+            <h1>Inbox</h1>
+          </>
+        }
+      >
+        {null}
+      </PageHeader>
+      <Inbox />
+    </main>
+  );
+}
+
+function ChannelPage() {
+  const channel = store.selected.value;
+  const away = store.phone.value && (store.menuOpen.value || store.inboxOpen.value);
+  const page = useArrival(channel?.id, !away);
+  const back = store.openPostOf() ? 'All posts' : store.fromInbox.value ? 'Inbox' : 'Channels';
+  return (
+    <main ref={page} class={`content channel-page ${away ? 'off' : ''}`}>
+      <PageHeader
+        back={back}
+        title={
+          <>
+            {channel && <ChannelIcon channel={channel} />}
+            <h1>{channel && store.titleOf(channel)}</h1>
+            {channel?.kind === 'direct' && <StatusSigns name={store.titleOf(channel)} text />}
+          </>
+        }
+      >
+        {channel && (
+          <Fragment key={channel.id}>
+            <CallButton channel={channel} />
+            <MoreActions>
+              {channel.kind !== 'voice' && <NotificationChoice channel={channel} />}
+              {channel.kind !== 'voice' && <PinnedMessages channel={channel} />}
+              <BlockButton channel={channel} />
+              <ChannelSettings channel={channel} />
+            </MoreActions>
+          </Fragment>
+        )}
+      </PageHeader>
+      {channel && <Topic key={channel.id} channel={channel} />}
+      {store.loaded.value && !channel && store.inDirect.value && <NoConversation />}
+      {store.loaded.value && !channel && !store.guilds.value.length && !store.inDirect.value && <NoGuild />}
+      {channel?.kind === 'voice' && <VoiceChannel key={channel.id} channel={channel} />}
+      {channel && channel.guild_id === null && <CallPanel key={`call ${channel.id}`} channel={channel} />}
+      {channel?.kind === 'forum' && <ForumChannel key={channel.id} channel={channel} />}
+      {channel && channel.kind !== 'voice' && channel.kind !== 'forum' && (
+        <TextChannel key={channel.id} channel={channel} />
+      )}
+    </main>
   );
 }
 
@@ -110,6 +146,7 @@ function Main() {
 function MoreActions({ children }: { children: ComponentChildren }) {
   const open = useSignal(false);
   const all = useRef<HTMLDivElement>(null);
+  useLayer(open.value, () => (open.value = false));
   useEffect(() => {
     if (!open.value) return;
     const onClick = (e: MouseEvent) => {
@@ -137,7 +174,7 @@ function Sidebar() {
   const guild = store.guild.value;
   const direct = store.inDirect.value;
   return (
-    <div class="sidebar">
+    <div class={`sidebar ${store.phone.value && !store.menuOpen.value ? 'under' : ''}`}>
       <GuildRail />
       <TimeDialog />
       <ForwardDialog />
@@ -154,6 +191,7 @@ function Sidebar() {
         <div class="channels">
           {store.loaded.value && <JumpButton />}
           {direct && <Conversations />}
+          {direct && store.phone.value && !store.conversations.value.length && <NoConversation />}
           {guild && <GuildChannels key={guild.id} guild={guild} />}
         </div>
         <VoiceBar />

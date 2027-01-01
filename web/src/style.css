@@ -2042,9 +2042,12 @@ dialog.wide {
   gap: 10px;
 }
 
-.menu-button,
-.scrim {
+.menu-button {
   display: none;
+}
+
+.menu-button .icon {
+  rotate: 180deg;
 }
 
 /* Messages */
@@ -3724,25 +3727,98 @@ dialog .event-form {
   font-weight: 600;
 }
 
-/* Phones and narrow windows: the channel list slides in from the side. */
+/* Only phones need these around the posts of a forum. */
+.forum,
+.posts-page,
+.post-page {
+  display: contents;
+}
+
+@keyframes arrive {
+  from {
+    translate: 100%;
+  }
+}
+
+/* Phones and narrow windows: pages lie on top of the list, and slide to the right to leave. */
 @media (max-width: 720px) {
   .layout {
-    grid-template-columns: minmax(0, 1fr);
+    position: relative;
+    display: block;
+    /* Not `hidden`, which would still let browsers scroll to a page that is away. */
+    overflow: clip;
+  }
+
+  .sidebar,
+  .content,
+  .posts-page,
+  .post-page {
+    position: absolute;
+    inset: 0;
+    /* nav.ts knows how long this takes. */
+    transition: translate 0.28s cubic-bezier(0.2, 0.8, 0.2, 1), visibility 0.28s;
+  }
+
+  .content,
+  .posts-page,
+  .post-page {
+    background: var(--bg);
+  }
+
+  .content,
+  .post-page {
+    z-index: 1;
+    box-shadow: 0 0 24px #0003;
+  }
+
+  .inbox-page,
+  .post-page {
+    animation: arrive 0.28s cubic-bezier(0.2, 0.8, 0.2, 1);
+  }
+
+  .under {
+    translate: -25%;
+    visibility: hidden;
+  }
+
+  .off {
+    translate: 100%;
+    visibility: hidden;
+  }
+
+  .swiped,
+  .settling {
+    visibility: visible;
+  }
+
+  .swiped,
+  .still * {
+    animation: none !important;
+    transition: none !important;
+  }
+
+  .forum {
+    position: relative;
+    display: block;
+    flex: 1;
+    min-height: 0;
+    overflow: clip;
+  }
+
+  .posts-page,
+  .post-page {
+    display: flex;
+    flex-direction: column;
+  }
+
+  /* The button on top of the page does the same. */
+  .post-head .back {
+    display: none;
   }
 
   .menu-button {
     display: inline-grid;
     margin-left: -2px;
-  }
-
-  .sidebar {
-    position: fixed;
-    z-index: 2;
-    inset: 0 auto 0 0;
-    width: min(360px, 90vw);
-    translate: -100%;
-    visibility: hidden;
-    transition: translate 0.2s, visibility 0.2s;
   }
 
   .channel {
@@ -3786,19 +3862,6 @@ dialog .event-form {
 
   .more-actions.open > div {
     visibility: visible;
-  }
-
-  .menu-open .sidebar {
-    translate: 0;
-    visibility: visible;
-  }
-
-  .menu-open .scrim {
-    position: fixed;
-    z-index: 1;
-    inset: 0;
-    display: block;
-    background: #0008;
   }
 
   .content > header,
@@ -3884,5 +3947,10 @@ dialog .event-form {
 @media (prefers-reduced-motion: reduce) {
   * {
     transition: none !important;
+  }
+
+  .inbox-page,
+  .post-page {
+    animation: none;
   }
 }

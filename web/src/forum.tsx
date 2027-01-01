@@ -6,16 +6,29 @@ import type { Channel, Message, NewMessage, PostSort } from './api';
 import { plain } from './format';
 import { Icon } from './icons';
 import { SlowMode } from './moderation';
+import { useLeaving } from './nav';
 import { Avatar, Typing } from './profile';
 import * as store from './store';
 import { PostTags, PostTagsBar, TagChoice } from './tags';
 import { Composer, MessageRow, ReadOnly, Replies, useReplyTree } from './text';
 
 export function ForumChannel({ channel }: { channel: Channel }) {
-  const post = store.messages.value.find((m) => m.id === store.openPostId.value);
+  const post = store.openPostOf();
+  const { shown, leaving } = useLeaving(post);
   return (
     <>
-      {post ? <Post key={post.id} channel={channel} post={post} /> : <Posts channel={channel} />}
+      <div class="forum">
+        {(!post || store.phone.value) && (
+          <div class={`posts-page ${post ? 'under' : ''}`}>
+            <Posts channel={channel} />
+          </div>
+        )}
+        {shown && (
+          <div key={shown.id} class={`post-page ${leaving ? 'off' : ''}`}>
+            <Post channel={channel} post={shown} />
+          </div>
+        )}
+      </div>
       <SlowMode channel={channel} />
       <Typing channel={channel.id} />
     </>

@@ -95,7 +95,7 @@ function AddGuild() {
     const followLink = () => {
       if (!invitedWith()) return;
       adding.value = invitedWith();
-      history.replaceState(null, '', location.pathname);
+      history.replaceState(history.state, '', location.pathname);
     };
     followLink();
     window.addEventListener('hashchange', followLink);

@@ -4397,6 +4397,7 @@ test('channels can be dragged into another order', async ({ browser }) => {
   await drag('notes', 'Work', 0.5);
   await ada.page.mouse.up();
   await expect.poll(() => order(bob.page)).toEqual(['Lounge', 'general', 'Work', 'todo', 'plans', 'notes']);
+  await ada.page.waitForTimeout(100); // Right after letting go, a click counts for nothing.
   await button(ada.page, 'Work').click();
   await expectOrder('Lounge', 'general', 'Work', 'todo', 'plans', 'notes');
 
@@ -5520,7 +5521,7 @@ test('works on a phone-sized touch screen', async ({ browser }) => {
   const width = await page.evaluate(() => document.documentElement.scrollWidth);
   expect(width).toBeLessThanOrEqual(390);
   await page.getByRole('button', { name: 'Channels' }).tap();
-  // Choosing a guild leaves the menu open, to choose a channel there.
+  // Choosing a guild only lists its channels.
   await page.getByRole('button', { name: 'Add a guild' }).tap();
   await page.getByRole('dialog').getByLabel('Guild name').fill(`Pocket ${id}`);
   await page.getByRole('dialog').getByRole('button', { name: 'Create' }).tap();
@@ -5604,6 +5605,196 @@ test('the app is sent compressed, and its parts are kept by browsers', async ({ 
   const gone = await context.request.get('/assets/gone.js');
   expect(gone.status()).toBe(404);
   expect(gone.headers()['cache-control']).toBeUndefined();
+});
+
+/** What a finger does on a phone. */
+async function fingerOn(page: Page) {
+  const cdp = await page.context().newCDPSession(page);
+  const touch = (type: 'touchStart' | 'touchMove' | 'touchEnd', ...touchPoints: { x: number; y: number }[]) =>
+    cdp.send('Input.dispatchTouchEvent', { type, touchPoints });
+  return {
+    touch,
+    async swipe(from: number, to: number, y = 300) {
+      await touch('touchStart', { x: from, y });
+      for (let i = 1; i <= 10; i++) {
+        await touch('touchMove', { x: from + ((to - from) * i) / 10, y });
+        await page.waitForTimeout(16);
+      }
+    },
+  };
+}
+
+test('on a phone, channels lie on top of the list, and going back uncovers it', async ({ browser }) => {
+  const { page, context } = await newUserOnPhone(browser);
+  const errors: string[] = [];
+  page.on('pageerror', (e) => errors.push(String(e)));
+  const id = unique();
+  const list = page.getByRole('navigation', { name: 'Channels' });
+  const back = page.getByRole('main').getByRole('button', { name: 'Channels' });
+  const channel = (name: string) => list.getByRole('button', { name, exact: true });
+  const title = (name: string) => page.getByRole('main').getByRole('heading', { name, exact: true, level: 1 });
+
+  // The list takes the whole screen, and is hidden below a channel.
+  await expect(list).toBeHidden();
+  await back.tap();
+  await expect(list).toBeVisible();
+  await expect(page.getByRole('main')).toHaveCount(0);
+  expect(await page.locator('.sidebar').evaluate((el) => el.clientWidth)).toBe(390);
+
+  // A channel comes from the right.
+  const places = page.evaluate(async () => {
+    const found: number[] = [];
+    for (let i = 0; i < 40; i++) {
+      await new Promise(requestAnimationFrame);
+      found.push(document.querySelector('.channel-page')!.getBoundingClientRect().x);
+    }
+    return found;
+  });
+  await channel('general').tap();
+  const moved = (await places).filter((x) => x > 0 && x < 390);
+  expect(moved.length).toBeGreaterThan(3);
+  expect(moved).toEqual([...moved].sort((a, b) => b - a));
+  await expect(title('general')).toBeVisible();
+
+  // The browser goes back step by step: first a window, then a menu, then the channel.
+  await page.getByRole('button', { name: 'More about this channel' }).tap();
+  await expect(page.locator('.more-actions')).toHaveClass(/open/);
+  await page.getByRole('button', { name: 'Pinned messages' }).tap();
+  await expect(page.getByRole('dialog', { name: 'Pinned messages' })).toBeVisible();
+  await page.waitForTimeout(100);
+  await page.goBack();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(page.locator('.more-actions')).toHaveClass(/open/);
+  await page.goBack();
+  await expect(page.locator('.more-actions')).not.toHaveClass(/open/);
+  await expect(title('general')).toBeVisible();
+  await page.goBack();
+  await expect(list).toBeVisible();
+
+  // What was closed by hand needs no going back any more.
+  await channel('Lounge').tap();
+  await page.getByRole('button', { name: 'Search' }).tap();
+  await page.getByRole('dialog', { name: 'Search' }).getByRole('button', { name: 'Close' }).tap();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect.poll(() => page.evaluate(() => history.state?.depth)).toBe(1);
+  await page.goBack();
+  await expect(list).toBeVisible();
+
+  // The button of our app for Android.
+  const press = () => page.evaluate(() => (window as any).openCommsBack());
+  await channel('general').tap();
+  expect(await press()).toBe(true);
+  await expect(list).toBeVisible();
+  expect(await press()).toBe(false);
+
+  // A guild is only listed. What is new there stays new until a channel is opened.
+  const guild = (await (await context.request.post('/api/guilds', { data: { name: `Quiet ${id}` } })).json()).id;
+  const all = await (await context.request.get('/api/channels')).json();
+  const text = all.find((c: any) => c.guild_id === guild && c.kind === 'text');
+  const bob = await newUser(browser, 'bob');
+  const invite = await inviteTo(context, guild);
+  expect((await bob.context.request.post('/api/guilds/join', { data: { invite } })).status()).toBe(200);
+  const written = await bob.context.request.post(`/api/channels/${text.id}/messages`, { data: { body: `psst ${id}` } });
+  expect(written.status()).toBe(201);
+  const news = async () => {
+    const now = await (await context.request.get('/api/channels')).json();
+    return now.find((c: any) => c.id === text.id).news;
+  };
+  await page.getByRole('button', { name: `Quiet ${id}`, exact: true }).tap();
+  await expect(page.getByRole('button', { name: `Guild: Quiet ${id}` })).toBeVisible();
+  await page.waitForTimeout(1000);
+  expect(await news()).toBe(1);
+
+  // From the inbox, going back leads there again.
+  await page.getByRole('button', { name: 'Inbox', exact: true }).tap();
+  await page.getByRole('main').getByText(`psst ${id}`).tap();
+  await expect(title(text.name)).toBeVisible();
+  await expect.poll(news).toBe(0);
+  await page.getByRole('main').getByRole('button', { name: 'Inbox' }).tap();
+  await expect(title('Inbox')).toBeVisible();
+  await page.goBack();
+  await expect(list).toBeVisible();
+
+  // Opening the app again starts at the channel, with the list below it.
+  await page.reload();
+  await expect(title(text.name)).toBeVisible();
+  await back.tap();
+  await expect(page.getByRole('button', { name: `Guild: Quiet ${id}` })).toBeVisible();
+
+  // When a channel goes away while it is open, no other one takes its place.
+  await channel(text.name).tap();
+  await expect(title(text.name)).toBeVisible();
+  const spare = await context.request.post('/api/channels', { data: { guild_id: guild, name: 'spare', kind: 'text' } });
+  expect(spare.ok()).toBe(true);
+  expect((await context.request.delete(`/api/channels/${text.id}`)).status()).toBe(204);
+  await expect(list).toBeVisible();
+  await channel('spare').tap();
+  await expect(title('spare')).toBeVisible();
+  expect(errors).toEqual([]);
+});
+
+test('on a phone, pages follow a finger to the right', async ({ browser }) => {
+  const { page, context } = await newUserOnPhone(browser);
+  const list = page.getByRole('navigation', { name: 'Channels' });
+  const { touch, swipe } = await fingerOn(page);
+  const at = (selector: string) => page.locator(selector).evaluate((el) => Math.round(el.getBoundingClientRect().x));
+
+  await expect(page.getByRole('textbox', { name: /^Message #/ })).toBeVisible();
+
+  // Changing one's mind halfway.
+  await swipe(60, 260);
+  expect(await at('.channel-page')).toBe(190);
+  await expect(list).toBeVisible();
+  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/swipe.png` });
+  for (let x = 250; x >= 80; x -= 10) {
+    await touch('touchMove', { x, y: 300 });
+    await page.waitForTimeout(16);
+  }
+  await touch('touchEnd');
+  await expect(list).toBeHidden();
+  expect(await at('.channel-page')).toBe(0);
+
+  // Up and down scrolls, and to the left is nothing.
+  await swipe(300, 60);
+  await touch('touchEnd');
+  await expect(list).toBeHidden();
+
+  await swipe(60, 300);
+  await touch('touchEnd');
+  await expect(list).toBeVisible();
+  await expect(page.getByRole('main')).toHaveCount(0);
+  await expect.poll(() => page.evaluate(() => history.state?.depth ?? 0)).toBe(0);
+
+  // The post of a forum lies on top of the posts, which stay where they were.
+  const all = await (await context.request.get('/api/guilds')).json();
+  const own = await context.request.post('/api/guilds', { data: { name: `Forum ${unique()}` } });
+  const guild = await own.json();
+  expect(all.length).toBeGreaterThan(0);
+  const made = await context.request.post('/api/channels', { data: { guild_id: guild.id, name: 'ideas', kind: 'forum' } });
+  const forum = await made.json();
+  for (let i = 0; i < 15; i++) {
+    const data = { title: `Idea ${i}.`, body: 'What about it?' };
+    expect((await context.request.post(`/api/channels/${forum.id}/messages`, { data })).status()).toBe(201);
+  }
+  await page.getByRole('button', { name: guild.name, exact: true }).tap();
+  await list.getByRole('button', { name: 'ideas', exact: true }).tap();
+  await page.getByRole('button', { name: /Idea 2\./ }).scrollIntoViewIfNeeded();
+  const scrolled = () => page.locator('.posts').evaluate((el) => el.scrollTop);
+  const before = await scrolled();
+  expect(before).toBeGreaterThan(0);
+  await page.getByRole('button', { name: /Idea 2\./ }).tap();
+  await expect(page.getByRole('heading', { name: 'Idea 2.' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'New post' })).toBeHidden();
+  await page.waitForTimeout(400);
+  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/post-phone.png` });
+  await swipe(60, 300);
+  await touch('touchEnd');
+  await expect(page.locator('.post-page')).toHaveCount(0);
+  expect(await scrolled()).toBe(before);
+  await page.getByRole('button', { name: /Idea 2\./ }).tap();
+  await page.getByRole('button', { name: 'All posts' }).tap();
+  await expect(page.locator('.post-page')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: /Idea 2\./ })).toBeVisible();
 });
 
 test('windows open on a phone while the list of channels is hidden', async ({ browser }) => {
