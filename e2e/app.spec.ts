@@ -2410,7 +2410,7 @@ test('people see pictures, who is there and who is writing', async ({ browser })
     expect((await ada.context.request.put('/api/me/picture', { data })).status()).toBe(status);
   }
 
-  // In a call it stays in its tile, which is wider than high, and off the name below.
+  // In a call all of it is in its tile, which is square too, and off the name below.
   const data = { guild_id: guild, name: 'Lounge', kind: 'voice' };
   await ada.context.request.post('/api/channels', { data });
   await joinVoice(ada.page);
@@ -2420,6 +2420,7 @@ test('people see pictures, who is there and who is writing', async ({ browser })
     [t, t.querySelector('img')!].map((e) => [e.clientWidth, e.clientHeight]),
   );
   expect(inner).toEqual(outer);
+  expect(outer![0]).toBe(outer![1]);
   if (process.env.SHOTS) await ada.page.screenshot({ path: `${process.env.SHOTS}/call-picture.png` });
   await ada.page.getByRole('button', { name: 'Leave voice' }).first().click();
   await ada.page.getByRole('button', { name: 'general' }).click();
