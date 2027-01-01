@@ -5,6 +5,7 @@ import type { Channel } from './api';
 import { notifications } from './device';
 import { Icon } from './icons';
 import { inApp, onDesktop } from './native';
+import { useLeaving } from './nav';
 import { Avatar } from './profile';
 import * as store from './store';
 import * as voice from './voice';
@@ -44,10 +45,11 @@ export function IncomingCalls() {
   const ringing = store.ringing.value.filter((r) => r.channel_id !== voice.channelId.value);
   const any = ringing.length > 0;
   useEffect(() => (any ? ring() : undefined), [any]);
-  if (!any) return null;
+  const { shown, leaving } = useLeaving(any ? ringing : undefined);
+  if (!shown) return null;
   return (
-    <div class="incoming">
-      {ringing.map(({ channel_id: id, name }) => {
+    <div class={`incoming ${leaving ? 'gone' : ''}`} inert={leaving}>
+      {shown.map(({ channel_id: id, name }) => {
         const channel = store.channels.value.find((c) => c.id === id);
         return (
           <div key={id} role="alertdialog" aria-label={`${name} is calling`}>

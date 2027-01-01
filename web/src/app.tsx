@@ -16,6 +16,7 @@ import { Inbox } from './inbox';
 import { JumpButton, JumpDialog } from './jump';
 import { TimeDialog } from './later';
 import { NotificationChoice } from './mention';
+import { CallBar, callElsewhere, VoiceBar } from './call-bar';
 import { goBack, useArrival, useSlideIn } from './nav';
 import { PersonDialog } from './person';
 import { SearchButton } from './search';
@@ -25,8 +26,6 @@ import { GuildChannels } from './sections';
 import { StatusSigns } from './status';
 import * as store from './store';
 import { TextChannel } from './text';
-import * as voice from './voice';
-import { VoiceButtons } from './voice-buttons';
 import { VoiceChannel } from './voice-view';
 
 export function App() {
@@ -53,7 +52,7 @@ function Main() {
   const { menuOpen, phone } = store;
   const inbox = store.inboxOpen.value;
   return (
-    <div class={`layout ${menuOpen.value ? 'menu-open' : ''}`}>
+    <div class={`layout ${menuOpen.value ? 'menu-open' : ''} ${callElsewhere.value ? 'in-call' : ''}`}>
       <Sidebar />
       <IncomingCalls />
       <JumpDialog />
@@ -62,6 +61,7 @@ function Main() {
       <Dragged />
       {(inbox || store.fromInbox.value) && <InboxPage />}
       {(!inbox || phone.value) && <ChannelPage />}
+      {phone.value && <CallBar />}
     </div>
   );
 }
@@ -191,7 +191,7 @@ function Sidebar() {
           {direct && store.phone.value && !store.conversations.value.length && <NoConversation />}
           {guild && <GuildChannels key={guild.id} guild={guild} />}
         </div>
-        <VoiceBar />
+        {!store.phone.value && <VoiceBar />}
         <div class="account">
           <Account />
           {guild && store.allows(guild, store.me.value?.id, 'invite') && <Invite key={guild.id} guild={guild} />}
@@ -288,30 +288,5 @@ function DeviceButtons() {
         </form>
       </dialog>
     </>
-  );
-}
-
-/** Stays visible while in a call, whichever channel is open. */
-function VoiceBar() {
-  const id = voice.channelId.value;
-  if (!id) return null;
-  const channel = store.channels.value.find((c) => c.id === id);
-  const elsewhere =
-    channel?.guild_id !== store.guild.value?.id &&
-    store.guilds.value.find((g) => g.id === channel?.guild_id);
-  // The server ends the call when the WebSocket drops, before the media connection notices.
-  const status = connected.value ? voice.status.value : 'reconnecting';
-  const labels = { idle: '', connecting: 'Connecting…', connected: 'Connected', reconnecting: 'Reconnecting…' };
-  return (
-    <div class="voice-bar" role="group" aria-label="Voice controls">
-      <button class="voice-status" onClick={() => store.select(id)}>
-        <strong class={status}>{labels[status]}</strong>
-        <span class="name">
-          {channel && store.titleOf(channel)}
-          {elsewhere && ` · ${elsewhere.name}`}
-        </span>
-      </button>
-      <VoiceButtons />
-    </div>
   );
 }

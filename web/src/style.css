@@ -317,7 +317,7 @@ button:disabled {
 .events .coming,
 .talk,
 .content > header .icon-button,
-.page-top .icon-button,
+:is(.page-top, .call-top) .icon-button,
 .brand .icon-button,
 .voice > .voice-buttons .icon-button,
 .composer .icon-button.send {
@@ -776,7 +776,7 @@ button.tag[aria-pressed='true'] {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 16px 16px calc(16px + env(safe-area-inset-bottom));
+  padding: 16px 16px calc(16px + var(--below, env(safe-area-inset-bottom)));
   container-type: inline-size;
 }
 
@@ -1007,7 +1007,7 @@ button.tag[aria-pressed='true'] {
 }
 
 .typing {
-  height: calc(20px + env(safe-area-inset-bottom));
+  height: calc(20px + var(--below, env(safe-area-inset-bottom)));
   padding: 1px 20px 0;
   overflow: hidden;
   color: var(--dim);
@@ -1165,7 +1165,7 @@ dialog legend {
   gap: 14px;
   min-height: 0;
   overflow-y: auto;
-  padding: calc(14px + env(safe-area-inset-top)) 0 calc(14px + env(safe-area-inset-bottom));
+  padding: calc(14px + env(safe-area-inset-top)) 0 calc(14px + var(--below, env(safe-area-inset-bottom)));
   border-right: 0;
 }
 
@@ -1972,7 +1972,7 @@ dialog.wide {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 10px 12px calc(10px + env(safe-area-inset-bottom));
+  padding: 10px 12px calc(10px + var(--below, env(safe-area-inset-bottom)));
   border-top: 0;
 }
 
@@ -3743,6 +3743,12 @@ dialog .event-form {
   }
 }
 
+@keyframes drop {
+  from {
+    translate: -50% calc(-100% - 40px - env(safe-area-inset-top));
+  }
+}
+
 @keyframes dim {
   from {
     opacity: 0;
@@ -3778,6 +3784,54 @@ dialog .event-form {
   .post-page {
     z-index: 1;
     box-shadow: 0 0 24px #0003;
+  }
+
+  /* Above the bar of the call, which is at the bottom of the screen then. */
+  .in-call {
+    --bar: calc(64px + env(safe-area-inset-bottom));
+    --below: 0px;
+  }
+
+  .in-call > :is(.sidebar, .content) {
+    bottom: var(--bar);
+  }
+
+  .call-bar {
+    position: absolute;
+    z-index: 2;
+    inset: auto 0 0;
+    flex-wrap: nowrap;
+    min-height: 64px;
+    padding: 8px 12px calc(8px + env(safe-area-inset-bottom));
+    border-top: 1px solid var(--line);
+    background: var(--side);
+    animation: rise 0.28s cubic-bezier(0.2, 0.8, 0.2, 1);
+    transition: translate 0.28s;
+  }
+
+  .call-bar.gone {
+    translate: 0 100%;
+  }
+
+  .call-bar .voice-buttons {
+    flex-wrap: nowrap;
+    gap: 10px;
+  }
+
+  .call-bar .talk {
+    flex: none;
+    min-height: 40px;
+    padding: 4px 12px;
+  }
+
+  .incoming {
+    top: calc(16px + env(safe-area-inset-top));
+    animation: drop 0.28s cubic-bezier(0.2, 0.8, 0.2, 1);
+    transition: translate 0.28s;
+  }
+
+  .incoming.gone {
+    translate: -50% calc(-100% - 40px - env(safe-area-inset-top));
   }
 
   :where(.sidebar, .content, .posts-page, .post-page).under {
@@ -3880,6 +3934,80 @@ dialog .event-form {
 
   dialog.leaving {
     pointer-events: none;
+  }
+
+  dialog.call-screen {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    max-height: none;
+    padding: calc(12px + env(safe-area-inset-top)) 0 env(safe-area-inset-bottom);
+    border: 0;
+    border-radius: 0;
+    background: var(--bg);
+  }
+
+  .call-screen::before {
+    flex: none;
+  }
+
+  .call-top {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 12px;
+    padding: 0 12px;
+  }
+
+  .call-top h1 {
+    flex: 1;
+    overflow: hidden;
+    font-size: 24px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .call-top .icon-button:first-child .icon {
+    rotate: 90deg;
+  }
+
+  /* Pictures grow out of the small ones. See nav.ts. */
+  dialog.viewer {
+    position: fixed;
+    inset: 0;
+    width: 100%;
+    max-width: none;
+    height: 100%;
+    max-height: none;
+    margin: 0;
+    padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom);
+    border: 0;
+    border-radius: 0;
+    background: none;
+    box-shadow: none;
+  }
+
+  dialog.viewer:is([open], .leaving) {
+    display: flex;
+    flex-direction: column;
+  }
+
+  dialog.viewer::backdrop {
+    background: var(--bg);
+  }
+
+  dialog.viewer[open]::backdrop,
+  .viewer[open] .viewer-bar {
+    animation: dim 0.28s;
+  }
+
+  .viewer img {
+    --room: calc(100dvh - 80px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+    width: min(100%, var(--width, 100%), var(--room) * var(--ratio, 1000));
+    max-height: var(--room);
+    aspect-ratio: var(--ratio, auto);
+    object-fit: contain;
+    transform-origin: 0 0;
   }
 
   /* Windows with a lot in them are pages, which come from the right. */
@@ -4103,7 +4231,10 @@ dialog .event-form {
   }
 
   dialog[open],
-  dialog[open]::backdrop {
+  dialog[open]::backdrop,
+  .viewer-bar,
+  .call-bar,
+  .incoming {
     animation: none !important;
   }
 }

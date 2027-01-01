@@ -76,6 +76,7 @@ function watchDialogs() {
           if (dialog.dispatchEvent(new Event('cancel', { cancelable: true }))) dialog.close();
         },
       }));
+    for (const { dialog } of opened) if (dialog.matches('.viewer')) grow(dialog);
     if (opened.length || known.length < layers.value.length) layers.value = [...known, ...opened];
   };
   new MutationObserver(look).observe(document.body, { subtree: true, attributeFilter: ['open'] });
@@ -181,10 +182,11 @@ export function useSlideIn<T extends HTMLElement>() {
 
 /**
  * Browsers take a window away at once when it closes. So a picture of it moves away in its place,
- * from where a finger may have moved it: down, or to the right if it is a page.
+ * from where a finger may have moved it: down, or to the right if it is a page. Pictures shrink back
+ * to where they came from.
  */
 function slideOut(dialog: HTMLDialogElement) {
-  if (!store.phone.value || still || reducedMotion.matches || dialog.matches('.viewer')) return;
+  if (!store.phone.value || still || reducedMotion.matches) return;
   const picture = dialog.cloneNode(true) as HTMLDialogElement;
   if (!picture.showPopover) return;
   const inputs = (el: Element) => [...el.querySelectorAll<HTMLInputElement>('input:not([type=file]), textarea, select')];
@@ -200,6 +202,10 @@ function slideOut(dialog: HTMLDialogElement) {
   picture.setAttribute('aria-hidden', 'true');
   picture.inert = true;
   picture.classList.add('leaving');
+  // Copies of these are empty.
+  const videos = dialog.querySelectorAll('video');
+  picture.querySelectorAll('video').forEach((video, i) => (video.srcObject = videos[i]?.srcObject ?? null));
+  for (const img of picture.querySelectorAll('img')) img.loading = 'eager';
   const isPage = dialog.matches('.page');
   if (isPage) {
     // What it was covering is there at once, also if that is something new.
@@ -211,11 +217,31 @@ function slideOut(dialog: HTMLDialogElement) {
   picture.showPopover();
   picture.scrollTop = scrolledTo.get(dialog) ?? 0;
   const timing: KeyframeAnimationOptions = { duration: SLIDE, easing: isPage ? EASING : 'cubic-bezier(0.4, 0, 0.8, 0.6)', fill: 'forwards' };
-  picture.animate([{}, { translate: isPage ? '100% 0' : '0 100%' }], timing).onfinish = () => picture.remove();
+  const small = dialog.matches('.viewer') && thumbnailPlace(dialog, picture);
+  const leaves = small
+    ? picture.querySelector('img')!.animate([{}, { transform: small }], { ...timing, easing: EASING })
+    : picture.animate([{}, { translate: isPage ? '100% 0' : '0 100%' }], timing);
+  leaves.onfinish = () => picture.remove();
+  if (small) picture.querySelector('.viewer-bar')?.animate([{ opacity: 1 }, { opacity: 0 }], timing);
   picture.animate([{ opacity: 1 }, { opacity: 0 }], { ...timing, pseudoElement: '::backdrop' });
 }
 
 let uncovering = 0;
+
+/** Lets a picture that opens come out of the small one that was tapped. */
+function grow(viewer: HTMLDialogElement) {
+  if (!store.phone.value || still || reducedMotion.matches) return;
+  const small = thumbnailPlace(viewer, viewer);
+  if (small) viewer.querySelector('img')!.animate([{ transform: small }, {}], { duration: SLIDE, easing: EASING });
+}
+
+/** What moves the picture of a viewer, or of its copy, to the small one. Nothing if that is not in view. */
+function thumbnailPlace(viewer: HTMLDialogElement, shown: HTMLElement): string | undefined {
+  const from = viewer.previousElementSibling?.querySelector('img')?.getBoundingClientRect();
+  const to = shown.querySelector('img')?.getBoundingClientRect();
+  if (!from?.width || !to?.width || from.bottom < 0 || from.top > innerHeight) return;
+  return `translate(${from.x - to.x}px, ${from.y - to.y}px) scale(${from.width / to.width})`;
+}
 
 /** Windows forget this when they close. */
 const scrolledTo = new WeakMap<Element, number>();
@@ -303,7 +329,7 @@ function letGo(dialog: HTMLDialogElement, close: boolean) {
   dialog.animate([{ translate: from }, { translate: '0 0' }], { duration: 200, easing: 'ease-out' });
 }
 
-/** Windows that do not come from the bottom. */
+/** Windows that do not leave room above them. */
 const NO_SHEET = '.viewer, .page';
 
 /** Asks the window or menu on top to close. */
@@ -337,8 +363,9 @@ function watchSheets() {
     if (pull) return end(false);
     const sheet = topWindow();
     const target = e.target as Element;
-    if (!store.phone.value || !sheet?.contains(target) || sheet.matches(NO_SHEET) || e.touches.length > 1) return;
-    if (target.closest('input, select, video') || target === document.activeElement) return;
+    if (!store.phone.value || !sheet?.contains(target) || sheet.matches('.page') || e.touches.length > 1) return;
+    const own = sheet.matches('.call-screen') ? 'input, select, .talk, .hold' : 'input, select, video';
+    if (target.closest(own) || target === document.activeElement) return;
     const { identifier: id, clientX: x, clientY: y } = e.touches[0]!;
     if (y < sheet.getBoundingClientRect().top) return;
     for (let el: Element | null = target; el && el !== sheet.parentElement; el = el.parentElement) {

@@ -6053,6 +6053,179 @@ test('on a phone, whoever mutes can unmute again', async ({ browser }) => {
   }
 });
 
+test('on a phone, the call stays at the bottom of every page, and opens from there', async ({ browser }) => {
+  const [{ page }, bob] = await Promise.all([newUserOnPhone(browser), newUser(browser, 'bob')]);
+  const errors: string[] = [];
+  page.on('pageerror', (e) => errors.push(String(e)));
+  const id = unique();
+  const shot = async (name: string) => {
+    await page.waitForTimeout(350);
+    if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/${name}.png` });
+  };
+  const list = page.getByRole('navigation', { name: 'Channels' });
+  const bar = page.getByRole('group', { name: 'Voice controls' });
+  const call = page.getByRole('dialog', { name: 'Call', exact: true });
+  await joinVoice(bob.page);
+  await bob.page.getByRole('main').getByRole('button', { name: 'Turn camera on' }).click();
+  await page.getByRole('main').getByRole('button', { name: 'Channels' }).tap();
+  await list.getByRole('button', { name: 'Lounge', exact: true }).tap();
+  await page.getByRole('button', { name: 'Join voice' }).click(HELD);
+  await expect(page.getByRole('main').getByRole('button', { name: 'Leave voice' })).toBeVisible();
+  // The call itself is there, so it needs no bar.
+  await expect(bar).toHaveCount(0);
+
+  await page.getByRole('main').getByRole('button', { name: 'Channels' }).tap();
+  await expect(bar).toContainText('Connected');
+  await shot('call-list');
+  const place = (await bar.boundingBox())!;
+  expect(Math.round(place.y + place.height)).toBe(844);
+  // Nothing is behind it.
+  const account = (await page.getByRole('button', { name: 'Sign out' }).boundingBox())!;
+  expect(account.y + account.height).toBeLessThanOrEqual(place.y);
+  await list.getByRole('button', { name: 'general', exact: true }).tap();
+  await page.getByRole('textbox', { name: /^Message #/ }).fill(`in the call ${id}`);
+  await page.getByRole('button', { name: 'Send' }).tap();
+  await shot('call-channel');
+  await bar.getByRole('button', { name: 'Mute', exact: true }).tap();
+  await expect(bar.getByRole('button', { name: 'Unmute' })).toBeVisible();
+  await expect(bob.page.getByRole('main').locator('.flags svg, .flags .icon').first()).toBeVisible();
+
+  // The whole call, which goes back into the bar with a finger, a button or the browser.
+  const { touch } = await fingerOn(page);
+  const open = async () => {
+    await bar.getByRole('button', { name: /Connected/ }).tap();
+    await page.waitForTimeout(350);
+    await expect(call).toBeVisible();
+  };
+  await open();
+  await expect(call.getByLabel(`${bob.name}'s camera`)).toBeVisible();
+  await expect.poll(() => call.locator('video').evaluate((v: HTMLVideoElement) => v.videoWidth)).toBeGreaterThan(0);
+  await shot('call-screen');
+  expect(await call.boundingBox()).toEqual({ x: 0, y: 0, width: 390, height: 844 });
+  const video = (await call.locator('video').boundingBox())!;
+  const [x, y] = [video.x + video.width / 2, video.y + 20];
+  await touch('touchStart', { x, y });
+  for (let i = 1; i <= 10; i++) {
+    await touch('touchMove', { x, y: y + i * 35 });
+    await page.waitForTimeout(16);
+  }
+  expect((await call.boundingBox())!.y).toBeGreaterThan(250);
+  await touch('touchEnd');
+  // What moves away still shows the camera.
+  expect(await page.locator('.leaving video').evaluate((v: HTMLVideoElement) => !!v.srcObject)).toBe(true);
+  await expect(call).toHaveCount(0);
+  await expect(page.locator('.leaving')).toHaveCount(0);
+  await open();
+  await call.getByRole('button', { name: 'Make the call small' }).tap();
+  await expect(call).toHaveCount(0);
+  await open();
+  await page.goBack();
+  await expect(call).toHaveCount(0);
+  await expect(message(page, `in the call ${id}`)).toBeVisible();
+
+  // The end of the call takes everything of it away.
+  await open();
+  await call.getByRole('button', { name: 'Leave voice' }).tap();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(page.locator('.leaving, .call-bar')).toHaveCount(0);
+  const composer = (await page.locator('.composer').boundingBox())!;
+  expect(composer.y + composer.height).toBeGreaterThan(780);
+
+  // Someone who calls comes from the top, and goes back there.
+  const { name } = await (await page.context().request.get('/api/me')).json();
+  await openChat(bob.page, name);
+  const found = page.evaluate(async () => {
+    const all: number[] = [];
+    while (all.length < 30) {
+      await new Promise(requestAnimationFrame);
+      const el = document.querySelector('.incoming');
+      if (el) all.push(el.getBoundingClientRect().y);
+    }
+    return all;
+  });
+  await bob.page.getByRole('button', { name: 'Call', exact: true }).click();
+  const coming = await found;
+  expect(coming[0]!).toBeLessThan(0);
+  expect(Math.round(coming.at(-1)!)).toBe(16);
+  await shot('call-incoming');
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Answer' }).tap();
+  await expect(page.locator('.incoming')).toHaveCount(0);
+  await expect(page.getByRole('main').getByRole('button', { name: 'Leave voice' })).toBeVisible();
+
+  // From elsewhere, the call leads to its conversation.
+  await page.getByRole('main').getByRole('button', { name: 'Channels' }).tap();
+  await open();
+  await call.getByRole('button', { name: 'Open the conversation' }).tap();
+  await expect(call).toHaveCount(0);
+  await expect(bar).toHaveCount(0);
+  await expect(page.getByRole('heading', { name: bob.name })).toBeVisible();
+  await page.getByRole('main').getByRole('button', { name: 'Leave voice' }).tap();
+  expect([...errors, ...bob.errors]).toEqual([]);
+});
+
+test('on a phone, pictures grow out of the small ones, and go back there', async ({ browser }) => {
+  const { page } = await newUserOnPhone(browser);
+  const errors: string[] = [];
+  page.on('pageerror', (e) => errors.push(String(e)));
+  const data = await page.evaluate(() => {
+    const canvas = Object.assign(document.createElement('canvas'), { width: 1200, height: 800 });
+    const paint = canvas.getContext('2d')!;
+    paint.fillStyle = '#c40';
+    paint.fillRect(0, 0, 1200, 800);
+    return canvas.toDataURL('image/png').split(',')[1]!;
+  });
+  const file = { name: `${unique()}.png`, mimeType: 'image/png', buffer: Buffer.from(data, 'base64') };
+  await page.locator('.composer input[type=file]').setInputFiles(file);
+  await page.getByRole('button', { name: 'Send' }).tap();
+  const small = page.getByRole('button', { name: `Open ${file.name}` });
+  await expect(small).toBeVisible();
+  await page.waitForTimeout(500);
+  await small.scrollIntoViewIfNeeded();
+  const from = (await small.locator('img').boundingBox())!;
+  const viewer = page.getByRole('dialog', { name: file.name });
+
+  /** Where the picture is in each frame while something happens. */
+  const places = async (selector: string, action: () => Promise<void>) => {
+    const found = page.evaluate(async (selector) => {
+      const all: { x: number; y: number; width: number }[] = [];
+      for (let i = 0; i < 60; i++) {
+        await new Promise(requestAnimationFrame);
+        const box = document.querySelector(selector)?.getBoundingClientRect();
+        if (box?.width) all.push({ x: box.x, y: box.y, width: box.width });
+      }
+      return all;
+    }, selector);
+    await action();
+    return found;
+  };
+  const near = (place: { x: number; y: number; width: number }) =>
+    Math.abs(place.x - from.x) + Math.abs(place.y - from.y) + Math.abs(place.width - from.width);
+
+  const growing = await places('.viewer[open] img', () => small.tap());
+  expect(near(growing[0]!)).toBeLessThan(near(growing.at(-1)!));
+  expect(growing[0]!.width).toBeLessThan(385);
+  expect(Math.round(growing.at(-1)!.width)).toBe(390);
+  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/picture.png` });
+  const shrinking = await places('.leaving img', () => page.goBack().then(() => {}));
+  expect(shrinking.length).toBeGreaterThan(3);
+  expect(near(shrinking.at(-1)!)).toBeLessThan(6);
+  await expect(page.locator('.leaving')).toHaveCount(0);
+
+  // A finger takes it down.
+  await small.tap();
+  await page.waitForTimeout(350);
+  const { touch } = await fingerOn(page);
+  await touch('touchStart', { x: 200, y: 400 });
+  for (let i = 1; i <= 10; i++) {
+    await touch('touchMove', { x: 200, y: 400 + i * 40 });
+    await page.waitForTimeout(16);
+  }
+  const back = await places('.leaving img', () => touch('touchEnd').then(() => {}));
+  expect(near(back.at(-1)!)).toBeLessThan(6);
+  await expect(viewer).toHaveCount(0);
+  expect(errors).toEqual([]);
+});
+
 test('windows open on a phone while the list of channels is hidden', async ({ browser }) => {
   const { page } = await newUserOnPhone(browser);
   const id = unique();
