@@ -2410,6 +2410,20 @@ test('people see pictures, who is there and who is writing', async ({ browser })
     expect((await ada.context.request.put('/api/me/picture', { data })).status()).toBe(status);
   }
 
+  // In a call it stays in its tile, which is wider than high, and off the name below.
+  const data = { guild_id: guild, name: 'Lounge', kind: 'voice' };
+  await ada.context.request.post('/api/channels', { data });
+  await joinVoice(ada.page);
+  const tile = ada.page.locator('.people .avatar');
+  await expect(tile.locator('img')).toBeVisible();
+  const [outer, inner] = await tile.evaluate((t) =>
+    [t, t.querySelector('img')!].map((e) => [e.clientWidth, e.clientHeight]),
+  );
+  expect(inner).toEqual(outer);
+  if (process.env.SHOTS) await ada.page.screenshot({ path: `${process.env.SHOTS}/call-picture.png` });
+  await ada.page.getByRole('button', { name: 'Leave voice' }).first().click();
+  await ada.page.getByRole('button', { name: 'general' }).click();
+
   // Writing shows, but not for oneself, and stops when the message is there.
   const writing = bob.page.getByText(`${ada.name} is typing…`);
   await ada.page.getByRole('textbox', { name: /^Message #/ }).pressSequentially('wait');

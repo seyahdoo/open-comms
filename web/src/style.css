@@ -3400,7 +3400,10 @@ dialog .event-form {
   margin-bottom: 8px;
 }
 
+/* Wider than high, while pictures are square: out of the grid, or its row grows as high as they are. */
 .people .avatar img {
+  position: absolute;
+  inset: 0;
   border-radius: 30px;
   object-fit: cover;
 }
