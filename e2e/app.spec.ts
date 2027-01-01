@@ -5538,6 +5538,74 @@ test('works on a phone-sized touch screen', async ({ browser }) => {
   await expect(page.getByRole('main').getByRole('button', { name: 'Leave voice' })).toBeInViewport();
 });
 
+test('the history of a guild is not new to those who join it', async ({ browser }) => {
+  const [ada, bob] = await Promise.all([newUser(browser, 'ada'), newUser(browser, 'bob')]);
+  const name = `Old ${unique()}`;
+  const guild = await createGuild(ada, name);
+  // Ids only tell seconds apart.
+  await ada.page.waitForTimeout(1100);
+  await say(ada.page, '@everyone long ago');
+  await expect(message(ada.page, '@everyone long ago')).toBeVisible();
+  const invite = await inviteTo(ada.context, guild);
+  expect((await bob.context.request.post('/api/guilds/join', { data: { invite } })).status()).toBe(200);
+  const button = bob.page.getByRole('navigation', { name: 'Guilds' }).getByRole('button', { name });
+  await expect(button).toBeVisible();
+  const news = async () => {
+    const all = await (await bob.context.request.get('/api/channels')).json();
+    return all.filter((c: any) => c.guild_id === guild).map((c: any) => c.news + c.pings);
+  };
+  expect((await news()).every((n: number) => n === 0)).toBe(true);
+  await say(ada.page, '@everyone just now');
+  await expect(button).toContainText('1');
+});
+
+test('a message has a limit of different reactions', async ({ browser }) => {
+  const ada = await newUser(browser, 'ada');
+  const channels = await (await ada.context.request.get('/api/channels')).json();
+  const { id: channel } = channels.find((c: any) => c.name === 'general');
+  const post = await ada.context.request.post(`/api/channels/${channel}/messages`, { data: { body: 'react' } });
+  const { id } = await post.json();
+  const url = (n: number) =>
+    `/api/messages/${id}/reactions/${encodeURIComponent(String.fromCodePoint(0x1f400 + n))}`;
+  const react = async (n: number) => (await ada.context.request.put(url(n))).status();
+  const all = await Promise.all(Array.from({ length: 25 }, (_, n) => react(n)));
+  expect(all.filter((status) => status === 204)).toHaveLength(20);
+  const taken = all.indexOf(204);
+  const refused = all.indexOf(400);
+  // Those that are there can still be joined, and taking one back makes room.
+  expect(await react(taken)).toBe(204);
+  expect((await ada.context.request.delete(url(taken))).status()).toBe(204);
+  expect(await react(refused)).toBe(204);
+  expect(await react(taken)).toBe(400);
+});
+
+test('deleting a message that is new takes it out of the count', async ({ browser }) => {
+  const [ada, bob] = await Promise.all([newUser(browser, 'ada'), newUser(browser, 'bob')]);
+  await openChat(ada.page, bob.name);
+  const count = bob.page.getByRole('button', { name: 'Direct messages' });
+  for (const text of ['one', 'two', 'three']) await say(ada.page, text);
+  await expect(count).toContainText('3');
+  ada.page.on('dialog', (d) => d.accept());
+  await act(ada.page, 'two', 'Delete');
+  await expect(count).toContainText('2');
+});
+
+test('the app is sent compressed, and its parts are kept by browsers', async ({ browser }) => {
+  const context = await browser.newContext();
+  contexts.push(context);
+  const start = await context.request.get('/');
+  expect(start.headers()['cache-control']).toBe('no-cache');
+  const script = /src="(\/assets\/[^"]+\.js)"/.exec(await start.text())![1]!;
+  const loaded = await context.request.get(script, { headers: { 'accept-encoding': 'gzip' } });
+  expect(loaded.headers()['content-encoding']).toBe('gzip');
+  expect(loaded.headers()['content-type']).toContain('javascript');
+  expect(loaded.headers()['cache-control']).toContain('immutable');
+  // Not the page instead, which a browser would keep under this name.
+  const gone = await context.request.get('/assets/gone.js');
+  expect(gone.status()).toBe(404);
+  expect(gone.headers()['cache-control']).toBeUndefined();
+});
+
 test('windows open on a phone while the list of channels is hidden', async ({ browser }) => {
   const { page } = await newUserOnPhone(browser);
   const id = unique();
@@ -5553,9 +5621,51 @@ test('windows open on a phone while the list of channels is hidden', async ({ br
   await expect(page.getByRole('button', { name: 'Guild: Open Comms' })).not.toBeInViewport();
 });
 
-async function newUserOnPhone(browser: Browser) {
+test('windows fit on a narrow phone', async ({ browser }) => {
+  const { page, context } = await newUserOnPhone(browser, { width: 360, height: 640 });
+  // Long names must not make them wider.
+  const post = async (url: string, data: object) => (await context.request.post(url, { data })).json();
+  const { id: guild_id } = await post('/api/guilds', { name: 'Narrow' });
+  for (const kind of ['text', 'voice']) {
+    await post('/api/channels', { guild_id, name: `a-${kind}-channel-with-a-very-long-name`, kind });
+  }
+  await post(`/api/guilds/${guild_id}/groups`, { name: 'Those who look after everything in here' });
+  await page.getByRole('button', { name: 'Channels' }).tap();
+  await page.getByRole('button', { name: 'Narrow', exact: true }).tap();
+  await page.getByRole('button', { name: /a-text-channel/ }).tap();
+  const fits = async (name: string) => {
+    const dialog = page.getByRole('dialog', { name, exact: true });
+    await expect(dialog).toBeVisible();
+    if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/narrow-${name}.png` });
+    expect(await dialog.evaluate((el) => el.scrollWidth - el.clientWidth), name).toBe(0);
+    return dialog;
+  };
+  await page.getByRole('button', { name: 'Search' }).tap();
+  const search = await fits('Search');
+  await expect(search.getByLabel('Where')).toBeInViewport({ ratio: 1 });
+  await search.getByRole('button', { name: 'Filters' }).tap();
+  await expect(search.getByLabel('First day')).toBeVisible();
+  await fits('Search');
+  await search.getByRole('button', { name: 'Close' }).tap();
+
+  await page.getByRole('button', { name: 'Channels' }).tap();
+  await page.getByRole('button', { name: /^Events/ }).tap();
+  const events = page.getByRole('dialog', { name: 'Events' });
+  await events.getByRole('button', { name: 'New event' }).tap();
+  await expect(events.getByLabel('Start')).toBeVisible();
+  await fits('Events');
+  await events.getByRole('button', { name: 'Back' }).tap();
+  await events.getByRole('button', { name: 'Close' }).tap();
+
+  await page.getByRole('button', { name: 'Guild: Narrow' }).tap();
+  await expect(page.getByLabel('File for a new sound')).toBeVisible();
+  const settings = await fits('Guild');
+  await settings.getByRole('button', { name: 'Close' }).tap();
+});
+
+async function newUserOnPhone(browser: Browser, viewport = { width: 390, height: 844 }) {
   const context = await browser.newContext({
-    viewport: { width: 390, height: 844 },
+    viewport,
     hasTouch: true,
     isMobile: true,
   });
@@ -5565,5 +5675,6 @@ async function newUserOnPhone(browser: Browser) {
   await page.getByLabel('Name').fill(`phone-${unique()}`);
   await page.getByLabel('Password').fill(PASSWORD);
   await page.getByRole('button', { name: 'Create account' }).tap();
-  return { page };
+  await expect(page.getByRole('main').getByRole('button', { name: 'Channels' })).toBeVisible();
+  return { page, context };
 }
