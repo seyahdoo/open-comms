@@ -3780,12 +3780,12 @@ dialog .event-form {
     box-shadow: 0 0 24px #0003;
   }
 
-  .under {
+  :where(.sidebar, .content, .posts-page, .post-page).under {
     translate: -25%;
     visibility: hidden;
   }
 
-  .off {
+  :where(.sidebar, .content, .posts-page, .post-page).off {
     translate: 100%;
     visibility: hidden;
   }

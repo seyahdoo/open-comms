@@ -6040,6 +6040,19 @@ test('on a phone, settings and search are pages that come from the right', async
   expect(errors).toEqual([]);
 });
 
+test('on a phone, whoever mutes can unmute again', async ({ browser }) => {
+  const { page } = await newUserOnPhone(browser);
+  await page.getByRole('main').getByRole('button', { name: 'Channels' }).tap();
+  await page.getByRole('button', { name: 'Lounge', exact: true }).tap();
+  await page.getByRole('button', { name: 'Join voice' }).click(HELD);
+  const call = page.getByRole('main');
+  for (const [on, off] of [['Mute', 'Unmute'], ['Deafen', 'Undeafen']] as const) {
+    await call.getByRole('button', { name: on, exact: true }).tap();
+    await call.getByRole('button', { name: off, exact: true }).tap();
+    await expect(call.getByRole('button', { name: on, exact: true })).toBeVisible();
+  }
+});
+
 test('windows open on a phone while the list of channels is hidden', async ({ browser }) => {
   const { page } = await newUserOnPhone(browser);
   const id = unique();
