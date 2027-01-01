@@ -7,6 +7,7 @@ import { ChannelIcon, ChannelSettings, PinnedMessages, Topic } from './channel';
 import { CallButton, CallPanel, IncomingCalls } from './call';
 import * as device from './device';
 import { Conversations, NewChat, NoConversation } from './direct';
+import { Dragged } from './drag';
 import { ForumChannel } from './forum';
 import { ForwardDialog } from './forward';
 import { GuildHeader, GuildRail, Invite, NoGuild } from './guilds';
@@ -58,6 +59,7 @@ function Main() {
       <IncomingCalls />
       <JumpDialog />
       <PersonDialog />
+      <Dragged />
       <div class="scrim" onClick={() => (menuOpen.value = false)} />
       <main class="content">
         <header>

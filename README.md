@@ -193,7 +193,8 @@ guilds have none.
 People who moderate calls find more behind the names of others: muting someone for everyone, moving them to another
 voice channel, and disconnecting them. Being muted lasts until a moderator undoes it, also after joining again or a
 restart. Someone who was disconnected can join again; to keep them out, time them out or change
-who may join calls.
+who may join calls. To move someone, they can also drag them to another voice channel in the list of channels. On a touch
+screen, rest the finger on the person for a moment first.
 
 ### Later
 
@@ -672,6 +673,7 @@ For another server, change `src/server.ts`, or set `OPEN_COMMS_SERVER` to its ad
 | `web/src/text.tsx` | A text channel: messages, replies and the input |
 | `web/src/forum.tsx` | A forum: its posts, and one of them |
 | `web/src/tags.tsx` | The tags of a forum and its posts |
+| `web/src/drag.tsx` | Dragging people in calls to another voice channel |
 | `web/src/inbox.tsx` | The page with everything unread and all mentions |
 | `web/src/jump.tsx` | Going to a channel or person by name |
 | `web/src/person.tsx` | What others see of someone when they click the name |
