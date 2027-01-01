@@ -5671,6 +5671,17 @@ test('on a phone, channels lie on top of the list, and going back uncovers it', 
   await page.goBack();
   await expect(list).toBeVisible();
 
+  // And forward again, but not to windows that were closed.
+  await page.goForward();
+  await expect(title('general')).toBeVisible();
+  await expect(list).toBeHidden();
+  await page.goForward();
+  await page.waitForTimeout(300);
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(title('general')).toBeVisible();
+  await back.tap();
+  await expect(list).toBeVisible();
+
   // What was closed by hand needs no going back any more.
   await channel('Lounge').tap();
   await page.getByRole('button', { name: 'Search' }).tap();
@@ -5712,6 +5723,13 @@ test('on a phone, channels lie on top of the list, and going back uncovers it', 
   await expect.poll(news).toBe(0);
   await page.getByRole('main').getByRole('button', { name: 'Inbox' }).tap();
   await expect(title('Inbox')).toBeVisible();
+  await page.goBack();
+  await expect(list).toBeVisible();
+  await page.goForward();
+  await expect(title('Inbox')).toBeVisible();
+  await page.goForward();
+  await expect(title(text.name)).toBeVisible();
+  await page.goBack();
   await page.goBack();
   await expect(list).toBeVisible();
 
@@ -5765,6 +5783,20 @@ test('on a phone, pages follow a finger to the right', async ({ browser }) => {
   await expect(page.getByRole('main')).toHaveCount(0);
   await expect.poll(() => page.evaluate(() => history.state?.depth ?? 0)).toBe(0);
 
+  // To the left, the channel comes back, also from a list that was changed.
+  await page.waitForTimeout(400);
+  await page.getByRole('button', { name: 'Direct messages' }).tap();
+  await swipe(330, 130);
+  expect(await at('.channel-page')).toBe(200);
+  await touch('touchEnd');
+  await expect(page.getByRole('heading', { name: 'general', exact: true })).toBeVisible();
+  await expect(list).toBeHidden();
+  await page.waitForTimeout(400);
+  expect(await at('.channel-page')).toBe(0);
+  await swipe(60, 300);
+  await touch('touchEnd');
+  await expect(page.getByRole('button', { name: 'Guild: Open Comms' })).toBeVisible();
+
   // The post of a forum lies on top of the posts, which stay where they were.
   const all = await (await context.request.get('/api/guilds')).json();
   const own = await context.request.post('/api/guilds', { data: { name: `Forum ${unique()}` } });
@@ -5791,6 +5823,12 @@ test('on a phone, pages follow a finger to the right', async ({ browser }) => {
   await touch('touchEnd');
   await expect(page.locator('.post-page')).toHaveCount(0);
   expect(await scrolled()).toBe(before);
+  await swipe(330, 100);
+  await touch('touchEnd');
+  await expect(page.getByRole('heading', { name: 'Idea 2.' })).toBeVisible();
+  await page.waitForTimeout(400);
+  await page.getByRole('button', { name: 'All posts' }).tap();
+  await expect(page.locator('.post-page')).toHaveCount(0);
   await page.getByRole('button', { name: /Idea 2\./ }).tap();
   await page.getByRole('button', { name: 'All posts' }).tap();
   await expect(page.locator('.post-page')).toHaveCount(0);

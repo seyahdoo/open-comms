@@ -16,7 +16,7 @@ import { Inbox } from './inbox';
 import { JumpButton, JumpDialog } from './jump';
 import { TimeDialog } from './later';
 import { NotificationChoice } from './mention';
-import { goBack, useArrival, useLayer } from './nav';
+import { goBack, useArrival, useLayer, useSlideIn } from './nav';
 import { PersonDialog } from './person';
 import { SearchButton } from './search';
 import { ResetPassword, resetCode, SignIn } from './sign-in';
@@ -81,9 +81,10 @@ function PageHeader({ back, title, children }: { back: string; title: ComponentC
 }
 
 function InboxPage() {
+  const page = useSlideIn<HTMLElement>();
   const place = store.menuOpen.value ? 'off' : store.inboxOpen.value ? '' : 'under';
   return (
-    <main class={`content inbox-page ${place}`}>
+    <main ref={page} class={`content inbox-page ${place}`}>
       <PageHeader
         back="Channels"
         title={

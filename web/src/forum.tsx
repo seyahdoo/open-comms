@@ -1,12 +1,13 @@
 // Channels whose messages are posts with a title. People talk below each post.
 
 import { useSignal } from '@preact/signals';
+import type { ComponentChildren } from 'preact';
 import { useLayoutEffect, useRef } from 'preact/hooks';
 import type { Channel, Message, NewMessage, PostSort } from './api';
 import { plain } from './format';
 import { Icon } from './icons';
 import { SlowMode } from './moderation';
-import { useLeaving } from './nav';
+import { useLeaving, useSlideIn } from './nav';
 import { Avatar, Typing } from './profile';
 import * as store from './store';
 import { PostTags, PostTagsBar, TagChoice } from './tags';
@@ -24,14 +25,23 @@ export function ForumChannel({ channel }: { channel: Channel }) {
           </div>
         )}
         {shown && (
-          <div key={shown.id} class={`post-page ${leaving ? 'off' : ''}`}>
+          <PostPage key={shown.id} leaving={leaving}>
             <Post channel={channel} post={shown} />
-          </div>
+          </PostPage>
         )}
       </div>
       <SlowMode channel={channel} />
       <Typing channel={channel.id} />
     </>
+  );
+}
+
+function PostPage({ leaving, children }: { leaving: boolean; children: ComponentChildren }) {
+  const page = useSlideIn<HTMLDivElement>();
+  return (
+    <div ref={page} class={`post-page ${leaving ? 'off' : ''}`}>
+      {children}
+    </div>
   );
 }
 

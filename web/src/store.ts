@@ -52,6 +52,10 @@ export const selected = computed(() => channels.value.find((c) => c.id === selec
 export const inboxOpen = signal(false);
 /** On phones, whether the open channel lies on top of the inbox, where it was opened. */
 export const fromInbox = signal(false);
+/** What going back left on phones: the page on the list, a channel on the inbox, or a post. */
+type Left = 'page' | 'channel' | { post: string };
+/** What going forward opens again, the next one last. */
+export const ahead = signal<readonly Left[]>([]);
 /** What is new everywhere, while the inbox is open. */
 export const inbox = signal<Unread[] | null>(null);
 /** The channel that is on screen. */
@@ -501,6 +505,7 @@ export function signedOut() {
     inboxOpen.value = false;
     fromInbox.value = false;
     listed.value = null;
+    ahead.value = [];
     inbox.value = null;
     inDirect.value = false;
     menuOpen.value = false;
@@ -543,6 +548,7 @@ export async function select(id: string, keepMenu = false, at?: string) {
     if (!keepMenu) menuOpen.value = false;
     inboxOpen.value = false;
     listed.value = null;
+    ahead.value = [];
     postTag.value = null;
     selectedId.value = id;
     if (selected.value) inDirect.value = selected.value.guild_id === null;
@@ -608,15 +614,51 @@ function showList(guild: string | null) {
 /** On phones, goes from a channel or the inbox back to where it was opened. */
 export function leavePage() {
   batch(() => {
+    ahead.value = [...ahead.value, fromInbox.value && !inboxOpen.value ? 'channel' : 'page'];
     if (fromInbox.value && !inboxOpen.value) inboxOpen.value = true;
     else menuOpen.value = true;
     fromInbox.value = false;
   });
 }
 
+/** What going forward would open, if it still exists. */
+export function nextPage(): Left | undefined {
+  const next = ahead.value.at(-1);
+  if (next === undefined) return undefined;
+  if (typeof next === 'object') return messages.value.some((m) => m.id === next.post) ? next : undefined;
+  return selected.value || (next === 'page' && inboxOpen.value) ? next : undefined;
+}
+
+/** On phones, opens again what going back has left. */
+export function reopenPage() {
+  const next = nextPage();
+  if (!next) return;
+  batch(() => {
+    ahead.value = ahead.value.slice(0, -1);
+    if (typeof next === 'object') {
+      openPostId.value = next.post;
+      return;
+    }
+    if (next === 'channel') {
+      inboxOpen.value = false;
+      fromInbox.value = true;
+    }
+    menuOpen.value = false;
+    listed.value = null;
+    if (selected.value) inDirect.value = selected.value.guild_id === null;
+    const id = shownId.value;
+    if (!id) return;
+    readUntil.value = unread.value.has(id) ? (lastRead.get(id) ?? null) : null;
+    keptUnread = null;
+  });
+  if (typeof next === 'object') void openThread(next.post);
+  markRead();
+}
+
 narrow.addEventListener('change', () => {
   batch(() => {
     phone.value = narrow.matches;
+    ahead.value = [];
     menuOpen.value = false;
     fromInbox.value = false;
     listed.value = null;
@@ -669,6 +711,7 @@ export function openInbox() {
   batch(() => {
     menuOpen.value = false;
     fromInbox.value = false;
+    ahead.value = [];
     inboxOpen.value = true;
   });
 }
@@ -813,6 +856,7 @@ function leaveChannel({ guild_id }: Channel) {
       listed.value = guilds.value.find((g) => g.id === guild_id)?.id ?? guilds.value[0]?.id ?? null;
     }
     selectedId.value = null;
+    ahead.value = [];
     clearMessages();
   });
 }
@@ -877,6 +921,7 @@ export async function listPosts(sort: PostSort, tag: string | null) {
 }
 
 export async function openPost(id: string) {
+  ahead.value = [];
   openPostId.value = id;
   await openThread(id);
 }
@@ -887,6 +932,7 @@ export const openPostOf = () => messages.value.find((m) => m.id === openPostId.v
 export function closePost() {
   const id = openPostId.value;
   openPostId.value = null;
+  if (id && phone.value) ahead.value = [...ahead.value, { post: id }];
   // On phones, it can still be seen while it moves away.
   if (id) setTimeout(() => openPostId.value !== id && closeThread(id), phone.value ? 300 : 0);
 }
