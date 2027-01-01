@@ -1184,6 +1184,22 @@ async fn set_read(
 pub struct NewChannel {
     guild_id: String,
     name: String,
+/// What was written in a guild before someone joined it is not news to them. This also holds for
+/// channels that they only get to see later.
+pub async fn read_all(
+    db: &Database,
+    user: ObjectId,
+    guild: ObjectId,
+) -> mongodb::error::Result<()> {
+    let mut all = channels(db).find(doc! { "guild_id": guild }).await?;
+    while let Some(channel) = all.try_next().await? {
+        if let Some(last) = channel.last_message {
+            set_read(db, user, channel._id, last).await?;
+        }
+    }
+    Ok(())
+}
+
     kind: ChannelKind,
     /// Empty for none.
     #[serde(default)]

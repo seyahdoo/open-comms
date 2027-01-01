@@ -1477,6 +1477,7 @@ async fn add_member(app: &App, user: ObjectId, id: ObjectId) -> Result<Guild> {
         .await?;
     own_if_first(&app.db, user, id).await?;
     chat::update_audiences(app, id).await?;
+    chat::read_all(&app.db, user, id).await?;
     let guild = Guild::from(find(&app.db, id).await?);
     app.bus.publish(Event::Joined {
         user,
