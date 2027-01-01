@@ -28,7 +28,7 @@ use str0m::{
     net::{Protocol, Receive},
 };
 use tokio::{net::UdpSocket, sync::mpsc};
-use tracing::{debug, info, warn};
+use tracing::{debug, error, info, warn};
 
 use crate::{
     auth::User,
@@ -209,9 +209,12 @@ pub async fn start(
         peers: HashMap::new(),
         events: VecDeque::new(),
     };
+    let relay = tokio::spawn(sfu.run(rx));
     tokio::spawn(async move {
-        sfu.run(rx).await;
-        // Without the relay the server would look healthy but have no voice.
+        // Without the relay the server would look healthy but have no voice. It is waited for from
+        // outside, because a panic ends only the task that it happens in.
+        let end = relay.await;
+        error!("the voice relay stopped: {end:?}");
         std::process::exit(1);
     });
     Ok(SfuHandle { commands, rooms })
