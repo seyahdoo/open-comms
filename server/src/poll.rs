@@ -154,6 +154,7 @@ pub async fn vote(
         "input": "$poll.votes",
         "cond": { "$ne": ["$$this.user_id", user.id] },
     } };
+    let _turn = chat::turn(id).await;
     let changed = chat::messages(&app.db)
         .find_one_and_update(
             doc! {
@@ -186,6 +187,7 @@ pub async fn close(
         return Ok(StatusCode::NO_CONTENT);
     }
     let end = doc! { "$set": { "poll.closes_at": DateTime::now() } };
+    let _turn = chat::turn(id).await;
     let message = chat::change_message(&app, id, Some(user.id), end).await?;
     chat::show_message(&app, channel.audience(), message);
     Ok(StatusCode::NO_CONTENT)
