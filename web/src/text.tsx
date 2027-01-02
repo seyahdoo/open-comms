@@ -12,7 +12,7 @@ import { FormatBar, Formatted, formatKey } from './format';
 import { Icon } from './icons';
 import { askTime, remind, when } from './later';
 import { useSuggestions } from './mention';
-import { Menu, Sheet } from './menu';
+import { Menu, Popup, Sheet } from './menu';
 import { SlowMode, whyNot } from './moderation';
 import { PollButton, PollView } from './poll';
 import { Previews } from './previews';
@@ -341,15 +341,23 @@ export function MessageRow({ message, children }: { message: Message; children?:
               </button>
             )}
             {canReact && (
-              <button
-                class="icon-button"
-                aria-label="Add reaction"
-                title="Add reaction"
-                aria-expanded={picking.value}
-                onClick={() => (picking.value = !picking.value)}
+              <Popup
+                open={picking.value && !store.phone.value}
+                onClose={() => (picking.value = false)}
+                button={
+                  <button
+                    class="icon-button"
+                    aria-label="Add reaction"
+                    title="Add reaction"
+                    aria-expanded={picking.value}
+                    onClick={() => (picking.value = !picking.value)}
+                  >
+                    <Icon name="smile" />
+                  </button>
+                }
               >
-                <Icon name="smile" />
-              </button>
+                <ReactionPicker channel={channel} onPick={react} />
+              </Popup>
             )}
             <Menu label="More" icon="more">
               {message.author_id === mine && canWrite && (!message.poll || message.title !== null) && (
@@ -410,15 +418,11 @@ export function MessageRow({ message, children }: { message: Message; children?:
             </Menu>
           </div>
         </div>
-        {picking.value &&
-          canReact &&
-          (store.phone.value ? (
-            <Sheet label="Add reaction" onClose={() => (picking.value = false)}>
-              <ReactionPicker channel={channel} onPick={react} />
-            </Sheet>
-          ) : (
+        {picking.value && canReact && store.phone.value && (
+          <Sheet label="Add reaction" onClose={() => (picking.value = false)}>
             <ReactionPicker channel={channel} onPick={react} />
-          ))}
+          </Sheet>
+        )}
         {message.reactions.length > 0 && (
           <div class="reactions">
             {message.reactions.map((r) => (

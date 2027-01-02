@@ -3036,6 +3036,73 @@ test('people can vote in polls', async ({ browser }) => {
   expect([...ada.errors, ...bob.errors].filter((e) => !e.includes('400 (Bad Request)'))).toEqual([]);
 });
 
+test('on a computer, reactions grow out of their button and shrink back into it', async ({ browser }) => {
+  const ada = await newUser(browser, 'Ada');
+  const { page, errors } = ada;
+  await createGuild(ada, `Grow ${unique()}`);
+  const box = page.getByRole('textbox', { name: /^Message #/ });
+  for (const text of ['first', 'last']) {
+    for (let i = 0; i < (text === 'last' ? 14 : 1); i++) {
+      await box.fill(text === 'last' && i < 13 ? `between ${i}` : text);
+      await box.press('Enter');
+      await expect(box).toHaveValue('');
+    }
+  }
+  const picker = page.getByRole('group', { name: 'Reactions' });
+  for (const text of ['last', 'first']) {
+    const own = page.locator('article').filter({ has: page.getByText(text, { exact: true }) }).locator('.message-own');
+    await own.hover();
+    const button = own.getByRole('button', { name: 'Add reaction' });
+    const around = (await button.boundingBox())!;
+    const middle = [around.x + around.width / 2, around.y + around.height / 2];
+    /** How wide it is in every frame, and how far its corners are from the button in the smallest. */
+    const watch = async (action: () => Promise<void>) => {
+      const found = page.evaluate(async () => {
+        const all: { x: number; y: number; width: number; height: number }[] = [];
+        for (let i = 0; i < 40; i++) {
+          await new Promise(requestAnimationFrame);
+          const rect = document.querySelector('.popup-box')?.getBoundingClientRect();
+          if (rect) all.push(rect.toJSON());
+        }
+        return all;
+      });
+      await action();
+      return found;
+    };
+    const near = (r: { x: number; y: number; width: number; height: number }, share: number) => {
+      // All of it is on a line between the button and where it ends up.
+      expect(Math.abs(r.x + r.width / 2 - middle[0]!)).toBeLessThan(360 * share + 2);
+      expect(Math.abs(r.y + r.height / 2 - middle[1]!)).toBeLessThan(200 * share + 2);
+    };
+    const growing = await watch(() => button.click());
+    const full = growing.at(-1)!;
+    expect(growing[0]!.width).toBeLessThan(full.width);
+    near(growing[0]!, growing[0]!.width / full.width);
+    await expect(picker).toBeInViewport({ ratio: 1 });
+    // Nothing of it is cut off where messages scroll.
+    const list = (await page.locator('.messages').first().boundingBox())!;
+    expect(full.y).toBeGreaterThanOrEqual(list.y);
+    expect(full.y + full.height).toBeLessThanOrEqual(list.y + list.height);
+    expect(full.x + full.width).toBeLessThanOrEqual(list.x + list.width);
+    if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/grow-${text}.png` });
+
+    const shrinking = await watch(() => page.keyboard.press('Escape'));
+    near(shrinking.at(-1)!, shrinking.at(-1)!.width / full.width);
+    await expect(picker).toHaveCount(0);
+
+    await own.hover();
+    await button.click();
+    await box.click();
+    await expect(picker).toHaveCount(0);
+    await own.hover();
+    await button.click();
+    await picker.getByRole('button', { name: '🎉' }).click();
+    await expect(picker).toHaveCount(0);
+    await expect(page.getByRole('button', { name: '🎉 1' })).toHaveCount(text === 'last' ? 1 : 2);
+  }
+  expect(errors).toEqual([]);
+});
+
 test('votes and reactions at the same moment all reach everyone', async ({ browser }) => {
   const { people, guild } = await newCrew(browser, 'ada', 'bob');
   const [ada, bob] = people as [Person, Person];

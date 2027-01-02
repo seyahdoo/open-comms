@@ -1594,6 +1594,17 @@ dialog h2 {
   position: relative;
 }
 
+.popup {
+  position: relative;
+}
+
+/* Its place comes from menu.tsx. */
+.popup-box {
+  position: absolute;
+  z-index: 1;
+  width: max-content;
+}
+
 .menu-list {
   position: absolute;
   z-index: 1;
@@ -2428,7 +2439,7 @@ p.gone {
   opacity: 1;
 }
 
-.message-actions:has(.menu.open) {
+.message-actions:has(.menu.open, .popup-box) {
   z-index: 1;
   opacity: 1;
 }
@@ -2437,11 +2448,11 @@ p.gone {
   display: flex;
   flex-wrap: wrap;
   max-width: 344px;
-  margin: 8px 0 4px;
   padding: 6px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
+  border: 2px solid var(--rim);
+  border-radius: 16px;
   background: var(--raised);
+  box-shadow: 0 6px 24px #0003;
 }
 
 .emoji {
@@ -4163,10 +4174,10 @@ dialog .event-form {
   dialog .picker {
     max-width: none;
     max-height: none;
-    margin: 0;
     padding: 0;
     border: 0;
     background: none;
+    box-shadow: none;
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(48px, 1fr));
   }

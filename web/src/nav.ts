@@ -160,7 +160,7 @@ function withoutMoving() {
   }, 100);
 }
 
-const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+export const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
 
 /** Whether a window that is a page is on top or just leaving, so that what is below need not move. */
 const covered = () => layers.value.some((l) => l.dialog?.matches('.page')) || !!find('.page.leaving');
