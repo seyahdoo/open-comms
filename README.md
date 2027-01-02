@@ -365,6 +365,11 @@ guild together. Everyone in a group chat can name it and add people, who can the
 written before. Only the people in a conversation can see it, in the app; whoever runs the server can
 read the database.
 
+The cross next to a conversation in the list closes it; on phones, open it and choose "Close conversation" behind
+the button with three dots. It is then no longer in the list, on all devices of whoever closed it. Nothing is deleted,
+and the others do not notice. It comes back when somebody writes in it, or when it is opened again with "New
+message", "Jump to…" or the search. Closing a group chat is not leaving it: its messages still arrive.
+
 ### The app for Android
 
 It shows the same app as the browser and adds what phones do not let web apps do:

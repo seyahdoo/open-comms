@@ -1525,6 +1525,113 @@ test('two people can write to each other in private', async ({ browser }) => {
   expect([...ada.errors, ...bob.errors, ...eve.errors]).toEqual([]);
 });
 
+test('a conversation can be closed, and comes back with the next message', async ({ browser }) => {
+  const [ada, bob, cem] = (await Promise.all(['ada', 'bob', 'cem'].map((n) => newUser(browser, n)))) as [Person, Person, Person];
+  const id = unique();
+  const listed = (page: Page, name: string) => page.locator('.conversation').filter({ hasText: name });
+  const title = (page: Page, name: string) => page.getByRole('main').getByRole('heading', { name, exact: true });
+  const close = async (page: Page, name: string) => {
+    await listed(page, name).hover();
+    await listed(page, name).getByRole('button', { name: `Close ${name}` }).click();
+  };
+  await openChat(ada.page, cem.name);
+  await say(ada.page, `hi ${id}`);
+  await openChat(ada.page, bob.name);
+  await say(ada.page, `psst ${id}`);
+  await expect(message(ada.page, `psst ${id}`)).toBeVisible();
+  await bob.page.getByRole('button', { name: 'Direct messages' }).click();
+  await expect(message(bob.page, `psst ${id}`)).toBeVisible();
+
+  // It is gone on all devices, and another one opens in its place. Bob still has it.
+  const second = await ada.context.newPage();
+  await second.goto('/');
+  await expect(title(second, bob.name)).toBeVisible();
+  await listed(ada.page, bob.name).hover();
+  if (process.env.SHOTS) await ada.page.screenshot({ path: `${process.env.SHOTS}/close.png` });
+  await close(ada.page, bob.name);
+  for (const page of [ada.page, second]) {
+    await expect(listed(page, bob.name)).toHaveCount(0);
+    await expect(title(page, cem.name)).toBeVisible();
+  }
+  await second.close();
+  await ada.page.reload();
+  await expect(title(ada.page, cem.name)).toBeVisible();
+  await expect(listed(ada.page, bob.name)).toHaveCount(0);
+  await expect(listed(bob.page, ada.name)).toHaveCount(1);
+
+  // A new message brings it back, as unread.
+  await say(bob.page, `back ${id}`);
+  await expect(listed(ada.page, bob.name).locator('.channel')).toHaveClass(/unread/);
+  // Closing counts as reading, also without opening it.
+  await close(ada.page, bob.name);
+  await expect(listed(ada.page, bob.name)).toHaveCount(0);
+  const chat = async () =>
+    (await (await ada.context.request.get('/api/channels')).json()).find(
+      (c: any) => c.kind === 'direct' && c.members.some((m: any) => m.name === bob.name),
+    );
+  await expect.poll(chat).toMatchObject({ closed: true, unread: false });
+
+  // So does opening it again, with everything still there.
+  await openChat(ada.page, bob.name);
+  await expect(message(ada.page, `psst ${id}`)).toBeVisible();
+  await expect(listed(ada.page, bob.name)).toHaveCount(1);
+  await expect.poll(chat).toMatchObject({ closed: false });
+
+  // Whoever closes it without having seen the newest message keeps it.
+  const { id: channel, last_message } = await chat();
+  const closing = (who: Person, where: string, message_id: string) =>
+    who.context.request.put(`/api/channels/${where}/closed`, { data: { message_id } });
+  await say(bob.page, `quick ${id}`);
+  await expect(message(ada.page, `quick ${id}`)).toBeVisible();
+  expect((await closing(ada, channel, last_message)).status()).toBe(204);
+  expect(await chat()).toMatchObject({ closed: false });
+  await expect(listed(ada.page, bob.name)).toHaveCount(1);
+  // Nobody can do it for others, or with a channel of a guild.
+  expect((await closing(cem, channel, last_message)).status()).toBe(404);
+  const text = await textIn(ada, await firstGuild(ada.context));
+  expect((await closing(ada, text, last_message)).status()).toBe(400);
+
+  // The last one, and one without messages.
+  await close(ada.page, bob.name);
+  await close(ada.page, cem.name);
+  await expect(ada.page.getByText('Write to someone from your guilds')).toBeVisible();
+  await openChat(cem.page, bob.name);
+  await close(cem.page, bob.name);
+  await expect(listed(cem.page, bob.name)).toHaveCount(0);
+  await cem.page.reload();
+  await cem.page.getByRole('button', { name: 'Direct messages' }).click();
+  await expect(listed(cem.page, ada.name)).toHaveCount(1);
+  await expect(listed(cem.page, bob.name)).toHaveCount(0);
+  expect([...ada.errors, ...bob.errors, ...cem.errors]).toEqual([]);
+});
+
+test('on a phone, a conversation is closed from its menu', async ({ browser }) => {
+  const bob = await newUser(browser, 'bob');
+  const { page, context } = await newUserOnPhone(browser);
+  const id = unique();
+  const made = await context.request.post('/api/chats', { data: { people: [await idOf(bob)] } });
+  const chat = (await made.json()).id;
+  await context.request.post(`/api/channels/${chat}/messages`, { data: { body: `psst ${id}` } });
+  await page.getByRole('main').getByRole('button', { name: 'Channels' }).tap();
+  await page.getByRole('button', { name: 'Direct messages' }).tap();
+  const row = page.locator('.conversation').filter({ hasText: bob.name });
+  await row.tap();
+  await expect(page.getByText(`psst ${id}`)).toBeVisible();
+  await page.getByRole('button', { name: 'More about this channel' }).tap();
+  await page.waitForTimeout(400);
+  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/close-phone.png` });
+  await page.getByRole('button', { name: 'Close conversation' }).tap();
+  await expect(page.getByRole('navigation', { name: 'Channels' }).getByText('Write to someone from your guilds')).toBeVisible();
+  await expect(row).toHaveCount(0);
+  // Typing the name finds it again.
+  await page.getByRole('button', { name: 'Jump to…' }).tap();
+  await page.getByRole('combobox').fill(bob.name);
+  await page.getByRole('option', { name: bob.name }).tap();
+  await expect(page.getByText(`psst ${id}`)).toBeVisible();
+  await page.getByRole('main').getByRole('button', { name: 'Channels' }).tap();
+  await expect(row).toHaveCount(1);
+});
+
 test('a group chat can be named, joined by others and left', async ({ browser }) => {
   const [ada, bob, cem, dan] = (await Promise.all(
     ['ada', 'bob', 'cem', 'dan'].map((n) => newUser(browser, n)),

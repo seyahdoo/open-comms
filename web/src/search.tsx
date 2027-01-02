@@ -230,7 +230,8 @@ const ChannelOption = ({ channel }: { channel: Channel }) => (
 function OtherPlaces() {
   const open = store.selected.value;
   const written = store.channels.value.filter((c) => c.kind !== 'voice' && c !== open);
-  const chats = store.conversations.value.filter((c) => c !== open);
+  // Also closed ones.
+  const chats = store.channels.value.filter((c) => c.guild_id === null && c !== open).sort(store.byNews);
   return (
     <>
       {store.guilds.value.map((g) => (

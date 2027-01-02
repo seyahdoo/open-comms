@@ -64,6 +64,16 @@ pub enum ServerMsg {
         /// How much of it is meant for them.
         pings: usize,
     },
+    /// This user closed a conversation that had nothing newer than this message, perhaps on
+    /// another device.
+    ConversationClosed {
+        channel_id: String,
+        message_id: String,
+    },
+    /// This user has a closed conversation back in the list.
+    ConversationReopened {
+        channel_id: String,
+    },
     /// This user chose what to be notified of, perhaps on another device.
     ChannelLevel {
         channel_id: String,

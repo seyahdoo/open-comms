@@ -82,7 +82,9 @@ function find(text: string, people: User[]): Place[] {
   const typed = simple(text.trim().replace(/^[#@]/, ''));
   if (!typed) {
     // What is new, and then what was used last, wherever it is.
-    const places = allPlaces([]).filter(({ channel }) => channel!.id !== store.shownId.value && !channel!.archived);
+    const places = allPlaces([]).filter(
+      ({ channel: c }) => c!.id !== store.shownId.value && !c!.archived && !store.closed.value.has(c!.id),
+    );
     const news = ({ channel }: Place) =>
       store.pings.value.get(channel!.id) ? 2 : store.unread.value.has(channel!.id) ? 1 : 0;
     return places.sort((a, b) => news(b) - news(a) || store.byNews(a.channel!, b.channel!)).slice(0, MAX_SHOWN);

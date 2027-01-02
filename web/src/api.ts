@@ -226,6 +226,8 @@ export interface OwnChannel extends Channel {
   read: string;
   /** Seconds until we can write again in slow mode, if it holds for us. */
   slow_left: number;
+  /** Whether we closed this conversation, and nothing was written since. */
+  closed: boolean;
 }
 
 export interface Reaction {
@@ -480,6 +482,8 @@ export type ServerMsg =
   | { type: 'channel_deleted'; channel_id: string }
   | { type: 'channel_read'; channel_id: string; message_id: string }
   | { type: 'channel_unread'; channel_id: string; message_id: string; news: number; pings: number }
+  | { type: 'conversation_closed'; channel_id: string; message_id: string }
+  | { type: 'conversation_reopened'; channel_id: string }
   | { type: 'channel_level'; channel_id: string; level: Level }
   | { type: 'message_created'; message: Message; root_reply_count: number | null }
   | { type: 'message_changed'; message: Message; root_reply_count: number | null }
@@ -778,6 +782,10 @@ export const api = {
     call<void>('PUT', `/channels/${channel}/read`, { message_id: message }),
   /** Makes a message and everything after it unread. */
   markUnread: (message: string) => call<void>('PUT', `/messages/${message}/unread`),
+  /** Takes a conversation out of our list, unless there is something newer than this message. */
+  closeChat: (channel: string, message: string) =>
+    call<void>('PUT', `/channels/${channel}/closed`, { message_id: message }),
+  reopenChat: (channel: string) => call<void>('DELETE', `/channels/${channel}/closed`),
   setLevel: (channel: string, level: Level) =>
     call<void>('PUT', `/channels/${channel}/notifications`, { level }),
   createChannel: (input: NewChannel) => call<Channel>('POST', '/channels', input),

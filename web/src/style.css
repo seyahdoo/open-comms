@@ -1773,6 +1773,35 @@ dialog.wide {
   opacity: 0.6;
 }
 
+.conversation {
+  position: relative;
+}
+
+/* On top of the end of the row, where the number of new messages is otherwise. */
+.conversation > .icon-button {
+  position: absolute;
+  inset: 0 6px 0 auto;
+  width: 28px;
+  height: 28px;
+  margin-block: auto;
+  opacity: 0;
+}
+
+.conversation:hover > .icon-button,
+.conversation > .icon-button:focus-visible {
+  opacity: 1;
+}
+
+.conversation:hover > .channel,
+.conversation:has(> .icon-button:focus-visible) > .channel {
+  padding-right: 40px;
+}
+
+.conversation:hover :is(.news, .pings),
+.conversation:has(> .icon-button:focus-visible) :is(.news, .pings) {
+  display: none;
+}
+
 .pings,
 .news {
   min-width: 24px;
@@ -4216,6 +4245,14 @@ dialog .event-form {
   .icon-button {
     width: 40px;
     height: 40px;
+  }
+
+  .conversation > .icon-button {
+    opacity: 1;
+  }
+
+  .conversation > .channel {
+    padding-right: 40px;
   }
 
   /* iOS zooms into inputs with smaller text. */

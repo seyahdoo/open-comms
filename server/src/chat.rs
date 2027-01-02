@@ -204,6 +204,10 @@ struct MarkDoc {
     /// When they last wrote something here in slow mode.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     wrote_at: Option<DateTime>,
+    /// The newest message when they closed this conversation. It is not in their list until
+    /// there is a newer one. Without messages, this is the id of the channel.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    closed: Option<ObjectId>,
 }
 
 /// What someone wants to be notified of in a channel.
@@ -373,6 +377,8 @@ pub struct OwnChannel {
     /// In slow mode, how many seconds are left until they can write again. Does not take into
     /// account whether it holds for them.
     slow_left: i64,
+    /// Whether they closed this conversation, and nothing was written since.
+    closed: bool,
 }
 
 #[derive(Clone, Serialize)]
@@ -952,8 +958,18 @@ pub async fn list_channels(State(app): State<App>, user: User) -> Result<Json<Ve
             .get(&c._id)
             .and_then(|m| m.wrote_at)
             .map_or(0, |at| slow_left(at, c.slow_seconds)),
+        closed: all
+            .marks
+            .get(&c._id)
+            .and_then(|m| m.closed)
+            .is_some_and(|closed| newest(c) <= closed),
     });
     Ok(Json(own.collect()))
+}
+
+/// The newest message, or something older than any message while there is none.
+fn newest(channel: &ChannelDoc) -> ObjectId {
+    channel.last_message.unwrap_or(channel._id)
 }
 
 /// The seconds until someone can write again in slow mode, rounded up.
@@ -1102,6 +1118,56 @@ pub async fn mark_read(
         };
         app.bus.send(To::person(user.id), &message);
     }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Takes a conversation out of the list of this user, until something new is written in it. What
+/// they saw of it counts as read. Nobody else notices.
+pub async fn close(
+    State(app): State<App>,
+    user: User,
+    Path(id): Path<String>,
+    Json(input): Json<Seen>,
+) -> Result<StatusCode> {
+    let seen = parse_id(&input.message_id)?;
+    let channel = open_channel(&app, &user, parse_id(&id)?).await?;
+    if channel.guild_id.is_some() {
+        return Err(Error::Invalid("Only conversations can be closed"));
+    }
+    // If there is a newer message by now, the conversation stays.
+    let seen = seen.min(newest(&channel));
+    marks(&app.db)
+        .update_one(
+            doc! { "user_id": user.id, "channel_id": channel._id },
+            doc! { "$set": { "closed": seen }, "$max": { "read": seen } },
+        )
+        .upsert(true)
+        .await?;
+    let message = ServerMsg::ConversationClosed {
+        channel_id: channel._id.to_hex(),
+        message_id: seen.to_hex(),
+    };
+    app.bus.send(To::person(user.id), &message);
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Puts a closed conversation back into the list.
+pub async fn reopen(
+    State(app): State<App>,
+    user: User,
+    Path(id): Path<String>,
+) -> Result<StatusCode> {
+    let channel = open_channel(&app, &user, parse_id(&id)?).await?;
+    marks(&app.db)
+        .update_one(
+            doc! { "user_id": user.id, "channel_id": channel._id },
+            doc! { "$unset": { "closed": "" } },
+        )
+        .await?;
+    let message = ServerMsg::ConversationReopened {
+        channel_id: channel._id.to_hex(),
+    };
+    app.bus.send(To::person(user.id), &message);
     Ok(StatusCode::NO_CONTENT)
 }
 
