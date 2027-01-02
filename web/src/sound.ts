@@ -123,7 +123,7 @@ const COMFORT_LEVEL = 0.001;
 const COMFORT_FADE = 0.25;
 
 /** Whether there should be a noise in the pauses, which takes a call with someone in it. */
-const wantsComfort = () => settings.value.comfort && !deaf && playing.some((p) => !p.background);
+const wantsComfort = () => settings.value.softNoise && !deaf && playing.some((p) => !p.background);
 
 function updateComfort() {
   if (!relay) return;

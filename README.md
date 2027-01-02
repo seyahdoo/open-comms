@@ -176,9 +176,10 @@ The headphones stop everything you hear, and mute you until you turn them back o
   noise removal of the browser.
 - Echo removal and evening out how loud you are come from the browser, and can be turned off.
 - While someone else speaks, shared screens and the soundboard get quieter for you.
-- While nobody speaks, there is a very soft noise, so that the call does not seem dead.
+- While nobody speaks, there can be a very soft noise, so that the call does not seem dead. It is off until you turn
+  it on.
 
-Computers start with "When I speak" and "Strong". Phones start with "Always" and "Basic" and without the soft noise,
+Computers start with "When I speak" and "Strong". Phones start with "Always" and "Basic",
 because they may stop such processing in the background, and iPhones have had crackling sound with it.
 
 The phone on top of a direct message or group chat calls the people in it. It rings for 45 seconds on all devices
