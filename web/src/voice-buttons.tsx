@@ -246,7 +246,7 @@ function SoundOptions() {
             <Switch name="echo" label="Remove echo of the others" />
             <Switch name="gain" label="Even out how loud I am" />
             <Switch name="ducking" label="Quieter screens and sounds while someone speaks" />
-            <Switch name="comfort" label="Soft noise while nobody speaks" />
+            <Switch name="softNoise" label="Soft noise while nobody speaks" />
           </fieldset>
           <button class="primary">Done</button>
         </form>
@@ -255,7 +255,7 @@ function SoundOptions() {
   );
 }
 
-function Switch({ name, label }: { name: 'echo' | 'gain' | 'ducking' | 'comfort'; label: string }) {
+function Switch({ name, label }: { name: 'echo' | 'gain' | 'ducking' | 'softNoise'; label: string }) {
   return (
     <label class="choice">
       <input

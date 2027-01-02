@@ -67,7 +67,7 @@ async function newUser(browser: Browser, prefix: string) {
   await context.addInitScript(() => {
     // The microphone of the test browser beeps, which would be taken out as noise.
     if (!localStorage.getItem('sound-settings')) {
-      const off = { mode: 'open', noise: 'basic', ducking: false, comfort: false };
+      const off = { mode: 'open', noise: 'basic', ducking: false };
       localStorage.setItem('sound-settings', JSON.stringify(off));
     }
     // Keep the connections, so tests can check what really arrives.
@@ -4436,6 +4436,24 @@ test('without any choice, a computer filters the microphone from the start', asy
   await doing(ada, 'speak');
   expect(await energy(bob.page)).toBeGreaterThan(1e-3);
   expect([...ada.errors, ...bob.errors]).toEqual([]);
+});
+
+test('the soft noise is off until someone turns it on', async ({ browser }) => {
+  const ada = await newUser(browser, 'ada');
+  const open = async () => {
+    await joinVoice(ada.page);
+    await ada.page.getByRole('main').getByRole('button', { name: 'Sound settings' }).click();
+    return ada.page.getByRole('dialog', { name: 'Sound settings' }).getByLabel('Soft noise');
+  };
+  // Saved together with another change while it was still on from the start.
+  await ada.page.evaluate(() => localStorage.setItem('sound-settings', '{"mode":"open","comfort":true}'));
+  await ada.page.reload();
+  const soft = await open();
+  await expect(soft).not.toBeChecked();
+  await soft.check();
+  await ada.page.reload();
+  await expect(await open()).toBeChecked();
+  expect(ada.errors).toEqual([]);
 });
 
 test('the microphone still works where the filter does not', async ({ browser }) => {

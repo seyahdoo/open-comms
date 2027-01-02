@@ -14,7 +14,7 @@ export interface SoundSettings {
   /** Whether shared screens and the soundboard are quieter while someone speaks. */
   ducking: boolean;
   /** Whether there is a very quiet noise while nobody speaks, so that the call does not seem dead. */
-  comfort: boolean;
+  softNoise: boolean;
 }
 
 const SETTINGS = 'sound-settings';
@@ -28,6 +28,7 @@ const PUSH_TO_TALK = 'push-to-talk';
 const isPhone = /Android/.test(navigator.userAgent) || 'standalone' in navigator;
 
 function load(): SoundSettings {
+  const saved = JSON.parse(localStorage.getItem(SETTINGS) ?? '{}');
   const pushed = localStorage.getItem(PUSH_TO_TALK) === 'on';
   return {
     mode: pushed ? 'key' : isPhone ? 'open' : 'voice',
@@ -35,8 +36,10 @@ function load(): SoundSettings {
     echo: true,
     gain: true,
     ducking: true,
-    comfort: !isPhone,
-    ...JSON.parse(localStorage.getItem(SETTINGS) ?? '{}'),
+    // It was called `comfort` while computers started with it, and was then saved with any other
+    // change. Only on phones does that mean that someone turned it on.
+    softNoise: isPhone && saved.comfort === true,
+    ...saved,
   };
 }
 
