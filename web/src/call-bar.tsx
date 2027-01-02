@@ -17,6 +17,32 @@ export const callElsewhere = computed(() => {
   return store.phone.value && id && id !== store.shownId.value ? id : undefined;
 });
 
+const PING_EVERY = 2000;
+
+/** How far away the server is. Only for a call that is connected. */
+function Ping() {
+  const ping = useSignal<number | undefined>(undefined);
+  useEffect(() => {
+    let gone = false;
+    const measure = async () => {
+      const measured = await voice.measurePing();
+      if (!gone) ping.value = measured;
+    };
+    void measure();
+    const timer = setInterval(measure, PING_EVERY);
+    return () => {
+      gone = true;
+      clearInterval(timer);
+    };
+  }, []);
+  if (ping.value === undefined) return null;
+  return (
+    <span class="ping" title="Ping: the time to the server and back">
+      {ping.value} ms
+    </span>
+  );
+}
+
 /** How the call is, and where. */
 function CallStatus({ id, onClick }: { id: string; onClick: () => void }) {
   const channel = store.channels.value.find((c) => c.id === id);
@@ -27,7 +53,10 @@ function CallStatus({ id, onClick }: { id: string; onClick: () => void }) {
   const labels = { idle: '', connecting: 'Connecting…', connected: 'Connected', reconnecting: 'Reconnecting…' };
   return (
     <button class="voice-status" onClick={onClick}>
-      <strong class={status}>{labels[status]}</strong>
+      <span class="state">
+        <strong class={status}>{labels[status]}</strong>
+        {status === 'connected' && <Ping />}
+      </span>
       <span class="name">
         {channel && store.titleOf(channel)}
         {elsewhere && ` · ${guild.name}`}
