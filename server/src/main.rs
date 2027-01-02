@@ -296,6 +296,10 @@ async fn main() -> anyhow::Result<()> {
         )
         .route("/channels/{id}/place", put(chat::set_place))
         .route("/channels/{id}/read", put(chat::mark_read))
+        .route(
+            "/channels/{id}/closed",
+            put(chat::close).delete(chat::reopen),
+        )
         .route("/channels/{id}/notifications", put(chat::set_level))
         .route("/channels/{id}/rules", put(chat::set_rules))
         .route("/channels/{id}/members", post(direct::add_people))

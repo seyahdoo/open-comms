@@ -2,7 +2,7 @@
 
 import { useSignal } from '@preact/signals';
 import { useRef } from 'preact/hooks';
-import { api, type User } from './api';
+import { api, type Channel, type User } from './api';
 import { Icon } from './icons';
 import { NewsCount, PingCount } from './mention';
 import { Avatar } from './profile';
@@ -30,13 +30,28 @@ export function DirectButton() {
   );
 }
 
+/** Takes a conversation out of the list. Nothing is lost, so it does not ask. */
+export function CloseButton({ channel }: { channel: Channel }) {
+  if (channel.guild_id !== null) return null;
+  return (
+    <button
+      class="icon-button"
+      aria-label="Close conversation"
+      title="Close conversation"
+      onClick={() => store.closeChat(channel.id)}
+    >
+      <Icon name="close" />
+    </button>
+  );
+}
+
 export function Conversations() {
   return (
     <ul>
       {store.conversations.value.map((c) => {
         const title = store.titleOf(c);
         return (
-          <li key={c.id}>
+          <li key={c.id} class="conversation">
             <button
               class={`channel ${store.stateOf(c)}`}
               aria-current={c.id === store.shownId.value ? 'page' : undefined}
@@ -52,6 +67,16 @@ export function Conversations() {
               )}
               <NewsCount channel={c.id} />
             </button>
+            {!store.phone.value && (
+              <button
+                class="icon-button"
+                aria-label={`Close ${title}`}
+                title="Close conversation"
+                onClick={() => store.closeChat(c.id)}
+              >
+                <Icon name="close" />
+              </button>
+            )}
           </li>
         );
       })}

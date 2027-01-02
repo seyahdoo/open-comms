@@ -6,7 +6,7 @@ import { ChannelIcon, ChannelSettings, PinnedMessages, Topic } from './channel';
 import { CallButton, CallPanel, IncomingCalls } from './call';
 import { Question } from './confirm';
 import * as device from './device';
-import { Conversations, NewChat, NoConversation } from './direct';
+import { CloseButton, Conversations, NewChat, NoConversation } from './direct';
 import { Dragged } from './drag';
 import { ForumChannel } from './forum';
 import { ForwardDialog } from './forward';
@@ -127,6 +127,7 @@ function ChannelPage() {
               {channel.kind !== 'voice' && <PinnedMessages channel={channel} />}
               <BlockButton channel={channel} />
               <ChannelSettings channel={channel} />
+              {store.phone.value && <CloseButton channel={channel} />}
             </MoreActions>
           </Fragment>
         )}

@@ -30,7 +30,7 @@
 - Guilds have a calendar. People say whether they are coming to an event and are reminded of it. Events can repeat, and one time can be skipped.
 - One page lists everything unread and all mentions, from all guilds and conversations. Channels, conversations and people can be opened by typing the name.
 - Groups can give their members' names a colour. People can write a few words about themselves. Everyone chooses a theme for each of their devices.
-- Direct messages between two people and group chats of up to 10, outside of guilds, for people who have a guild in common.
+- Direct messages between two people and group chats of up to 10, outside of guilds, for people who have a guild in common. Everyone can close a conversation, which hides it from their own list until something new is written there.
 - People can secure their account with an authenticator app, see where it is signed in and sign those devices out. There is no email: whoever runs the server makes links for forgotten passwords, and everyone can save recovery codes.
 - In calls, everyone chooses how loud they hear each of the others, and can deafen themselves or use push to talk. Conversations can be calls too, which ring. Guilds have a soundboard, and moderators who can mute, move and disconnect people.
 - The microphone is cleaned up before it is sent: echo, noise and typing are removed, the volume is evened out, and it can open only when someone speaks. Other sounds get quieter while someone speaks, and pauses have a soft noise. Each of these can be turned off.

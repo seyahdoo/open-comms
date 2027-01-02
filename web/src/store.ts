@@ -82,8 +82,12 @@ export const guild = computed(() => {
   const find = (id: string | null | undefined) => guilds.value.find((g) => g.id === id);
   return find(listed.value) ?? find(selected.value?.guild_id);
 });
-/** Conversations outside of guilds, those with the newest messages first. */
-export const conversations = computed(() => channels.value.filter((c) => c.guild_id === null).sort(byNews));
+/** The ids of conversations that we closed. They are not listed until something new is written there. */
+export const closed = signal<ReadonlySet<string>>(new Set());
+/** Conversations outside of guilds that are not closed, those with the newest messages first. */
+export const conversations = computed(() =>
+  channels.value.filter((c) => c.guild_id === null && !closed.value.has(c.id)).sort(byNews),
+);
 
 /** Sorts channels by their newest messages. */
 export function byNews(a: Channel, b: Channel): number {
@@ -513,6 +517,7 @@ export function signedOut() {
     readUntil.value = null;
     pings.value = new Map();
     levels.value = new Map();
+    closed.value = new Set();
     messages.value = [];
     threads.value = new Map();
     rooms.value = new Map();
@@ -557,6 +562,7 @@ export async function select(id: string, keepMenu = false, at?: string) {
     keptUnread = null;
     clearMessages();
   });
+  if (closed.value.has(id)) void reopenChat(id);
   localStorage.setItem('channel', id);
   if (selected.value) localStorage.setItem(lastChannel(selected.value.guild_id), id);
   markRead();
@@ -690,6 +696,30 @@ export async function leaveChat(id: string) {
   if (await attempt(() => api.leaveChat(id))) dropChannels(new Set([id]));
 }
 
+/** Without messages, the id of the channel stands in for the newest one. */
+const newestIn = (id: string) => latest.value.get(id) ?? id;
+
+/** Takes a conversation out of the list, on all our devices. */
+export const closeChat = (id: string) => attempt(() => api.closeChat(id, newestIn(id)));
+
+/** Opening a closed conversation brings it back. */
+async function reopenChat(id: string) {
+  closed.value = without(closed.value, id);
+  await attempt(() => api.reopenChat(id));
+}
+
+function noteClosed(id: string, last: string) {
+  // Something has been written in the meantime.
+  if (newestIn(id) > last) return;
+  noteRead(id);
+  closed.value = new Set(closed.value).add(id);
+  if (selected.value?.id !== id) return;
+  if (phone.value || !inboxOpen.value) return leaveOpen(selected.value);
+  // It is not on screen, so the inbox can stay.
+  selectedId.value = null;
+  clearMessages();
+}
+
 /** What we have read and the server does not know yet: the newest message by channel. */
 const justRead = new Map<string, string>();
 
@@ -752,7 +782,8 @@ async function tellRead(id: string) {
   if (channels.value.some((c) => c.id === id)) await api.markRead(id, seen).catch(() => {});
 }
 
-async function selectOneOf(list: Channel[], preferred: string | null) {
+async function selectOneOf(all: Channel[], preferred: string | null) {
+  const list = all.filter((c) => !closed.value.has(c.id));
   const channel =
     list.find((c) => c.id === preferred) ??
     list.find((c) => c.kind === 'text' && !c.archived) ??
@@ -796,6 +827,11 @@ function noteState(list: OwnChannel[]) {
   for (const c of list) lastRead.set(c.id, c.read);
   unread.value = new Map([...unread.value, ...list.filter((c) => c.unread).map((c) => [c.id, c.news] as const)]);
   pings.value = new Map([...pings.value, ...list.map((c) => [c.id, c.pings] as const)]);
+  const known = new Set(list.map((c) => c.id));
+  closed.value = new Set([
+    ...[...closed.value].filter((id) => !known.has(id)),
+    ...list.filter((c) => c.closed).map((c) => c.id),
+  ]);
   levels.value = new Map([...levels.value, ...list.map((c) => [c.id, c.level] as const)]);
   const wrote = (c: OwnChannel) => Date.now() - (c.slow_seconds - c.slow_left) * 1000;
   wroteAt.value = new Map([
@@ -836,7 +872,11 @@ function dropChannels(gone: ReadonlySet<string>) {
     pings.value = new Map([...pings.value].filter(([c]) => !gone.has(c)));
     rooms.value = new Map([...rooms.value].filter(([c]) => !gone.has(c)));
   });
-  if (!open || !gone.has(open.id)) return;
+  if (open && gone.has(open.id)) leaveOpen(open);
+}
+
+/** Opens something else in place of a channel that is gone or closed. */
+function leaveOpen(open: Channel) {
   if (phone.value) return leaveChannel(open);
   if (open.guild_id === null) {
     if (conversations.value.length) void selectOneOf(conversations.value, null);
@@ -847,7 +887,7 @@ function dropChannels(gone: ReadonlySet<string>) {
   void selectOneOf(nearby.length ? nearby : channels.value, null);
 }
 
-/** On phones, goes back from a channel that is gone, and opens no other one. */
+/** On phones, goes back from a channel that is gone or closed, and opens no other one. */
 function leaveChannel({ guild_id }: Channel) {
   batch(() => {
     if (!inboxOpen.value && !menuOpen.value) leavePage();
@@ -1259,6 +1299,12 @@ function onServerMessage(msg: ServerMsg) {
         pings.value = new Map(pings.value).set(msg.channel_id, msg.pings);
       });
       break;
+    case 'conversation_closed':
+      noteClosed(msg.channel_id, msg.message_id);
+      break;
+    case 'conversation_reopened':
+      closed.value = without(closed.value, msg.channel_id);
+      break;
     case 'channel_level':
       levels.value = new Map(levels.value).set(msg.channel_id, msg.level);
       if (msg.level === 'none') noteRead(msg.channel_id);
@@ -1282,6 +1328,7 @@ function onServerMessage(msg: ServerMsg) {
         addMessage(message);
       }
       latest.value = new Map(latest.value).set(message.channel_id, message.id);
+      closed.value = without(closed.value, message.channel_id);
       // Somebody wrote to us for the first time.
       if (!channels.value.some((c) => c.id === message.channel_id)) void attempt(addNewChannels);
       if (message.author_id !== me.value?.id) {
@@ -1418,7 +1465,9 @@ async function resync() {
   const call = voice.channelId.value;
   if (call && !channels.value.some((c) => c.id === call)) voice.leave();
   leaveForbiddenCall();
-  if (selected.value) {
+  // Closed on another device in the meantime.
+  if (selected.value && closed.value.has(selected.value.id)) leaveOpen(selected.value);
+  else if (selected.value) {
     markRead();
     if (!hasNewer.value) await loadMessages();
     await Promise.all([...threads.value.keys()].map(openThread));
