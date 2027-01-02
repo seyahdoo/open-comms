@@ -2947,6 +2947,37 @@ test('votes and reactions at the same moment all reach everyone', async ({ brows
   expect([...ada.errors, ...bob.errors]).toEqual([]);
 });
 
+test('replies at the same moment are all counted for everyone', async ({ browser }) => {
+  const { people, guild } = await newCrew(browser, 'ada', 'bob');
+  const [ada, bob] = people as [Person, Person];
+  const channels = await (await ada.context.request.get('/api/channels')).json();
+  const channel = channels.find((c: any) => c.guild_id === guild && c.kind === 'text').id;
+  const post = async (who: Person, body: string, parent_id?: string): Promise<string> => {
+    const made = await who.context.request.post(`/api/channels/${channel}/messages`, { data: { body, parent_id } });
+    expect(made.status()).toBe(201);
+    return (await made.json()).id;
+  };
+  // Whether they meet is up to chance, so there are many of them.
+  const count = 30;
+  const ids: string[] = [];
+  for (let n = 0; n < count; n++) ids.push(await post(ada, `Question ${n}`));
+  await expect(bob.page.getByText(`Question ${count - 1}`, { exact: true })).toBeVisible();
+
+  const replies: [string, string][] = [];
+  for (const id of ids) replies.push(await Promise.all([post(ada, 'One', id), post(bob, 'Two', id)]));
+  for (const { page } of [ada, bob]) {
+    await expect(page.getByRole('button', { name: '2 replies', exact: true })).toHaveCount(count);
+  }
+  for (const [one, two] of replies) {
+    const both = [ada.context.request.delete(`/api/messages/${one}`), bob.context.request.delete(`/api/messages/${two}`)];
+    expect((await Promise.all(both)).map((r) => r.status())).toEqual([204, 204]);
+  }
+  for (const { page } of [ada, bob]) {
+    await expect(page.getByRole('button', { name: /^\d+ repl/ })).toHaveCount(0);
+  }
+  expect([...ada.errors, ...bob.errors]).toEqual([]);
+});
+
 test('stickers of the guild and GIFs can be sent', async ({ browser }) => {
   const { people, guild, name } = await newCrew(browser, 'ada', 'bob');
   const [ada, bob] = people as [Person, Person];

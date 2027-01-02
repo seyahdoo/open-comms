@@ -2219,7 +2219,10 @@ async fn write(
     }
 
     let mut root_reply_count = None;
+    // Until the new count is sent.
+    let mut _turn = None;
     if let Some(root_id) = message.root_id {
+        _turn = Some(turn(root_id).await);
         let mut update = doc! { "$inc": { "reply_count": 1 } };
         if channel.kind == ChannelKind::Forum {
             update.insert("$max", doc! { "active": message._id });
@@ -2593,7 +2596,7 @@ pub async fn delete_message(
         None => false, // In conversations outside of guilds, nobody can.
     };
     let author = (!moderates).then_some(user.id);
-    let _turn = turn(id).await;
+    let mut held = turn(id).await;
     let message = change_message(&app, id, author, change).await?;
     if message.author_id != user.id {
         let what = format!(
@@ -2607,17 +2610,23 @@ pub async fn delete_message(
     later::forget_message(&app.db, id).await?;
     let root_reply_count = match message.root_id {
         None => None,
-        Some(root) => messages(&app.db)
-            .find_one_and_update(doc! { "_id": root }, doc! { "$inc": { "reply_count": -1 } })
-            .return_document(ReturnDocument::After)
-            .await?
-            .map(|root| root.reply_count),
+        Some(root) => {
+            // Nothing changes a deleted reply any more, so from here on only the count matters.
+            drop(held);
+            held = turn(root).await;
+            messages(&app.db)
+                .find_one_and_update(doc! { "_id": root }, doc! { "$inc": { "reply_count": -1 } })
+                .return_document(ReturnDocument::After)
+                .await?
+                .map(|root| root.reply_count)
+        }
     };
     let event = ServerMsg::MessageChanged {
         message: message.into(),
         root_reply_count,
     };
     app.bus.send(channel.audience(), &event);
+    drop(held);
     Ok(StatusCode::NO_CONTENT)
 }
 
