@@ -1968,6 +1968,19 @@ dialog.wide {
   color: var(--text);
 }
 
+/* Next to the buttons on computers, there is only room for the ping below. */
+.voice-status .state {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 6px;
+  white-space: nowrap;
+}
+
+.voice-status .ping {
+  color: var(--dim);
+  font-variant-numeric: tabular-nums;
+}
+
 .voice-buttons {
   display: flex;
   flex-wrap: wrap;

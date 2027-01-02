@@ -571,6 +571,17 @@ async function publishCamera() {
   await slots?.camera.sender.replaceTrack(ownCamera.value);
 }
 
+/** How long it takes to the server and back, in milliseconds. Nothing until that is known. */
+export async function measurePing(): Promise<number | undefined> {
+  const stats = [...((await publisher?.getStats()) ?? new Map()).values()];
+  const used = stats.find((s) => s.type === 'transport')?.selectedCandidatePairId;
+  const pair = stats.find((s) => s.type === 'candidate-pair' && (used ? s.id === used : s.nominated));
+  // Not every browser measures the connection itself, but the server also reports on what we send.
+  const seconds =
+    pair?.currentRoundTripTime ?? stats.find((s) => s.type === 'remote-inbound-rtp' && s.roundTripTime)?.roundTripTime;
+  return seconds === undefined ? undefined : Math.max(1, Math.round(seconds * 1000));
+}
+
 function sendState() {
   if (channelId.value) {
     send({

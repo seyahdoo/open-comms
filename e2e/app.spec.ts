@@ -182,6 +182,16 @@ async function joinVoice(page: Page, channel = 'Lounge') {
   await expect(page.locator('.voice-status strong')).toHaveText('Connected');
 }
 
+/** The ping is there, and a slow one would not run into the buttons. */
+async function expectPing(bar: Locator) {
+  const ping = bar.locator('.ping');
+  await expect(ping).toHaveText(/^[1-9]\d* ms$/);
+  await ping.evaluate((e) => (e.textContent = '1234 ms'));
+  const text = (await ping.boundingBox())!;
+  const button = (await bar.getByRole('button', { name: 'Mute', exact: true }).boundingBox())!;
+  expect(text.x + text.width).toBeLessThanOrEqual(button.x);
+}
+
 test('accounts need the right password', async ({ browser }) => {
   const ada = await newUser(browser, 'ada');
   await ada.page.getByRole('button', { name: 'Sign out' }).click();
@@ -4147,6 +4157,7 @@ test('joining a call takes a held button, also when it moves meanwhile', async (
   expect((await button.boundingBox())!.y).not.toBe(before.y);
   await ada.page.mouse.up();
   await expect(status).toHaveText('Connected');
+  await expectPing(ada.page.getByRole('group', { name: 'Voice controls' }));
   expect([...ada.errors, ...bob.errors]).toEqual([]);
 });
 
@@ -6242,6 +6253,7 @@ test('on a phone, the call stays at the bottom of every page, and opens from the
 
   await page.getByRole('main').getByRole('button', { name: 'Channels' }).tap();
   await expect(bar).toContainText('Connected');
+  await expectPing(bar);
   await shot('call-list');
   const place = (await bar.boundingBox())!;
   expect(Math.round(place.y + place.height)).toBe(844);
